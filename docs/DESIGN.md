@@ -50,13 +50,13 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
 | POST | `/api/auth/login` | `{login,password,totp?}` → `{token?, totpSetupRequired, totpSetupUri?, pendingToken?, login, role, mustChangePassword}`. TOTP 미등록이면 `pendingToken`+`totpSetupUri` 반환, TOTP 필요한데 없으면 401 `totp_required` |
-| POST | `/api/auth/totp/confirm` | `{pendingToken, code}` → `{token, login, role}` |
+| POST | `/api/auth/totp/confirm` | `{pendingToken, code}` → 로그인과 같은 형태 (`token`, `login`, `role`, `mustChangePassword` 포함) |
 | POST | `/api/auth/logout` | |
 | POST | `/api/auth/change-password` | `{currentPassword,newPassword}` |
 | GET | `/api/tree` | `[{id,name,sites:[{id,name,lines:[string]}]}]` 권한 범위만 |
 | GET | `/api/devices` | `[DeviceDto]` 권한 범위만, 실시간 상태 포함 |
 | GET | `/api/devices/{id}` | `DeviceDto` |
-| GET | `/api/me` | `{login, role, permissions:[{scope,scopeId,level}]}` |
+| GET | `/api/me` | `{login, role, mustChangePassword, permissions:[{scope,scopeId,level}]}` |
 
 `DeviceDto = {id, name, siteId, siteName, customerId, customerName, line, os, agentVersion, online, lastSeen, cpuPercent, memTotalBytes, memUsedBytes, disks:[{name,totalBytes,freeBytes}], loggedInUser, ipAddresses:[], monitors:[{index,name,x,y,width,height,primary}], activeSessions:[], revoked, permission:"control"|"view"}`
 
@@ -83,6 +83,21 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | GET/PUT | `/api/admin/settings` `{agentProtectionPassword?}` (설정 시 PBKDF2 해시로 저장, 모든 Agent에 AgentConfig push) |
 
 역할: `Admin`(전체 + 관리 메뉴), `User`(Permission 범위 내). 보기 전용 관리자 = Permission level이 전부 `view`인 `User`. Admin은 모든 장비 control.
+
+### JSON 응답 형태 (관리 API, E2E 테스트로 확정)
+
+- 오류: 항상 `{ "error": "<code>", "message": "..." }`. 주요 code: 401 `unauthorized`·`invalid_credentials`·`invalid_totp`·`totp_required`·`locked`·`invalid_pending_token`, 403 `password_change_required`(허용: `/api/me`, `/api/auth/logout`, `/api/auth/change-password`)·`forbidden`, 400 `weak_password`(10자 미만)·`invalid_*`, 404 `not_found`, 409 `name_taken`·`login_taken`·`has_children`·`version_exists`.
+- id 타입: customer·site·user·enrollCode·release·audit = 정수, device·session = GUID 문자열. (Console은 모두 문자열로 보관하고 숫자처럼 보이는 id는 요청 본문에 숫자로 보냄. 서버는 웹 기본값이라 `"5"`도 수용)
+- `GET /api/admin/customers` → `[{id,name}]`, POST(201)/PUT → `{id,name}`
+- `GET /api/admin/sites` → `[{id,customerId,name}]`, POST(201)/PUT → 같은 형태
+- `PUT /api/admin/devices/{id}` → `{id,name,siteId,line}`, revoke/DELETE → 204
+- `GET /api/admin/enroll-codes` → `[{id,siteId,siteName,customerName,createdAt,createdBy,expiresAt,usedAt,usedByDeviceId}]` (사용 여부 = `usedAt != null`), POST → `{id,code,expiresAt}` (code 형식 `XXXX-XXXX-XXXX`)
+- `GET /api/admin/users` → `[{id,login,role,disabled,mustChangePassword,totpEnrolled,locked,lockedUntil,createdAt}]`, POST(201) → `{id,login,role}` (생성 계정은 첫 로그인 시 TOTP 등록 + 비밀번호 변경 강제), PUT → `{id,login,role,disabled}`, reset-password/reset-totp/unlock → 204
+- `GET/PUT /api/admin/users/{id}/permissions` → `[{scope,scopeId,level}]`
+- `GET /api/admin/audit` → `[{id,at,actor,deviceId,action,detail}]` (`detail`은 JSON 문자열). `from` 포함, `to` 미포함(`at < to`) — Console은 종료일 다음날 0시(로컬)를 `to`로 보내 종료일을 포함시킴. `action`이 `*`로 끝나면 접두사 검색.
+- `GET /api/admin/releases` → `[{id,version,size,sha256,rolloutPercent,createdAt}]` (sha256 소문자 hex), POST multipart 필드 `version`, `package`(파일), `signature`(base64), `rolloutPercent` → 201 같은 형태, PUT → 204
+- `GET /api/admin/settings` → `{agentProtectionPasswordSet}`, PUT `{agentProtectionPassword}`: `""` = 해제, `null`/생략 = 변경 없음, 그 외 10자 이상 → 204
+- Agent: `POST /api/agent/thumbnails` 성공 204, 토큰은 1회용(재사용 401). Agent가 보내는 `CommandResult`는 서버가 무시(콘솔의 CommandResult는 서버가 전달 직후 생성).
 
 ### REST (Agent)
 
@@ -120,7 +135,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 2. 서버: 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
 3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --token <agent_token> --monitor <n> --mode control|view --admin <login>`. 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
 4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결. 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`.
-5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
+5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입과 파일(3xx) 메시지 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
 6. 한쪽이 끊기면 다른 쪽도 닫고 Session.ended_at 기록, 감사 `session.end`, Control로 `SessionEnd` 통지.
 7. Helper: 시작 시 `MonitorList`, 이후 `Frame`. 커서는 프레임에 그려 넣음(별도 메시지 없음). 첫 프레임과 `request_key_frame`/모니터 전환 시 key frame.
 

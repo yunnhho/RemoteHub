@@ -121,6 +121,9 @@ namespace RemoteHub.Agent.Service
         [ExcludeFromCodeCoverage]
         private Process Launch(uint sessionId, string args)
         {
+            // Debug path (`--console` as a normal user): no SYSTEM token to retarget, so start in our own session.
+            if (!System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem)
+                return Process.Start(new ProcessStartInfo(_exePath, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(_exePath) });
             IntPtr self = IntPtr.Zero, dup = IntPtr.Zero, env = IntPtr.Zero;
             try
             {

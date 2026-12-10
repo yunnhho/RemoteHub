@@ -141,6 +141,8 @@ public sealed class ApiClient : IDisposable
     internal static string KoreanMessage(HttpStatusCode status, string code, string serverMessage)
     {
         if (code == "totp_required") return "TOTP 인증 코드를 입력하세요.";
+        if (code == "locked") return "로그인 실패가 반복되어 계정이 잠겨 있습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.";
+        if (code == "password_change_required") return "비밀번호를 변경해야 계속할 수 있습니다.";
         return status switch
         {
             HttpStatusCode.Unauthorized => "인증에 실패했거나 세션이 만료되었습니다.",

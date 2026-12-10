@@ -148,11 +148,17 @@ public class ApiClientTests
     public async Task ServerMessage_UsedForBadRequest()
     {
         var (c, h) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"code":"weak","message":"비밀번호가 너무 짧습니다"}""", HttpStatusCode.BadRequest);
+        h.Respond = _ => FakeHandler.Json("""{"error":"weak_password","message":"비밀번호가 너무 짧습니다"}""", HttpStatusCode.BadRequest);
         var ex = await Assert.ThrowsAsync<ApiException>(() => c.ChangePasswordAsync("a", "b"));
         ex.Message.Should().Be("비밀번호가 너무 짧습니다");
-        ex.Code.Should().Be("weak");
+        ex.Code.Should().Be("weak_password");
     }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "locked", "잠겨")]
+    [InlineData(HttpStatusCode.Forbidden, "password_change_required", "비밀번호를 변경")]
+    public void ServerErrorCodes_GetSpecificKoreanText(HttpStatusCode status, string code, string expected) =>
+        ApiClient.KoreanMessage(status, code, "").Should().Contain(expected);
 
     [Fact]
     public async Task NetworkFailure_BecomesApiException()

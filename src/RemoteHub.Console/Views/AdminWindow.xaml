@@ -107,7 +107,7 @@
                                 <DataGridTextColumn Header="역할" Binding="{Binding Role}" Width="70"/>
                                 <DataGridCheckBoxColumn Header="비활성" Binding="{Binding Disabled}" Width="55"/>
                                 <DataGridCheckBoxColumn Header="잠김" Binding="{Binding Locked}" Width="45"/>
-                                <DataGridCheckBoxColumn Header="TOTP" Binding="{Binding TotpEnabled}" Width="50"/>
+                                <DataGridCheckBoxColumn Header="TOTP" Binding="{Binding TotpEnrolled}" Width="50"/>
                             </DataGrid.Columns>
                         </DataGrid>
                     </DockPanel>
@@ -160,7 +160,7 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="사이트" Binding="{Binding SiteName}" Width="*"/>
                             <DataGridTextColumn Header="만료" Binding="{Binding ExpiresAt, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="150"/>
-                            <DataGridCheckBoxColumn Header="사용됨" Binding="{Binding Used}" Width="60"/>
+                            <DataGridCheckBoxColumn Header="사용됨" Binding="{Binding Used, Mode=OneWay}" Width="60"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>

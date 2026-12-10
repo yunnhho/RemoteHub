@@ -88,7 +88,7 @@ public sealed partial class LoginViewModel : ObservableObject
                 else ErrorMessage = "서버 응답에 인증 토큰이 없습니다.";
             }
             catch (ApiException ex) when (ex.Code == "totp_required") { ErrorMessage = "TOTP 인증 코드(6자리)를 입력하세요."; }
-            catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized && ex.Code != "locked")
             {
                 ErrorMessage = "아이디, 비밀번호 또는 인증 코드가 올바르지 않습니다.";
             }
@@ -104,6 +104,7 @@ public sealed partial class LoginViewModel : ObservableObject
         {
             var r = await _api!.ConfirmTotpAsync(_pendingToken!, TotpCode);
             _role = r.Role;
+            _mustChangePassword = r.MustChangePassword;
             AfterToken(r.Token);
         });
     }

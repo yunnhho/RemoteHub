@@ -73,6 +73,7 @@ public sealed class TotpConfirmResponse
     public string Token { get; set; } = "";
     public string Login { get; set; } = "";
     public string Role { get; set; } = "User";
+    public bool MustChangePassword { get; set; }
 }
 
 public sealed class PermissionDto
@@ -98,7 +99,7 @@ public sealed class UserDto
     public string Role { get; set; } = "User";
     public bool Disabled { get; set; }
     public bool Locked { get; set; }
-    public bool TotpEnabled { get; set; }
+    public bool TotpEnrolled { get; set; }
 }
 
 public sealed class EnrollCodeDto
@@ -107,7 +108,8 @@ public sealed class EnrollCodeDto
     public string? SiteId { get; set; }
     public string? SiteName { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
-    public bool Used { get; set; }
+    public DateTimeOffset? UsedAt { get; set; }
+    public bool Used => UsedAt != null;
     public string? Code { get; set; }
 }
 
