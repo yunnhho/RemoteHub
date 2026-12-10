@@ -1,0 +1,255 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Threading.Channels;
+using Google.Protobuf;
+using RemoteHub.Console.Logic;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+
+namespace RemoteHub.Console.Services;
+
+/// <summary>Logical transfer failure (not worth an automatic retry): integrity, remote error, protocol violation.</summary>
+public sealed class FileTransferException : Exception
+{
+    public FileTransferException(string message) : base(message) { }
+}
+
+/// <summary>The relay connection dropped; transfers can resume on a new session.</summary>
+public sealed class FileSessionClosedException : IOException
+{
+    public FileSessionClosedException() : base("파일 전송 연결이 끊어졌습니다.") { }
+}
+
+public readonly record struct TransferProgress(string Name, long Done, long Total);
+
+/// <summary>One FILE relay session: list/ops/upload/download, stop-and-wait 1 MiB chunks (DESIGN.md "파일").</summary>
+public sealed class FileSession : IDisposable
+{
+    public const string PartialSuffix = ".rhpart";
+    private readonly EnvelopeConnection _conn;
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<Envelope>> _requests = new();
+    private readonly ConcurrentDictionary<string, Channel<Envelope>> _transfers = new();
+    private Task? _pump;
+    private int _closed;
+
+    public bool IsClosed => Volatile.Read(ref _closed) == 1;
+
+    public FileSession(EnvelopeConnection conn) => _conn = conn;
+
+    public void Start(CancellationToken ct) => _pump = Task.Run(() => PumpAsync(ct), CancellationToken.None);
+
+    private async Task PumpAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                var env = await _conn.ReceiveAsync(ct);
+                if (env == null) break;
+                Route(env);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidProtocolBufferException or ObjectDisposedException or OperationCanceledException) { }
+        Interlocked.Exchange(ref _closed, 1);
+        var closed = new FileSessionClosedException();
+        foreach (var t in _transfers.Values) t.Writer.TryComplete(closed);
+        foreach (var r in _requests.Values) r.TrySetException(closed);
+    }
+
+    private void Route(Envelope env)
+    {
+        string id = env.Type switch
+        {
+            MsgType.FileListResponse => env.Unpack(FileListResponse.Parser).RequestId,
+            MsgType.FileOpResult => env.Unpack(FileOpResult.Parser).RequestId,
+            MsgType.FileUploadReady => env.Unpack(FileUploadReady.Parser).TransferId,
+            MsgType.FileChunk => env.Unpack(FileChunk.Parser).TransferId,
+            MsgType.FileChunkAck => env.Unpack(FileChunkAck.Parser).TransferId,
+            MsgType.FileDownloadInfo => env.Unpack(FileDownloadInfo.Parser).TransferId,
+            MsgType.FileComplete => env.Unpack(FileComplete.Parser).TransferId,
+            MsgType.FileError => env.Unpack(FileError.Parser).TransferId,
+            _ => "",
+        };
+        if (_transfers.TryGetValue(id, out var ch)) ch.Writer.TryWrite(env);
+        else if (_requests.TryRemove(id, out var tcs)) tcs.TrySetResult(env);
+        else if (env.Type == MsgType.FileError) // not addressed to a known transfer: fail every waiter
+        {
+            var err = new FileTransferException(ErrorText.ToKorean(env.Unpack(FileError.Parser).Error));
+            foreach (var r in _requests.Values) r.TrySetException(err);
+        }
+    }
+
+    private async Task<Envelope> RequestAsync(MsgType type, IMessage msg, string requestId, CancellationToken ct)
+    {
+        if (IsClosed) throw new FileSessionClosedException();
+        var tcs = new TaskCompletionSource<Envelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _requests[requestId] = tcs;
+        try
+        {
+            await SendAsync(type, msg, ct);
+            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+            return await tcs.Task;
+        }
+        finally { _requests.TryRemove(requestId, out _); }
+    }
+
+    private async Task SendAsync(MsgType type, IMessage msg, CancellationToken ct)
+    {
+        try { await _conn.SendAsync(type, msg, ct); }
+        catch (Exception ex) when (ex is ObjectDisposedException or System.Net.Sockets.SocketException) { throw new FileSessionClosedException(); }
+    }
+
+    private static string NewId() => Guid.NewGuid().ToString("N");
+
+    // ---- list / ops ----
+    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct)
+    {
+        var id = NewId();
+        var env = await RequestAsync(MsgType.FileListRequest, new FileListRequest { RequestId = id, Path = path, Recursive = recursive }, id, ct);
+        var resp = env.Unpack(FileListResponse.Parser);
+        if (resp.Error != null && resp.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(resp.Error));
+        return resp.Entries;
+    }
+
+    public async Task OpAsync(FileOpKind kind, string path, string newPath = "", bool recursive = false, CancellationToken ct = default)
+    {
+        var id = NewId();
+        var env = await RequestAsync(MsgType.FileOp,
+            new FileOp { RequestId = id, Kind = kind, Path = path, NewPath = newPath, Recursive = recursive }, id, ct);
+        var r = env.Unpack(FileOpResult.Parser);
+        if (!r.Ok) throw new FileTransferException(ErrorText.ToKorean(r.Error));
+    }
+
+    // ---- transfers ----
+    private async Task<Envelope> NextAsync(Channel<Envelope> q, MsgType expected, CancellationToken ct)
+    {
+        Envelope env;
+        try { env = await q.Reader.ReadAsync(ct); }
+        catch (ChannelClosedException) { throw new FileSessionClosedException(); }
+        if (env.Type == MsgType.FileError) throw new FileTransferException(ErrorText.ToKorean(env.Unpack(FileError.Parser).Error));
+        if (env.Type != expected) throw new FileTransferException("예상하지 못한 응답을 받았습니다: " + env.Type);
+        return env;
+    }
+
+    private Channel<Envelope> Open(string transferId)
+    {
+        if (IsClosed) throw new FileSessionClosedException();
+        var q = System.Threading.Channels.Channel.CreateUnbounded<Envelope>();
+        _transfers[transferId] = q;
+        return q;
+    }
+
+    public static async Task<string> Sha256HexAsync(string path, CancellationToken ct)
+    {
+        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+        return Convert.ToHexString(await SHA256.HashDataAsync(fs, ct)).ToLowerInvariant();
+    }
+
+    public async Task UploadAsync(string localPath, string remotePath, bool overwrite, IProgress<TransferProgress>? progress, CancellationToken ct)
+    {
+        var name = Path.GetFileName(localPath);
+        long size = new FileInfo(localPath).Length;
+        var sha = await Sha256HexAsync(localPath, ct);
+        var id = NewId();
+        var q = Open(id);
+        try
+        {
+            await SendAsync(MsgType.FileUploadBegin,
+                new FileUploadBegin { TransferId = id, RemotePath = remotePath, Size = (ulong)size, Sha256Hex = sha, Overwrite = overwrite }, ct);
+            var ready = (await NextAsync(q, MsgType.FileUploadReady, ct)).Unpack(FileUploadReady.Parser);
+            if (ready.Error != null && ready.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(ready.Error));
+            long offset = (long)ready.ResumeOffset;
+            if (offset > size) throw new FileTransferException("원격 임시 파일이 원본보다 큽니다. 원격의 .rhpart 파일을 삭제한 뒤 다시 시도하세요.");
+
+            progress?.Report(new TransferProgress(name, offset, size));
+            await using var fs = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+            fs.Seek(offset, SeekOrigin.Begin);
+            var buf = new byte[ProtocolInfo.FileChunkSize];
+            // Empty file or already-complete .rhpart: the agent sends FileComplete right after Ready, no chunks.
+            while (offset < size)
+            {
+                int n = await ReadFullAsync(fs, buf, ct);
+                await SendAsync(MsgType.FileChunk,
+                    new FileChunk { TransferId = id, Offset = (ulong)offset, Data = ByteString.CopyFrom(buf, 0, n) }, ct);
+                var ack = (await NextAsync(q, MsgType.FileChunkAck, ct)).Unpack(FileChunkAck.Parser);
+                if ((long)ack.NextOffset != offset + n)
+                    throw new FileTransferException("전송 오프셋이 일치하지 않습니다. (예상 " + (offset + n) + ", 수신 " + ack.NextOffset + ")");
+                offset += n;
+                progress?.Report(new TransferProgress(name, offset, size));
+            }
+
+            var done = (await NextAsync(q, MsgType.FileComplete, ct)).Unpack(FileComplete.Parser);
+            if (!done.Ok) throw new FileTransferException("원격 저장 실패: " + ErrorText.ToKorean(done.Error));
+            if (!string.Equals(done.Sha256Hex, sha, StringComparison.OrdinalIgnoreCase))
+                throw new FileTransferException("무결성 검증 실패: 원격 SHA-256이 원본과 다릅니다.");
+        }
+        finally { _transfers.TryRemove(id, out _); }
+    }
+
+    private static async Task<int> ReadFullAsync(Stream s, byte[] buf, CancellationToken ct)
+    {
+        int total = 0;
+        while (total < buf.Length)
+        {
+            int n = await s.ReadAsync(buf.AsMemory(total), ct);
+            if (n == 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    public async Task DownloadAsync(string remotePath, string localPath, IProgress<TransferProgress>? progress, CancellationToken ct)
+    {
+        var name = RemotePath.FileName(remotePath);
+        var partial = localPath + PartialSuffix;
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(localPath))!);
+        long offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
+        var id = NewId();
+        var q = Open(id);
+        try
+        {
+            await SendAsync(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = id, RemotePath = remotePath, Offset = (ulong)offset }, ct);
+            var info = (await NextAsync(q, MsgType.FileDownloadInfo, ct)).Unpack(FileDownloadInfo.Parser);
+            if (info.Error != null && info.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(info.Error));
+            long size = (long)info.Size;
+            if (offset > size)
+            {
+                File.Delete(partial);
+                throw new FileTransferException("로컬 임시 파일이 원본보다 커서 삭제했습니다. 다시 시도하세요.");
+            }
+
+            progress?.Report(new TransferProgress(name, offset, size));
+            await using (var fs = new FileStream(partial, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 81920, true))
+            {
+                fs.SetLength(offset);
+                fs.Seek(offset, SeekOrigin.Begin);
+                while (offset < size)
+                {
+                    var chunk = (await NextAsync(q, MsgType.FileChunk, ct)).Unpack(FileChunk.Parser);
+                    if ((long)chunk.Offset != offset) throw new FileTransferException("수신 오프셋이 일치하지 않습니다.");
+                    await fs.WriteAsync(chunk.Data.Memory, ct);
+                    offset += chunk.Data.Length;
+                    await SendAsync(MsgType.FileChunkAck, new FileChunkAck { TransferId = id, NextOffset = (ulong)offset }, ct);
+                    progress?.Report(new TransferProgress(name, offset, size));
+                }
+            }
+
+            var sha = await Sha256HexAsync(partial, ct);
+            bool ok = string.Equals(sha, info.Sha256Hex, StringComparison.OrdinalIgnoreCase);
+            await SendAsync(MsgType.FileComplete, new FileComplete { TransferId = id, Ok = ok, Sha256Hex = sha }, ct);
+            if (!ok)
+            {
+                File.Delete(partial);
+                throw new FileTransferException("무결성 검증 실패: 다운로드한 파일의 SHA-256이 원본과 다릅니다. 임시 파일을 삭제했습니다.");
+            }
+            File.Move(partial, localPath, true);
+        }
+        finally { _transfers.TryRemove(id, out _); }
+    }
+
+    public void Dispose()
+    {
+        _conn.Dispose();
+        try { _pump?.Wait(TimeSpan.FromSeconds(1)); } catch (AggregateException) { }
+    }
+}

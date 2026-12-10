@@ -1,0 +1,134 @@
+using RemoteHub.Console.Logic;
+using RemoteHub.Protocol;
+
+namespace RemoteHub.Console.Services;
+
+/// <summary>
+/// Owns the current <see cref="FileSession"/> and re-opens a new FILE session when it drops, re-issuing Begin so the
+/// transfer resumes from the remote/local .rhpart offset.
+/// </summary>
+public sealed class FileTransferService : IDisposable
+{
+    private readonly Func<CancellationToken, Task<FileSession>> _open;
+    private readonly Func<int, TimeSpan> _backoff;
+    private readonly int _maxAttempts;
+    private FileSession? _session;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public FileTransferService(Func<CancellationToken, Task<FileSession>> open, int maxAttempts = 5, Func<int, TimeSpan>? backoff = null)
+    {
+        _open = open;
+        _maxAttempts = maxAttempts;
+        _backoff = backoff ?? (a => TimeSpan.FromSeconds(Math.Min(10, a + 1)));
+    }
+
+    private async Task<FileSession> SessionAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_session == null || _session.IsClosed)
+            {
+                _session?.Dispose();
+                _session = await _open(ct);
+            }
+            return _session;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<T> WithRetryAsync<T>(Func<FileSession, Task<T>> op, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return await op(await SessionAsync(ct)); }
+            catch (Exception ex) when (IsRetryable(ex) && attempt + 1 < _maxAttempts && !ct.IsCancellationRequested)
+            {
+                await Task.Delay(_backoff(attempt), ct);
+            }
+        }
+    }
+
+    private static bool IsRetryable(Exception ex) => ex is IOException or System.Net.Sockets.SocketException && ex is not FileTransferException;
+
+    public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
+        WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct);
+
+    public Task OpAsync(FileOpKind kind, string path, string newPath, bool recursive, CancellationToken ct) =>
+        WithRetryAsync(async s => { await s.OpAsync(kind, path, newPath, recursive, ct); return 0; }, ct);
+
+    public Task UploadAsync(string local, string remote, bool overwrite, IProgress<TransferProgress>? p, CancellationToken ct) =>
+        WithRetryAsync(async s => { await s.UploadAsync(local, remote, overwrite, p, ct); return 0; }, ct);
+
+    public Task DownloadAsync(string remote, string local, IProgress<TransferProgress>? p, CancellationToken ct) =>
+        WithRetryAsync(async s => { await s.DownloadAsync(remote, local, p, ct); return 0; }, ct);
+
+    /// <summary>Uploads a local folder as <paramref name="remoteParent"/>\folderName (MKDIR each dir, then each file).</summary>
+    public async Task UploadFolderAsync(string localDir, string remoteParent, bool overwrite, IProgress<TransferProgress>? p, CancellationToken ct)
+    {
+        var root = RemotePath.Combine(remoteParent, Path.GetFileName(localDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+        var files = Directory.EnumerateFiles(localDir, "*", SearchOption.AllDirectories).ToList();
+        long total = files.Sum(f => new FileInfo(f).Length), done = 0;
+
+        await MakeDirAsync(root, ct);
+        foreach (var dir in Directory.EnumerateDirectories(localDir, "*", SearchOption.AllDirectories))
+            await MakeDirAsync(RemotePath.Combine(root, ToRemoteRelative(localDir, dir)), ct);
+
+        foreach (var file in files)
+        {
+            long baseDone = done;
+            var inner = p == null ? null : new Progress<TransferProgress>(x => p.Report(new TransferProgress(x.Name, baseDone + x.Done, total)));
+            await UploadAsync(file, RemotePath.Combine(root, ToRemoteRelative(localDir, file)), overwrite, inner, ct);
+            done += new FileInfo(file).Length;
+        }
+        p?.Report(new TransferProgress(Path.GetFileName(localDir), total, total));
+    }
+
+    private static string ToRemoteRelative(string root, string full) =>
+        Path.GetRelativePath(root, full).Replace('/', '\\');
+
+    private async Task MakeDirAsync(string remoteDir, CancellationToken ct)
+    {
+        try { await OpAsync(FileOpKind.Mkdir, remoteDir, "", false, ct); }
+        catch (FileTransferException) { /* already exists is fine; a real failure surfaces on the file upload */ }
+    }
+
+    /// <summary>Downloads <paramref name="remoteDir"/> into <paramref name="localParent"/>\folderName using a recursive listing.</summary>
+    public async Task DownloadFolderAsync(string remoteDir, string localParent, IProgress<TransferProgress>? p, CancellationToken ct)
+    {
+        var localRoot = Path.Combine(localParent, RemotePath.FileName(remoteDir));
+        Directory.CreateDirectory(localRoot);
+        var entries = await ListAsync(remoteDir, true, ct);
+        long total = entries.Where(e => !e.IsDirectory).Sum(e => (long)e.Size), done = 0;
+
+        foreach (var e in entries.Where(e => e.IsDirectory))
+            if (RemotePath.Relative(remoteDir, e.FullPath) is { } rel) Directory.CreateDirectory(SafeLocal(localRoot, rel));
+
+        foreach (var e in entries.Where(e => !e.IsDirectory))
+        {
+            var rel = RemotePath.Relative(remoteDir, e.FullPath);
+            if (rel == null) continue;
+            long baseDone = done;
+            var inner = p == null ? null : new Progress<TransferProgress>(x => p.Report(new TransferProgress(x.Name, baseDone + x.Done, total)));
+            await DownloadAsync(e.FullPath, SafeLocal(localRoot, rel), inner, ct);
+            done += (long)e.Size;
+        }
+        p?.Report(new TransferProgress(RemotePath.FileName(remoteDir), total, total));
+    }
+
+    /// <summary>Resolves a remote-relative path under root, rejecting ".." escapes (a malicious agent must not write elsewhere).</summary>
+    internal static string SafeLocal(string root, string relative)
+    {
+        var full = Path.GetFullPath(Path.Combine(root, relative.Replace('\\', Path.DirectorySeparatorChar)));
+        var rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+            throw new FileTransferException("원격 경로가 대상 폴더를 벗어납니다: " + relative);
+        return full;
+    }
+
+    public void Dispose()
+    {
+        _session?.Dispose();
+        _gate.Dispose();
+    }
+}

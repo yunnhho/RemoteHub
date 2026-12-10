@@ -1,0 +1,84 @@
+using System.Security.Authentication;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using RemoteHub.Server;
+using RemoteHub.Server.Api;
+using RemoteHub.Server.Data;
+using RemoteHub.Server.Realtime;
+using RemoteHub.Server.Security;
+
+var builder = WebApplication.CreateBuilder(args);
+var config = builder.Configuration;
+
+// HTTPS only: endpoints come from Kestrel:Endpoints (no plaintext port), TLS 1.2+.
+builder.WebHost.ConfigureKestrel(k =>
+{
+    k.AddServerHeader = false;
+    k.ConfigureHttpsDefaults(h => h.SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13);
+});
+
+var connectionString = config.GetConnectionString("Db")
+    ?? throw new InvalidOperationException("ConnectionStrings:Db is not configured.");
+builder.Services.AddDbContextFactory<AppDb>(o => o.UseSqlServer(connectionString));
+builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContext());
+
+var keysPath = config["RemoteHub:DataProtectionKeysPath"] is { Length: > 0 } p ? p
+    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteHub", "keys");
+var dataProtection = builder.Services.AddDataProtection().SetApplicationName("RemoteHub.Server")
+    .PersistKeysToFileSystem(new DirectoryInfo(keysPath));
+if (OperatingSystem.IsWindows()) dataProtection.ProtectKeysWithDpapi();
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<AdminTokenStore>();
+builder.Services.AddSingleton(sp => new OneTimeTokens<PendingTotp>(sp.GetRequiredService<TimeProvider>(), TimeSpan.FromMinutes(10)));
+builder.Services.AddSingleton<TotpProtector>();
+builder.Services.AddSingleton<Audit>();
+builder.Services.AddSingleton<Presence>();
+builder.Services.AddSingleton<ConsoleRegistry>();
+builder.Services.AddSingleton<Notifier>();
+builder.Services.AddSingleton<SessionManager>();
+builder.Services.AddSingleton<AgentPush>();
+builder.Services.AddSingleton<ThumbnailBroker>();
+builder.Services.AddSingleton<UserKicker>();
+builder.Services.AddScoped<ConsoleSocket>();
+builder.Services.AddHostedService<Housekeeping>();
+
+var loginLimit = config.GetValue("RemoteHub:LoginRateLimitPerMinute", 10);
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddPolicy(AuthEndpoints.RateLimitPolicy, ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = loginLimit, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
+
+var app = builder.Build();
+
+app.UseExceptionHandler(e => e.Run(ctx =>
+{
+    ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    return ctx.Response.WriteAsJsonAsync(new { error = "internal", message = "서버 오류가 발생했습니다." });
+}));
+app.UseRateLimiter();
+app.UseAdminAuth();
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+
+var api = app.MapGroup("/api");
+AuthEndpoints.Map(api);
+AgentEndpoints.Map(api);
+var console = api.MapGroup("").RequireAdminToken();
+ConsoleEndpoints.Map(console);
+var admin = console.MapGroup("/admin").RequireAdminRole();
+AdminOrgEndpoints.Map(admin);
+AdminUserEndpoints.Map(admin);
+AdminSystemEndpoints.Map(admin);
+
+app.Map("/ws/agent", AgentSocket.HandleAsync);
+app.Map("/ws/console", ConsoleSocket.HandleAsync);
+app.Map("/ws/relay", RelaySocket.HandleAsync);
+
+await Bootstrap.InitializeAsync(app.Services);
+await app.RunAsync();
+
+public partial class Program;

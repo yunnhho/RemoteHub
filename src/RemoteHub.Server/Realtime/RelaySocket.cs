@@ -1,0 +1,79 @@
+using System.Net.WebSockets;
+using RemoteHub.Server.Api;
+using RemoteHub.Server.Data;
+using RemoteHub.Server.Security;
+
+namespace RemoteHub.Server.Realtime;
+
+/// <summary>
+/// /ws/relay?session_id= : console side (Bearer, must own the session) or agent side (one-time Session token).
+/// Each side's handler pumps its own inbound messages to the peer; either side closing ends the session.
+/// </summary>
+public static class RelaySocket
+{
+    private static long _bytesRelayed;
+    public static long BytesRelayed => Interlocked.Read(ref _bytesRelayed);
+
+    public static async Task HandleAsync(HttpContext ctx, SessionManager sessions, Audit audit, ILoggerFactory lf)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest || !Guid.TryParse(ctx.Request.Query["session_id"], out var sessionId))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+        var (session, agentSide) = await AuthenticateAsync(ctx, sessions, sessionId);
+        if (session is null)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+        if (!session.Claim(agentSide))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status409Conflict;
+            return;
+        }
+        using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+        var conn = new WsConn(ws);
+        session.Attach(agentSide, conn);
+        var reason = agentSide ? "peer_disconnected" : "closed";
+        try
+        {
+            await PumpAsync(ctx, session, agentSide, conn, audit);
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
+        {
+            lf.CreateLogger("RemoteHub.Relay").LogDebug(ex, "Relay {Side} of {SessionId} dropped", agentSide ? "agent" : "console", sessionId);
+            reason = "peer_disconnected";
+        }
+        await sessions.EndAsync(session, reason);
+    }
+
+    private static async Task<(RelaySession? Session, bool AgentSide)> AuthenticateAsync(HttpContext ctx, SessionManager sessions, Guid sessionId)
+    {
+        var header = ctx.Request.Headers.Authorization.ToString();
+        var agentToken = Tokens.FromHeader(header, "Session");
+        if (agentToken is not null)
+        {
+            var s = sessions.TakeAgentToken(agentToken);
+            return (s?.Id == sessionId ? s : null, true);
+        }
+        var me = await CurrentAdmin.AuthenticateAsync(ctx);
+        var owned = me is not null && sessions.Get(sessionId) is { } session && session.UserId == me.Id ? sessions.Get(sessionId) : null;
+        return (owned, false);
+    }
+
+    private static async Task PumpAsync(HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, Audit audit)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(s.Ended.Token, ctx.RequestAborted);
+        await s.Paired.Task.WaitAsync(cts.Token);
+        var peer = s.PeerOf(agentSide)!;
+        while (await conn.ReceiveAsync(cts.Token) is { } message)
+        {
+            var (forward, entry) = RelayFilter.Inspect(s, agentSide, message);
+            if (entry is not null) await audit.WriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail);
+            if (!forward) continue;
+            await peer.SendRawAsync(message, cts.Token);
+            Interlocked.Add(ref _bytesRelayed, message.Length);
+        }
+    }
+}

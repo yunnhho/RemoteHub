@@ -1,0 +1,170 @@
+using System.Collections.ObjectModel;
+using System.Net.Http.Headers;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using RemoteHub.Console.Models;
+using RemoteHub.Console.Services;
+
+namespace RemoteHub.Console.ViewModels;
+
+public sealed partial class AdminViewModel
+{
+    public const int AuditPageSize = 100;
+
+    public ObservableCollection<EnrollCodeDto> Codes { get; } = new();
+    public ObservableCollection<AuditEntryDto> Audit { get; } = new();
+    public ObservableCollection<ReleaseDto> Releases { get; } = new();
+
+    // enroll codes
+    [ObservableProperty] private NamedItem? _codeSite;
+    [ObservableProperty] private int _codeExpiresHours = 24;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasIssuedCode))] private string _issuedCode = "";
+    [ObservableProperty] private string _issuedCodeNote = "";
+    [ObservableProperty] private EnrollCodeDto? _selectedCode;
+
+    public bool HasIssuedCode => IssuedCode.Length > 0;
+
+    // audit
+    [ObservableProperty] private DateTime? _auditFrom;
+    [ObservableProperty] private DateTime? _auditTo;
+    [ObservableProperty] private string _auditDevice = "";
+    [ObservableProperty] private string _auditActor = "";
+    [ObservableProperty] private string _auditAction = "";
+    [ObservableProperty] private int _auditPage;
+    [ObservableProperty] private bool _auditHasMore;
+
+    // releases
+    [ObservableProperty] private string _releaseVersion = "";
+    [ObservableProperty] private string _releasePackagePath = "";
+    [ObservableProperty] private string _releaseSignature = "";
+    [ObservableProperty] private int _releaseRollout = 100;
+    [ObservableProperty] private ReleaseDto? _selectedRelease;
+
+    /// <summary>Set from the PasswordBox code-behind.</summary>
+    public string ProtectionPassword { get; set; } = "";
+
+    // ---- enroll codes ----
+    private async Task LoadCodesAsync() => Replace(Codes, await Api.GetListAsync<EnrollCodeDto>("api/admin/enroll-codes"));
+
+    [RelayCommand]
+    private Task CreateCodeAsync() => Run(async () =>
+    {
+        if (CodeSite == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 사이트를 선택하세요.");
+        if (CodeExpiresHours <= 0) throw new ApiException(0, "invalid", "만료 시간은 1시간 이상이어야 합니다.");
+        var r = await Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes",
+            new { siteId = Json.IdValue(CodeSite.Id), expiresHours = CodeExpiresHours });
+        IssuedCode = r.Code ?? "";
+        IssuedCodeNote = "지금 한 번만 표시됩니다. 복사해서 안전한 곳에 전달하세요. 만료: " + r.ExpiresAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+        await LoadCodesAsync();
+    }, "등록 코드를 발급했습니다.");
+
+    [RelayCommand]
+    private void CopyCode()
+    {
+        if (IssuedCode.Length == 0) return;
+        _dialogs.CopyText(IssuedCode);
+        StatusText = "등록 코드를 클립보드에 복사했습니다.";
+    }
+
+    [RelayCommand]
+    private Task DeleteCodeAsync() => Run(async () =>
+    {
+        var c = SelectedCode ?? throw new ApiException(0, "invalid", "삭제할 코드를 선택하세요.");
+        if (!_dialogs.Confirm("선택한 등록 코드를 삭제하시겠습니까?", "삭제")) return;
+        await Api.SendAsync(HttpMethod.Delete, "api/admin/enroll-codes/" + Uri.EscapeDataString(c.Id), null);
+        await LoadCodesAsync();
+    }, "등록 코드를 삭제했습니다.");
+
+    // ---- audit ----
+    public static string BuildAuditQuery(DateTime? from, DateTime? to, string device, string actor, string action, int skip, int take)
+    {
+        var q = new List<string>();
+        void Add(string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) q.Add(k + "=" + Uri.EscapeDataString(v.Trim())); }
+        Add("from", from?.ToUniversalTime().ToString("o"));
+        Add("to", to?.AddDays(1).ToUniversalTime().ToString("o")); // inclusive end date
+        Add("deviceId", device); Add("actor", actor); Add("action", action);
+        q.Add("skip=" + skip); q.Add("take=" + take);
+        return "api/admin/audit?" + string.Join("&", q);
+    }
+
+    private async Task LoadAuditPageAsync()
+    {
+        var rows = await Api.GetListAsync<AuditEntryDto>(
+            BuildAuditQuery(AuditFrom, AuditTo, AuditDevice, AuditActor, AuditAction, AuditPage * AuditPageSize, AuditPageSize));
+        Replace(Audit, rows);
+        AuditHasMore = rows.Count == AuditPageSize;
+    }
+
+    [RelayCommand]
+    private Task SearchAuditAsync()
+    {
+        AuditPage = 0;
+        return Run(LoadAuditPageAsync);
+    }
+
+    [RelayCommand]
+    private Task NextAuditPageAsync()
+    {
+        AuditPage++;
+        return Run(LoadAuditPageAsync);
+    }
+
+    [RelayCommand]
+    private Task PrevAuditPageAsync()
+    {
+        if (AuditPage > 0) AuditPage--;
+        return Run(LoadAuditPageAsync);
+    }
+
+    // ---- releases ----
+    private async Task LoadReleasesAsync() => Replace(Releases, await Api.GetListAsync<ReleaseDto>("api/admin/releases"));
+
+    [RelayCommand]
+    private void PickPackage()
+    {
+        var files = _dialogs.PickFiles();
+        if (files is { Length: > 0 }) ReleasePackagePath = files[0];
+    }
+
+    [RelayCommand]
+    private Task UploadReleaseAsync() => Run(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(ReleaseVersion)) throw new ApiException(0, "invalid", "버전을 입력하세요.");
+        if (!File.Exists(ReleasePackagePath)) throw new ApiException(0, "invalid", "MSI 패키지 파일을 선택하세요.");
+        if (string.IsNullOrWhiteSpace(ReleaseSignature)) throw new ApiException(0, "invalid", "서명(base64)을 입력하세요.");
+        if (ReleaseRollout is < 0 or > 100) throw new ApiException(0, "invalid", "배포 비율은 0~100 사이여야 합니다.");
+
+        await using var file = File.OpenRead(ReleasePackagePath);
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(ReleaseVersion.Trim()), "version");
+        var pkg = new StreamContent(file);
+        pkg.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        form.Add(pkg, "package", Path.GetFileName(ReleasePackagePath));
+        form.Add(new StringContent(ReleaseSignature.Trim()), "signature");
+        form.Add(new StringContent(ReleaseRollout.ToString()), "rolloutPercent");
+        await Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
+        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = "";
+        await LoadReleasesAsync();
+    }, "릴리스를 업로드했습니다.");
+
+    [RelayCommand]
+    private Task EditRolloutAsync() => Run(async () =>
+    {
+        var r = SelectedRelease ?? throw new ApiException(0, "invalid", "릴리스를 선택하세요.");
+        var text = _dialogs.Prompt("배포 비율 변경", "배포 비율 (0~100%)", r.RolloutPercent.ToString());
+        if (text == null) return;
+        if (!int.TryParse(text, out var pct) || pct is < 0 or > 100) throw new ApiException(0, "invalid", "배포 비율은 0~100 사이의 정수여야 합니다.");
+        await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + Uri.EscapeDataString(r.Id), new { rolloutPercent = pct });
+        await LoadReleasesAsync();
+    }, "배포 비율을 변경했습니다.");
+
+    // ---- settings ----
+    [RelayCommand]
+    private Task SaveSettingsAsync() => Run(async () =>
+    {
+        if (string.IsNullOrEmpty(ProtectionPassword) &&
+            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호")) return;
+        await Api.SendAsync(HttpMethod.Put, "api/admin/settings", new { agentProtectionPassword = ProtectionPassword });
+        ProtectionPassword = "";
+    }, "Agent 보호 비밀번호를 저장했습니다. 모든 Agent에 전달됩니다.");
+}

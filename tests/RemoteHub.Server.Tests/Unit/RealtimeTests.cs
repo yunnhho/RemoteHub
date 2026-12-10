@@ -1,0 +1,289 @@
+using FluentAssertions;
+using Google.Protobuf;
+using Microsoft.Extensions.Time.Testing;
+using RemoteHub.Protocol;
+using RemoteHub.Server.Api;
+using RemoteHub.Server.Data;
+using RemoteHub.Server.Realtime;
+using RemoteHub.Server.Security;
+
+namespace RemoteHub.Server.Tests.Unit;
+
+public class RolloutTests
+{
+    private static readonly Guid Device = Guid.Parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
+
+    [Fact]
+    public void Bucket_IsStableAndInRange()
+    {
+        Rollout.Bucket(Device).Should().Be(Rollout.Bucket(Device)).And.BeInRange(0, 99);
+        // Pinned value: changing the hash would silently reshuffle every staged rollout.
+        Rollout.Bucket(Device).Should().Be(ExpectedBucket(Device));
+    }
+
+    private static int ExpectedBucket(Guid id)
+    {
+        var h = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id.ToString("D")));
+        return (int)(((uint)h[0] << 24 | (uint)h[1] << 16 | (uint)h[2] << 8 | h[3]) % 100);
+    }
+
+    [Fact]
+    public void Bucket_SpreadsDevices()
+    {
+        var buckets = Enumerable.Range(0, 2000).Select(_ => Rollout.Bucket(Guid.NewGuid())).ToList();
+        buckets.Count(b => b < 50).Should().BeInRange(800, 1200);
+    }
+
+    [Fact]
+    public void Pick_ChoosesHighestNewerReleaseIncludingDevice()
+    {
+        var bucket = Rollout.Bucket(Device);
+        var releases = new[]
+        {
+            new ReleaseInfo("1.1.0", "a", "s", 100),
+            new ReleaseInfo("1.10.0", "b", "s", 100),
+            new ReleaseInfo("2.0.0", "c", "s", bucket), // excludes this device (bucket < percent is false)
+            new ReleaseInfo("garbage", "d", "s", 100),
+        };
+        Rollout.Pick(releases, Device, "1.0.0")!.Version.Should().Be("1.10.0");
+        Rollout.Pick(releases, Device, "1.10.0").Should().BeNull();
+        Rollout.Pick(releases, Device, "").Should().BeNull();
+        Rollout.Pick([new ReleaseInfo("2.0.0", "c", "s", bucket + 1)], Device, "1.0.0")!.Version.Should().Be("2.0.0");
+        Rollout.Pick([new ReleaseInfo("2.0.0", "c", "s", 0)], Device, "1.0.0").Should().BeNull();
+    }
+}
+
+public class SessionPolicyTests
+{
+    private static RelaySession S(SessionKind kind, SessionMode mode) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), 1, "kim", kind, mode, 0, DateTimeOffset.UtcNow);
+
+    [Fact]
+    public void SecondStreamControl_IsBusy()
+    {
+        SessionPolicy.IsBusy([S(SessionKind.Stream, SessionMode.Control)], SessionKind.Stream, SessionMode.Control).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ViewAndFileSessions_AreNeverBusy()
+    {
+        var existing = new[] { S(SessionKind.Stream, SessionMode.Control) };
+        SessionPolicy.IsBusy(existing, SessionKind.Stream, SessionMode.View).Should().BeFalse();
+        SessionPolicy.IsBusy(existing, SessionKind.File, SessionMode.Control).Should().BeFalse();
+        SessionPolicy.IsBusy([S(SessionKind.Stream, SessionMode.View), S(SessionKind.File, SessionMode.Control)],
+            SessionKind.Stream, SessionMode.Control).Should().BeFalse();
+    }
+
+    [Fact]
+    public void EndedSession_DoesNotBlock()
+    {
+        var ended = S(SessionKind.Stream, SessionMode.Control);
+        ended.MarkEnded().Should().BeTrue();
+        ended.MarkEnded().Should().BeFalse();
+        SessionPolicy.IsBusy([ended], SessionKind.Stream, SessionMode.Control).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(SessionKind.Stream, SessionMode.Control, AccessLevel.Control, null)]
+    [InlineData(SessionKind.Stream, SessionMode.Control, AccessLevel.View, "forbidden")]
+    [InlineData(SessionKind.Stream, SessionMode.View, AccessLevel.View, null)]
+    [InlineData(SessionKind.Stream, SessionMode.View, AccessLevel.None, "forbidden")]
+    [InlineData(SessionKind.File, SessionMode.Control, AccessLevel.Control, null)]
+    [InlineData(SessionKind.File, SessionMode.Control, AccessLevel.View, "forbidden")]
+    [InlineData(SessionKind.File, SessionMode.View, AccessLevel.Control, "invalid_request")]
+    [InlineData(SessionKind.Unspecified, SessionMode.View, AccessLevel.Control, "invalid_request")]
+    [InlineData(SessionKind.Stream, SessionMode.Unspecified, AccessLevel.Control, "invalid_request")]
+    public void Check_EnforcesPermissionMatrix(SessionKind kind, SessionMode mode, AccessLevel level, string? expected) =>
+        SessionPolicy.Check(kind, mode, level).Should().Be(expected);
+
+    [Fact]
+    public void ClaimAndAttach_PairOnlyOncePerSide()
+    {
+        var s = S(SessionKind.Stream, SessionMode.View);
+        s.Label.Should().Be("view:kim");
+        s.Claim(agentSide: false).Should().BeTrue();
+        s.Claim(agentSide: false).Should().BeFalse();
+        s.Claim(agentSide: true).Should().BeTrue();
+        s.Paired.Task.IsCompleted.Should().BeFalse();
+        s.MarkEnded();
+        s.Claim(agentSide: true).Should().BeFalse();
+    }
+}
+
+public class RelayFilterTests
+{
+    private static RelaySession S(SessionMode mode, int monitor = 0) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), 1, "kim", SessionKind.Stream, mode, monitor, DateTimeOffset.UtcNow);
+
+    private static byte[] Env(MsgType type, IMessage msg) => Envelopes.Create(Channel.Stream, type, msg, 1, "x").ToByteArray();
+
+    [Theory]
+    [InlineData(MsgType.MouseEvent)]
+    [InlineData(MsgType.KeyEvent)]
+    [InlineData(MsgType.Clipboard)]
+    [InlineData(MsgType.FileOp)]
+    public void ViewMode_DropsConsoleInput(MsgType type)
+    {
+        RelayFilter.Inspect(S(SessionMode.View), fromAgent: false, Env(type, new Ping())).Forward.Should().BeFalse();
+        RelayFilter.Inspect(S(SessionMode.Control), fromAgent: false, Env(type, new Ping())).Forward.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ViewMode_StillForwardsSettingsPingAndAgentClipboard()
+    {
+        var s = S(SessionMode.View);
+        RelayFilter.Inspect(s, false, Env(MsgType.Ping, new Ping())).Forward.Should().BeTrue();
+        RelayFilter.Inspect(s, false, Env(MsgType.StreamSettings, new StreamSettings())).Forward.Should().BeTrue();
+        RelayFilter.Inspect(s, true, Env(MsgType.Clipboard, new Clipboard { Text = "x" })).Forward.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Garbage_IsDropped() =>
+        RelayFilter.Inspect(S(SessionMode.Control), false, [0xFF, 0xFF, 0xFF]).Forward.Should().BeFalse();
+
+    [Fact]
+    public void MonitorSwitch_IsAuditedOnlyWhenChanged()
+    {
+        var s = S(SessionMode.View, monitor: 0);
+        RelayFilter.Inspect(s, false, Env(MsgType.StreamSettings, new StreamSettings { Monitor = 0 })).Audit.Should().BeNull();
+        var (forward, audit) = RelayFilter.Inspect(s, false, Env(MsgType.StreamSettings, new StreamSettings { Monitor = 1 }));
+        forward.Should().BeTrue();
+        audit!.Action.Should().Be("session.monitor_switch");
+        s.Monitor.Should().Be(1);
+    }
+
+    [Fact]
+    public void FileMessages_AreAudited()
+    {
+        var s = S(SessionMode.Control);
+        RelayFilter.Inspect(s, false, Env(MsgType.FileUploadBegin, new FileUploadBegin { RemotePath = @"C:\a.txt", Size = 3 })).Audit!.Action.Should().Be("file.upload");
+        RelayFilter.Inspect(s, false, Env(MsgType.FileOp, new FileOp { Kind = FileOpKind.Delete, Path = @"C:\a" })).Audit!.Action.Should().Be("file.op");
+        RelayFilter.Inspect(s, false, Env(MsgType.FileComplete, new FileComplete { Ok = true })).Audit!.Action.Should().Be("file.complete");
+        RelayFilter.Inspect(s, true, Env(MsgType.FileDownloadInfo, new FileDownloadInfo { RemotePath = @"C:\b", Size = 9 })).Audit!.Action.Should().Be("file.download");
+        RelayFilter.Inspect(s, true, Env(MsgType.FileDownloadInfo, new FileDownloadInfo { Error = new Error { Code = "x" } })).Audit.Should().BeNull();
+        RelayFilter.Inspect(s, true, Env(MsgType.FileComplete, new FileComplete { Ok = false })).Audit!.Action.Should().Be("file.complete");
+        RelayFilter.Inspect(s, true, Env(MsgType.Frame, new Frame())).Audit.Should().BeNull();
+        RelayFilter.Inspect(s, false, Env(MsgType.Ping, new Ping())).Audit.Should().BeNull();
+    }
+
+    [Fact]
+    public void MalformedPayload_IsForwardedWithoutAudit()
+    {
+        var env = new Envelope { Type = MsgType.FileUploadBegin, Payload = ByteString.CopyFrom(0xFF, 0xFF) }.ToByteArray();
+        RelayFilter.Inspect(S(SessionMode.Control), false, env).Audit.Should().BeNull();
+        var agentEnv = new Envelope { Type = MsgType.FileDownloadInfo, Payload = ByteString.CopyFrom(0xFF, 0xFF) }.ToByteArray();
+        RelayFilter.Inspect(S(SessionMode.Control), true, agentEnv).Audit.Should().BeNull();
+    }
+}
+
+public class PresenceTests
+{
+    private readonly FakeTimeProvider _clock = new();
+    private static WsConn Conn() => new(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true }));
+
+    [Fact]
+    public void HeartbeatTimeout_MarksOffline()
+    {
+        var p = new Presence(_clock);
+        var id = Guid.NewGuid();
+        p.Connect(id, 1, 2, Conn()).Should().BeNull();
+        p.OnlineCount.Should().Be(1);
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        p.Heartbeat(id, new Heartbeat { AgentVersion = "1.0.0" });
+        _clock.Advance(TimeSpan.FromSeconds(20));
+        p.SweepTimeouts().Should().BeEmpty();
+        _clock.Advance(TimeSpan.FromSeconds(11));
+        p.SweepTimeouts().Select(s => s.Id).Should().Equal(id);
+        p.Get(id)!.Online.Should().BeFalse();
+        p.StatusOf(p.Get(id)!).Online.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Reconnect_ReturnsOldConnection_AndStaleDisconnectIsIgnored()
+    {
+        var p = new Presence(_clock);
+        var id = Guid.NewGuid();
+        var first = Conn();
+        var second = Conn();
+        p.Connect(id, 1, 2, first);
+        p.Connect(id, 1, 2, second).Should().BeSameAs(first);
+        p.Disconnect(id, first).Should().BeFalse();
+        p.Get(id)!.Online.Should().BeTrue();
+        p.Disconnect(id, second).Should().BeTrue();
+        p.Disconnect(Guid.NewGuid(), second).Should().BeFalse();
+    }
+
+    [Fact]
+    public void TakeDirty_ReturnsEachHeartbeatOnce()
+    {
+        var p = new Presence(_clock);
+        var id = Guid.NewGuid();
+        p.Connect(id, 1, 2, Conn());
+        p.TakeDirty().Should().BeEmpty();
+        p.Heartbeat(id, new Heartbeat { Os = "Win" });
+        p.TakeDirty().Should().ContainSingle(x => x.Id == id && x.Heartbeat.Os == "Win");
+        p.TakeDirty().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void StatusOf_CarriesSessionsAndHeartbeat_AndPlacementUpdates()
+    {
+        var p = new Presence(_clock);
+        var id = Guid.NewGuid();
+        p.Connect(id, 1, 2, Conn());
+        p.Heartbeat(id, new Heartbeat { CpuPercent = 12 });
+        p.Get(id)!.ActiveSessions.Add("control:kim");
+        p.UpdatePlacement(id, 5, 6);
+        var st = p.StatusOf(p.Get(id)!);
+        st.ActiveSessions.Should().Equal("control:kim");
+        st.LastHeartbeat.CpuPercent.Should().Be(12);
+        st.LastSeenUnixMs.Should().BeGreaterThan(0);
+        p.Get(id)!.SiteId.Should().Be(5);
+        p.Forget(id);
+        p.Get(id).Should().BeNull();
+        p.All.Should().BeEmpty();
+    }
+}
+
+public class LockoutAndCodeTests
+{
+    [Fact]
+    public void FifthFailure_Locks_ForFifteenMinutes()
+    {
+        var u = new AdminUser();
+        var now = DateTimeOffset.UtcNow;
+        for (var i = 0; i < 4; i++) Lockout.RegisterFailure(u, now).Should().BeFalse();
+        Lockout.RegisterFailure(u, now).Should().BeTrue();
+        Lockout.IsLocked(u, now.AddMinutes(14)).Should().BeTrue();
+        Lockout.IsLocked(u, now.AddMinutes(15)).Should().BeFalse();
+        Lockout.RegisterSuccess(u);
+        Lockout.IsLocked(u, now).Should().BeFalse();
+    }
+
+    [Fact]
+    public void EnrollCode_FormatAndNormalization()
+    {
+        var code = EnrollCodes.Generate();
+        code.Should().MatchRegex("^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$");
+        EnrollCodes.Normalize(" abcd-efgh ijkm ").Should().Be("ABCDEFGHIJKM");
+        EnrollCodes.Generate().Should().NotBe(code);
+    }
+}
+
+public class ThumbnailBrokerTests
+{
+    [Fact]
+    public async Task NoUpload_Within20s_YieldsTimeoutError_AndTokenIsDead()
+    {
+        var clock = new FakeTimeProvider();
+        var broker = new ThumbnailBroker(clock);
+        var conn = new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true }));
+        var pending = new PendingThumbnail("r1", Guid.NewGuid(), new ConsoleClient(1, "kim", false, [], "h", conn));
+        var token = broker.Register(pending);
+        clock.Advance(TimeSpan.FromSeconds(21));
+        await Task.Delay(100);
+        broker.Take(token).Should().BeNull();
+        pending.Complete().Should().BeFalse("the timeout already answered the console");
+        broker.Sweep();
+    }
+}

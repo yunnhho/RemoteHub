@@ -1,0 +1,245 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using RemoteHub.Console.Logic;
+using RemoteHub.Console.Models;
+using RemoteHub.Console.Services;
+using RemoteHub.Protocol;
+
+namespace RemoteHub.Console.ViewModels;
+
+public sealed class TreeNodeVm
+{
+    public string Name { get; }
+    public TreeSelection? Selection { get; }
+    public ObservableCollection<TreeNodeVm> Children { get; } = new();
+    public TreeNodeVm(string name, TreeSelection? selection) { Name = name; Selection = selection; }
+}
+
+public sealed partial class MonitorTile : ObservableObject
+{
+    public int Index { get; }
+    public string Title { get; }
+    public bool CanControl { get; }
+    [ObservableProperty] private byte[]? _jpeg;
+    [ObservableProperty] private string _resolution = "";
+
+    public MonitorTile(MonitorDto m, bool canControl)
+    {
+        Index = m.Index;
+        Title = "모니터 " + (m.Index + 1) + (m.Primary ? " (주)" : "");
+        _resolution = m.Width > 0 ? m.Width + "x" + m.Height : "";
+        CanControl = canControl;
+    }
+}
+
+public sealed partial class MainViewModel : ObservableObject
+{
+    private readonly AppSession _session;
+    private readonly IDialogService _dialogs;
+    private readonly IWindowService _windows;
+    private TreeSelection? _selection;
+
+    public ObservableCollection<DeviceRow> Devices { get; } = new();
+    /// <summary>Devices matching search / online-only / tree selection. The grid binds here (sorting is done by the DataGrid).</summary>
+    public ObservableCollection<DeviceRow> FilteredDevices { get; } = new();
+    public ObservableCollection<TreeNodeVm> TreeRoots { get; } = new();
+    public ObservableCollection<MonitorTile> Tiles { get; } = new();
+
+    [ObservableProperty] private string _searchText = "";
+    [ObservableProperty] private bool _onlineOnly;
+    [ObservableProperty] private DeviceRow? _selectedDevice;
+    [ObservableProperty] private string _statusText = "";
+    [ObservableProperty] private string _connectionText = "서버 연결 중…";
+    [ObservableProperty] private bool _isBusy;
+    [ObservableProperty] private bool _isLoadingThumbnails;
+
+    public bool IsAdmin => _session.IsAdmin;
+    public string UserText => _session.Login + " (" + _session.Role + ")";
+
+    public event Action? LogoutRequested;
+
+    public MainViewModel(AppSession session, IDialogService dialogs, IWindowService windows)
+    {
+        _session = session;
+        _dialogs = dialogs;
+        _windows = windows;
+        session.Control.DeviceStatusReceived += s => session.Post(() => OnDeviceStatus(s));
+        session.Control.ConnectionChanged += up => session.Post(() =>
+            ConnectionText = up ? "서버 연결됨" : "서버 연결 끊김 - 재연결 중…");
+    }
+
+    partial void OnSearchTextChanged(string value) => ApplyFilter();
+    partial void OnOnlineOnlyChanged(bool value) => ApplyFilter();
+
+    /// <summary>Incremental sync of <see cref="FilteredDevices"/> so selection and sort order survive live updates.</summary>
+    public void ApplyFilter()
+    {
+        var wanted = Devices.Where(d => DeviceFilter.Matches(d, SearchText, OnlineOnly, _selection)).ToList();
+        var keep = new HashSet<DeviceRow>(wanted);
+        for (int i = FilteredDevices.Count - 1; i >= 0; i--)
+            if (!keep.Contains(FilteredDevices[i])) FilteredDevices.RemoveAt(i);
+        var present = new HashSet<DeviceRow>(FilteredDevices);
+        foreach (var d in wanted)
+            if (!present.Contains(d)) FilteredDevices.Add(d);
+    }
+
+    partial void OnSelectedDeviceChanged(DeviceRow? value)
+    {
+        Tiles.Clear();
+        if (value == null) return;
+        foreach (var m in value.Monitors) Tiles.Add(new MonitorTile(m, value.CanControl));
+        if (Tiles.Count == 0) Tiles.Add(new MonitorTile(new MonitorDto { Index = 0, Primary = true }, value.CanControl));
+        if (value.Online) _ = RefreshThumbnailsAsync();
+    }
+
+    public void SelectTreeNode(TreeNodeVm? node)
+    {
+        _selection = node?.Selection;
+        ApplyFilter();
+    }
+
+    public async Task LoadAsync()
+    {
+        IsBusy = true;
+        try
+        {
+            var tree = await _session.Api.GetTreeAsync();
+            var devices = await _session.Api.GetDevicesAsync();
+            ApplyTree(tree);
+            Devices.Clear();
+            foreach (var d in devices) Devices.Add(new DeviceRow(d));
+            FilteredDevices.Clear();
+            ApplyFilter();
+            StatusText = "장비 " + Devices.Count + "대";
+        }
+        catch (ApiException ex) { if (ex.StatusCode != System.Net.HttpStatusCode.Unauthorized) StatusText = ex.Message; }
+        finally { IsBusy = false; }
+    }
+
+    public void ApplyTree(IEnumerable<TreeCustomer> tree)
+    {
+        TreeRoots.Clear();
+        var root = new TreeNodeVm("전체", null);
+        foreach (var c in tree)
+        {
+            var cn = new TreeNodeVm(c.Name, new TreeSelection(c.Id));
+            foreach (var s in c.Sites)
+            {
+                var sn = new TreeNodeVm(s.Name, new TreeSelection(c.Id, s.Id));
+                foreach (var line in s.Lines) sn.Children.Add(new TreeNodeVm(line, new TreeSelection(c.Id, s.Id, line)));
+                cn.Children.Add(sn);
+            }
+            root.Children.Add(cn);
+        }
+        TreeRoots.Add(root);
+    }
+
+    public void OnDeviceStatus(DeviceStatus s)
+    {
+        var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
+        if (row != null) { row.ApplyStatus(s); ApplyFilter(); return; }
+        _ = LoadUnknownDeviceAsync(s.DeviceId);
+    }
+
+    private async Task LoadUnknownDeviceAsync(string id)
+    {
+        try
+        {
+            var dto = await _session.Api.GetDeviceAsync(id);
+            _session.Post(() =>
+            {
+                if (Devices.All(d => d.Id != dto.Id)) { Devices.Add(new DeviceRow(dto)); ApplyFilter(); }
+            });
+        }
+        catch (ApiException) { /* device not visible to this account */ }
+    }
+
+    [RelayCommand]
+    private Task RefreshAsync() => LoadAsync();
+
+    [RelayCommand]
+    private async Task RefreshThumbnailsAsync()
+    {
+        var dev = SelectedDevice;
+        if (dev == null || !dev.Online) { StatusText = "오프라인 장비는 썸네일을 가져올 수 없습니다."; return; }
+        IsLoadingThumbnails = true;
+        try
+        {
+            var result = await _session.Control.ThumbnailsAsync(dev.Id, 320);
+            if (SelectedDevice != dev) return; // selection changed while waiting
+            if (result.Error != null && result.Error.Code.Length > 0) { StatusText = ErrorText.ToKorean(result.Error); return; }
+            foreach (var t in result.Thumbnails)
+            {
+                var tile = Tiles.FirstOrDefault(x => x.Index == t.Index);
+                if (tile == null) { tile = new MonitorTile(new MonitorDto { Index = t.Index }, dev.CanControl); Tiles.Add(tile); }
+                tile.Jpeg = t.Jpeg.ToByteArray();
+                tile.Resolution = t.Width + "x" + t.Height;
+            }
+            StatusText = "썸네일을 갱신했습니다.";
+        }
+        catch (ControlException ex) { StatusText = ex.Message; }
+        finally { IsLoadingThumbnails = false; }
+    }
+
+    [RelayCommand]
+    private void OpenControl(MonitorTile? tile) => Open(SessionMode.Control, tile);
+
+    [RelayCommand]
+    private void OpenView(MonitorTile? tile) => Open(SessionMode.View, tile);
+
+    private void Open(SessionMode mode, MonitorTile? tile)
+    {
+        var dev = SelectedDevice;
+        if (dev == null) return;
+        if (!dev.Online) { _dialogs.Error("장비가 오프라인입니다."); return; }
+        if (mode == SessionMode.Control && !dev.CanControl) { _dialogs.Error("이 장비에 대한 제어 권한이 없습니다. (보기 전용)"); return; }
+        _windows.OpenViewer(_session, dev, mode, tile?.Index ?? 0);
+    }
+
+    [RelayCommand]
+    private void OpenFiles()
+    {
+        var dev = SelectedDevice;
+        if (dev == null) return;
+        if (!dev.Online) { _dialogs.Error("장비가 오프라인입니다."); return; }
+        if (!dev.CanControl) { _dialogs.Error("파일 전송에는 제어 권한이 필요합니다."); return; }
+        _windows.OpenFiles(_session, dev);
+    }
+
+    [RelayCommand]
+    private Task RebootAsync() => PowerAsync(PowerAction.Reboot, "재부팅", "을(를) 재부팅하시겠습니까? 사용자가 저장하지 않은 작업은 사라집니다.");
+
+    [RelayCommand]
+    private Task LogoffAsync() => PowerAsync(PowerAction.Logoff, "로그오프", "의 현재 사용자를 로그오프하시겠습니까?");
+
+    private async Task PowerAsync(PowerAction action, string title, string question)
+    {
+        var dev = SelectedDevice;
+        if (dev == null) return;
+        if (!dev.Online) { _dialogs.Error("장비가 오프라인입니다."); return; }
+        if (!dev.CanControl) { _dialogs.Error("이 작업에는 제어 권한이 필요합니다."); return; }
+        if (!_dialogs.Confirm("'" + dev.Name + "' 장비" + question, title)) return;
+        try
+        {
+            var r = await _session.Control.PowerAsync(dev.Id, action);
+            if (r.Ok) StatusText = "'" + dev.Name + "' " + title + " 명령을 보냈습니다.";
+            else _dialogs.Error(ErrorText.ToKorean(r.Error), title + " 실패");
+        }
+        catch (ControlException ex) { _dialogs.Error(ex.Message, title + " 실패"); }
+    }
+
+    [RelayCommand]
+    private void OpenAdmin()
+    {
+        if (IsAdmin) _windows.OpenAdmin(_session);
+    }
+
+    [RelayCommand]
+    private async Task LogoutAsync()
+    {
+        try { await _session.Api.LogoutAsync(); }
+        catch (ApiException) { /* token may already be invalid; local logout proceeds */ }
+        LogoutRequested?.Invoke();
+    }
+}

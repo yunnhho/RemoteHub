@@ -1,0 +1,89 @@
+using Google.Protobuf;
+using Microsoft.EntityFrameworkCore;
+using RemoteHub.Protocol;
+using RemoteHub.Server.Data;
+using RemoteHub.Server.Realtime;
+using RemoteHub.Server.Security;
+
+namespace RemoteHub.Server.Api;
+
+public sealed record EnrollRequest(string? Code, string? MachineName, string? Os);
+public sealed record EnrollResponse(Guid DeviceId, string DeviceToken);
+
+/// <summary>Agent REST: enrollment (AG-05/SV-03), update package download (AG-06), thumbnail upload (CO-02).</summary>
+public static class AgentEndpoints
+{
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapPost("/agent/enroll", EnrollAsync).RequireRateLimiting(AuthEndpoints.RateLimitPolicy);
+        api.MapGet("/agent/releases/{version}/package", DownloadPackageAsync);
+        api.MapPost("/agent/thumbnails", UploadThumbnailsAsync);
+    }
+
+    private static async Task<IResult> EnrollAsync(EnrollRequest req, AppDb db, Audit audit, TimeProvider clock)
+    {
+        if (string.IsNullOrWhiteSpace(req.Code) || req.Code.Length > 64 || !Api.IsValidName(req.MachineName) || (req.Os?.Length ?? 0) > 300)
+            return Api.BadRequest("invalid_request");
+        var hash = Tokens.Hash(EnrollCodes.Normalize(req.Code));
+        var now = clock.GetUtcNow();
+        var code = await db.EnrollCodes.AsNoTracking().FirstOrDefaultAsync(e => e.CodeHash == hash);
+        if (code is null || code.UsedAt is not null || code.ExpiresAt <= now)
+        {
+            await audit.WriteAsync("agent:" + req.MachineName!.Trim(), "device.enroll_failed",
+                detail: new { reason = code is null ? "unknown_code" : code.UsedAt is not null ? "used" : "expired" });
+            return Api.Error(401, "invalid_code", "등록 코드가 올바르지 않거나 만료되었습니다.");
+        }
+
+        var token = Tokens.New();
+        var device = new Device
+        {
+            Id = Guid.NewGuid(), SiteId = code.SiteId, Name = req.MachineName!.Trim(), MachineName = req.MachineName.Trim(),
+            Os = req.Os?.Trim() ?? "", TokenHash = Tokens.Hash(token), CreatedAt = now,
+        };
+        await using var tx = await db.Database.BeginTransactionAsync();
+        // Single-use guarantee: only one concurrent request can flip UsedAt from NULL.
+        var claimed = await db.EnrollCodes.Where(e => e.Id == code.Id && e.UsedAt == null)
+            .ExecuteUpdateAsync(u => u.SetProperty(e => e.UsedAt, now).SetProperty(e => e.UsedByDeviceId, device.Id));
+        if (claimed == 0) return Api.Error(401, "invalid_code", "등록 코드가 이미 사용되었습니다.");
+        db.Devices.Add(device);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+        await audit.WriteAsync("agent:" + device.Name, "device.enroll", device.Id, new { device.SiteId, device.MachineName, device.Os, enrollCodeId = code.Id });
+        return Results.Ok(new EnrollResponse(device.Id, token));
+    }
+
+    private static async Task<IResult> DownloadPackageAsync(string version, HttpContext ctx, AppDb db)
+    {
+        if (await DeviceAuth.FindAsync(db, ctx) is null) return Api.Error(401, "unauthorized");
+        var package = await db.AgentReleases.Where(r => r.Version == version).Select(r => r.Package).FirstOrDefaultAsync();
+        return package is null ? Api.NotFound() : Results.Bytes(package, "application/x-msi", $"RemoteHub.Agent-{version}.msi");
+    }
+
+    private static async Task<IResult> UploadThumbnailsAsync(HttpContext ctx, ThumbnailBroker broker)
+    {
+        var pending = broker.Take(Tokens.FromHeader(ctx.Request.Headers.Authorization, "Session"));
+        if (pending is null) return Api.Error(401, "unauthorized");
+        if (ctx.Request.ContentLength is > ProtocolInfo.MaxMessageSize) return Api.Error(413, "too_large");
+
+        using var ms = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        int read;
+        while ((read = await ctx.Request.Body.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+        {
+            if (ms.Length + read > ProtocolInfo.MaxMessageSize) return Api.Error(413, "too_large");
+            ms.Write(buffer, 0, read);
+        }
+        ThumbnailResult result;
+        try
+        {
+            result = ThumbnailResult.Parser.ParseFrom(ms.ToArray());
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            await ThumbnailBroker.DeliverAsync(pending, new ThumbnailResult { Error = new Error { Code = "bad_upload", Message = "썸네일 형식 오류" } });
+            return Api.BadRequest("invalid_payload");
+        }
+        await ThumbnailBroker.DeliverAsync(pending, result);
+        return Results.NoContent();
+    }
+}

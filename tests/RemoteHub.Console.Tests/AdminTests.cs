@@ -1,0 +1,303 @@
+using System.Net;
+using RemoteHub.Console.Models;
+using RemoteHub.Console.Services;
+using RemoteHub.Console.ViewModels;
+
+namespace RemoteHub.Console.Tests;
+
+public class AdminViewModelTests
+{
+    private static (AdminViewModel vm, Harness h) Make()
+    {
+        var h = new Harness();
+        h.Http.Respond = r => r.Method == HttpMethod.Get
+            ? r.RequestUri!.AbsolutePath switch
+            {
+                "/api/admin/customers" => FakeHandler.Json("""[{"id":1,"name":"ACME"}]"""),
+                "/api/admin/sites" => FakeHandler.Json("""[{"id":10,"customerId":1,"name":"본사"}]"""),
+                "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC","siteId":10,"permission":"control"}]"""),
+                "/api/admin/users" => FakeHandler.Json("""[{"id":5,"login":"kim","role":"User"}]"""),
+                "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"site","scopeId":10,"level":"view"}]"""),
+                "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"siteName":"본사"}]"""),
+                "/api/admin/audit" => FakeHandler.Json("""{"items":[{"time":"2026-01-01T00:00:00Z","actor":"admin","action":"session.start","details":"x"}]}"""),
+                "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
+                _ => new HttpResponseMessage(HttpStatusCode.OK),
+            }
+            : r.RequestUri!.AbsolutePath == "/api/admin/enroll-codes"
+                ? FakeHandler.Json("""{"code":"ABCD-1234","expiresAt":"2026-01-02T00:00:00Z"}""")
+                : FakeHandler.Json("""{"id":9,"version":"2.0","rolloutPercent":10}""");
+        return (new AdminViewModel(h.Session, h.Dialogs), h);
+    }
+
+    private static string Last(Harness h) => h.Http.Requests.Last().Method + " " + h.Http.Requests.Last().RequestUri!.PathAndQuery;
+
+    [Fact]
+    public async Task LoadAll_PopulatesEveryTab()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.Customers.Should().ContainSingle();
+        vm.Sites.Single().CustomerName.Should().Be("ACME");
+        vm.Devices.Should().ContainSingle();
+        vm.Users.Should().ContainSingle();
+        vm.Codes.Should().ContainSingle();
+        vm.Releases.Single().RolloutPercent.Should().Be(50);
+        vm.Audit.Single().Action.Should().Be("session.start");
+        vm.Audit.Single().Text.Should().Be("x");
+        vm.Audit.Single().When.Should().NotBeNull();
+        vm.IsBusy.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Customers_AddRenameDelete()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.AddCustomerCommand.ExecuteAsync(null);
+        vm.StatusText.Should().Contain("이름");                       // validation message
+        h.Dialogs.Errors.Should().HaveCount(1);
+
+        vm.NewCustomerName = " New ";
+        await vm.AddCustomerCommand.ExecuteAsync(null);
+        h.Http.Requests.Any(r => r.Method == HttpMethod.Post && r.RequestUri!.AbsolutePath == "/api/admin/customers").Should().BeTrue();
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"name\":\"New\"");
+
+        await vm.LoadAllAsync();
+        vm.SelectedCustomer = vm.Customers[0];
+        h.Dialogs.Prompts.Enqueue("Renamed");
+        await vm.RenameCustomerCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Put && r.RequestUri!.AbsolutePath == "/api/admin/customers/1");
+
+        h.Dialogs.ConfirmResult = true;
+        await vm.DeleteCustomerCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/customers/1");
+    }
+
+    [Fact]
+    public async Task Sites_AddRenameDelete()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.NewSiteName = "공장";
+        vm.NewSiteCustomer = vm.Customers[0];
+        await vm.AddSiteCommand.ExecuteAsync(null);
+        var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post);
+        h.Http.Bodies[i].Should().Contain("\"customerId\":1");
+
+        vm.SelectedSite = vm.Sites[0];
+        h.Dialogs.Prompts.Enqueue("본사2");
+        await vm.RenameSiteCommand.ExecuteAsync(null);
+        Last(h).Should().StartWith("GET");
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Put && r.RequestUri!.AbsolutePath == "/api/admin/sites/10");
+        await vm.DeleteSiteCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/sites/10");
+
+        vm.NewSiteCustomer = null;
+        await vm.AddSiteCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Devices_RenameLineMoveRevokeDelete()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        await vm.RenameDeviceCommand.ExecuteAsync(null);            // nothing selected
+        h.Dialogs.Errors.Should().ContainSingle();
+
+        vm.SelectedDevice = vm.Devices[0];
+        h.Dialogs.Prompts.Enqueue("PC2");
+        await vm.RenameDeviceCommand.ExecuteAsync(null);
+        h.Dialogs.Prompts.Enqueue("L3");
+        await vm.SetDeviceLineCommand.ExecuteAsync(null);
+        vm.DeviceTargetSite = vm.Sites[0];
+        await vm.MoveDeviceCommand.ExecuteAsync(null);
+        var puts = h.Http.Requests.Select((r, i) => (r, i)).Where(x => x.r.Method == HttpMethod.Put).Select(x => h.Http.Bodies[x.i]).ToList();
+        puts.Should().HaveCount(3);
+        puts[0].Should().Contain("PC2").And.Contain("\"siteId\":10");
+        puts[1].Should().Contain("L3");
+
+        await vm.RevokeDeviceCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.RequestUri!.AbsolutePath == "/api/admin/devices/d1/revoke");
+        await vm.DeleteDeviceCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/devices/d1");
+        vm.RefreshDevicesCommand.Execute(null);
+    }
+
+    [Fact]
+    public async Task Users_CreateAndManage()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.CreateUserCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+
+        vm.NewUserLogin = "lee"; vm.NewUserPassword = "Init1"; vm.NewUserRole = "Admin";
+        await vm.CreateUserCommand.ExecuteAsync(null);
+        h.Http.Bodies[h.Http.Requests.FindIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"login\":\"lee\"").And.Contain("\"role\":\"Admin\"");
+
+        await vm.LoadAllAsync();
+        vm.SelectedUser = vm.Users[0];
+        await vm.ToggleRoleCommand.ExecuteAsync(null);
+        await vm.ToggleDisabledCommand.ExecuteAsync(null);
+        var putBodies = h.Http.Requests.Select((r, i) => (r, i)).Where(x => x.r.Method == HttpMethod.Put && x.r.RequestUri!.AbsolutePath == "/api/admin/users/5").Select(x => h.Http.Bodies[x.i]).ToList();
+        putBodies[0].Should().Contain("\"role\":\"Admin\"");
+        putBodies[1].Should().Contain("\"disabled\":true");
+
+        h.Dialogs.Prompts.Enqueue("Temp1!");
+        await vm.ResetPasswordCommand.ExecuteAsync(null);
+        await vm.ResetTotpCommand.ExecuteAsync(null);
+        await vm.UnlockUserCommand.ExecuteAsync(null);
+        var paths = h.Http.Requests.Select(r => r.RequestUri!.AbsolutePath).ToList();
+        paths.Should().Contain("/api/admin/users/5/reset-password").And.Contain("/api/admin/users/5/reset-totp").And.Contain("/api/admin/users/5/unlock");
+        vm.RefreshUsersCommand.Execute(null);
+
+        vm.SelectedUser = null;
+        await vm.ToggleRoleCommand.ExecuteAsync(null);
+        await vm.ToggleDisabledCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Count.Should().BeGreaterThan(2);
+    }
+
+    [Fact]
+    public async Task Permissions_LoadEditSave()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.SelectedUser = vm.Users[0];
+        await Harness.WaitUntil(() => vm.Permissions.Count == 1);
+        vm.DescribeTarget(vm.Permissions[0]).Should().Be("본사");
+
+        vm.PermScope = "customer";
+        vm.PermTarget.Should().NotBeNull();
+        vm.PermLevel = "control";
+        vm.AddPermissionCommand.Execute(null);
+        vm.AddPermissionCommand.Execute(null);                       // duplicate replaces
+        vm.Permissions.Should().HaveCount(2);
+        vm.DescribeTarget(vm.Permissions[1]).Should().Be("ACME");
+
+        vm.SelectedPermission = vm.Permissions[0];
+        vm.RemovePermissionCommand.Execute(null);
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Bodies[i].Should().Contain("\"scope\":\"customer\"").And.Contain("\"scopeId\":1").And.Contain("control");
+
+        vm.PermTarget = null;
+        vm.AddPermissionCommand.Execute(null);
+        vm.StatusText.Should().Contain("대상");
+    }
+
+    [Fact]
+    public async Task EnrollCodes_ShowPlaintextOnce_CopyAndDelete()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        await vm.CreateCodeCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+
+        vm.CodeSite = vm.Sites[0];
+        vm.CodeExpiresHours = 0;
+        await vm.CreateCodeCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().HaveCount(2);
+
+        vm.CodeExpiresHours = 12;
+        await vm.CreateCodeCommand.ExecuteAsync(null);
+        vm.IssuedCode.Should().Be("ABCD-1234");
+        vm.HasIssuedCode.Should().BeTrue();
+        vm.IssuedCodeNote.Should().Contain("한 번만");
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"expiresHours\":12").And.Contain("\"siteId\":10");
+
+        vm.CopyCodeCommand.Execute(null);
+        h.Dialogs.Copied.Should().Equal("ABCD-1234");
+
+        vm.SelectedCode = vm.Codes[0];
+        await vm.DeleteCodeCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/enroll-codes/3");
+    }
+
+    [Fact]
+    public async Task Audit_FiltersAndPaging()
+    {
+        var q = AdminViewModel.BuildAuditQuery(new DateTime(2026, 1, 1), new DateTime(2026, 1, 2), "d 1", "admin", "", 100, 100);
+        q.Should().StartWith("api/admin/audit?from=").And.Contain("deviceId=d%201").And.Contain("actor=admin").And.Contain("skip=100&take=100")
+            .And.NotContain("action=");
+        AdminViewModel.BuildAuditQuery(null, null, "", "", "", 0, 50).Should().Be("api/admin/audit?skip=0&take=50");
+
+        var (vm, h) = Make(); using var _ = h;
+        vm.AuditActor = "admin";
+        await vm.SearchAuditCommand.ExecuteAsync(null);
+        vm.AuditHasMore.Should().BeFalse();
+        await vm.NextAuditPageCommand.ExecuteAsync(null);
+        Last(h).Should().Contain("skip=100");
+        await vm.PrevAuditPageCommand.ExecuteAsync(null);
+        Last(h).Should().Contain("skip=0");
+        await vm.PrevAuditPageCommand.ExecuteAsync(null);
+        vm.AuditPage.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Releases_UploadMultipart_AndEditRollout()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.UploadReleaseCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().HaveCount(1);
+
+        var msi = Path.Combine(Path.GetTempPath(), "rh-" + Guid.NewGuid().ToString("N") + ".msi");
+        File.WriteAllBytes(msi, new byte[] { 1, 2, 3 });
+        h.Dialogs.Files = new[] { msi };
+        vm.PickPackageCommand.Execute(null);
+        vm.ReleasePackagePath.Should().Be(msi);
+
+        vm.ReleaseVersion = "2.0";
+        await vm.UploadReleaseCommand.ExecuteAsync(null);                  // no signature
+        h.Dialogs.Errors.Should().HaveCount(2);
+        vm.ReleaseSignature = "c2ln";
+        vm.ReleaseRollout = 150;
+        await vm.UploadReleaseCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().HaveCount(3);
+        vm.ReleaseRollout = 10;
+        await vm.UploadReleaseCommand.ExecuteAsync(null);
+        var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post);
+        h.Http.Bodies[i].Should().Contain("name=version").And.Contain("name=package").And.Contain("name=signature").And.Contain("c2ln").And.Contain("name=rolloutPercent");
+        vm.ReleaseVersion.Should().BeEmpty();
+
+        await vm.LoadAllAsync();
+        vm.SelectedRelease = vm.Releases[0];
+        h.Dialogs.Prompts.Enqueue("75");
+        await vm.EditRolloutCommand.ExecuteAsync(null);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Bodies[put].Should().Contain("\"rolloutPercent\":75");
+        h.Dialogs.Prompts.Enqueue("abc");
+        await vm.EditRolloutCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().HaveCount(4);
+        h.Dialogs.Prompts.Enqueue(null);
+        await vm.EditRolloutCommand.ExecuteAsync(null);
+        File.Delete(msi);
+    }
+
+    [Fact]
+    public async Task Settings_ProtectionPassword_ConfirmWhenEmpty()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        h.Dialogs.ConfirmResult = false;
+        await vm.SaveSettingsCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().BeEmpty();
+
+        vm.ProtectionPassword = "Secret1!";
+        await vm.SaveSettingsCommand.ExecuteAsync(null);
+        h.Http.Bodies.Last().Should().Contain("agentProtectionPassword");
+        Last(h).Should().Be("PUT /api/admin/settings");
+        vm.ProtectionPassword.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ServerError_IsShownInKorean_And401IsSilent()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        h.Http.Respond = _ => FakeHandler.Json("{}", HttpStatusCode.Forbidden);
+        vm.NewCustomerName = "x";
+        await vm.AddCustomerCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("권한");
+
+        h.Http.Respond = _ => new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        await vm.AddCustomerCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().HaveCount(1);
+    }
+}

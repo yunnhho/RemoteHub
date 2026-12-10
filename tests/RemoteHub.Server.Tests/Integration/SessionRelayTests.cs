@@ -1,0 +1,257 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using FluentAssertions;
+using Google.Protobuf;
+using Microsoft.EntityFrameworkCore;
+using RemoteHub.Protocol;
+using RemoteHub.Server.Realtime;
+using RemoteHub.Server.Security;
+
+namespace RemoteHub.Server.Tests.Integration;
+
+[Collection(ServerCollection.Name)]
+public class SessionRelayTests(ServerFixture f)
+{
+    private sealed record Setup(TestUser Controller, Guid DeviceId, WsPeer Agent, WsPeer Console, int CustomerId);
+
+    private async Task<Setup> SetupAsync()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (customerId, siteId) = await f.CreateSiteAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var controller = await f.CreateUserAsync(Roles.User, new Grant("site", siteId, "control"));
+        var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+        await agent.SendAsync(MsgType.Heartbeat, AgentTests.Beat());
+        var console = await f.ConnectAsync("/ws/console", "Bearer " + controller.Token);
+        await AgentTests.ExpectStatusAsync(console, deviceId, s => s.Online);
+        return new Setup(controller, deviceId, agent, console, customerId);
+    }
+
+    private static async Task<SessionResponse> RequestAsync(WsPeer console, Guid deviceId, SessionKind kind, SessionMode mode, int monitor = 0)
+    {
+        var rid = Guid.NewGuid().ToString();
+        await console.SendAsync(MsgType.SessionRequest, new SessionRequest { RequestId = rid, DeviceId = deviceId.ToString(), Kind = kind, Mode = mode, Monitor = monitor });
+        var resp = (await console.ExpectAsync(MsgType.SessionResponse)).Unpack(SessionResponse.Parser);
+        resp.RequestId.Should().Be(rid);
+        return resp;
+    }
+
+    [Fact]
+    public async Task StreamSession_RelaysBothWays_BlocksSecondControl_AndEndsCleanly()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control, monitor: 0);
+        resp.Ok.Should().BeTrue();
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        start.SessionId.Should().Be(resp.SessionId);
+        start.AdminLogin.Should().Be(s.Controller.Login);
+        start.AgentToken.Should().NotBeEmpty();
+        var dto = await f.Client(s.Controller.Token).GetFromJsonAsync<System.Text.Json.JsonElement>($"/api/devices/{s.DeviceId}");
+        dto.GetProperty("activeSessions")[0].GetString().Should().Be("control:" + s.Controller.Login);
+
+        // Second control request on the same device: busy. View is still allowed.
+        (await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control)).Error.Code.Should().Be("busy");
+
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var helperRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+        // One-time token: reuse fails.
+        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken)).Should().Be(401);
+        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token)).Should().Be(409);
+
+        await helperRelay.SendAsync(MsgType.Frame, new Frame { Codec = "jpeg-tiles", Width = 1920, Height = 1080, KeyFrame = true }, Channel.Stream, resp.SessionId);
+        (await consoleRelay.ExpectAsync(MsgType.Frame)).Unpack(Frame.Parser).Codec.Should().Be("jpeg-tiles");
+        await consoleRelay.SendAsync(MsgType.KeyEvent, new KeyEvent { VirtualKey = 0x41, Down = true }, Channel.Stream, resp.SessionId);
+        (await helperRelay.ExpectAsync(MsgType.KeyEvent)).Unpack(KeyEvent.Parser).VirtualKey.Should().Be(0x41);
+        await consoleRelay.SendAsync(MsgType.StreamSettings, new StreamSettings { Monitor = 1 }, Channel.Stream, resp.SessionId);
+        await helperRelay.ExpectAsync(MsgType.StreamSettings);
+
+        await consoleRelay.DisposeAsync();
+        (await helperRelay.WaitClosedAsync()).Should().BeTrue();
+        (await s.Console.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser).SessionId.Should().Be(resp.SessionId);
+        (await s.Agent.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser).Reason.Should().Be("closed");
+
+        await using var db = f.Db();
+        var sid = Guid.Parse(resp.SessionId);
+        (await db.Sessions.FindAsync(sid))!.EndedAt.Should().NotBeNull();
+        var actions = await db.AuditLogs.Where(a => a.DeviceId == s.DeviceId).Select(a => a.Action).ToListAsync();
+        actions.Should().Contain(["session.start", "session.monitor_switch", "session.end"]);
+        RelaySocket.BytesRelayed.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task ViewSession_DropsInput_ButForwardsFrames()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        start.Mode.Should().Be(SessionMode.View);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var helperRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+
+        await consoleRelay.SendAsync(MsgType.MouseEvent, new MouseEvent { Action = MouseAction.Down }, Channel.Stream);
+        await consoleRelay.SendAsync(MsgType.Clipboard, new Clipboard { Text = "secret" }, Channel.Stream);
+        await consoleRelay.SendAsync(MsgType.Ping, new Ping { TimestampMs = 7 }, Channel.Stream);
+        var first = await helperRelay.ReceiveAsync();
+        first!.Type.Should().Be(MsgType.Ping, "input must be dropped in view mode");
+
+        await helperRelay.SendAsync(MsgType.Frame, new Frame { FrameNo = 1 }, Channel.Stream);
+        (await consoleRelay.ExpectAsync(MsgType.Frame)).Unpack(Frame.Parser).FrameNo.Should().Be(1UL);
+
+        // Agent ends the session over its control channel.
+        await s.Agent.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = resp.SessionId, Reason = "no_user_session" });
+        (await s.Console.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser).Reason.Should().Be("no_user_session");
+        (await consoleRelay.WaitClosedAsync()).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task FileSession_AuditsMetadata_AndConsoleCanEndViaControl()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        (await RequestAsync(s.Console, s.DeviceId, SessionKind.File, SessionMode.View)).Error.Code.Should().Be("invalid_request");
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.File, SessionMode.Control);
+        resp.Ok.Should().BeTrue();
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var agentRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+
+        await consoleRelay.SendAsync(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t1", RemotePath = @"C:\mes\app.zip", Size = 10, Sha256Hex = "ab" }, Channel.File);
+        await agentRelay.ExpectAsync(MsgType.FileUploadBegin);
+        await agentRelay.SendAsync(MsgType.FileComplete, new FileComplete { TransferId = "t1", Ok = true, Sha256Hex = "ab" }, Channel.File);
+        await consoleRelay.ExpectAsync(MsgType.FileComplete);
+
+        await s.Console.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = resp.SessionId });
+        (await agentRelay.WaitClosedAsync()).Should().BeTrue();
+
+        await using var db = f.Db();
+        var upload = await db.AuditLogs.SingleAsync(a => a.DeviceId == s.DeviceId && a.Action == "file.upload");
+        upload.Detail.Should().Contain("app.zip").And.Contain("\"size\":10");
+        (await db.AuditLogs.AnyAsync(a => a.DeviceId == s.DeviceId && a.Action == "file.complete")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ViewOnlyUser_CannotControl_PowerOrSas()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await s.Console.DisposeAsync();
+        var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", s.CustomerId, "view"));
+        await using var console = await f.ConnectAsync("/ws/console", "Bearer " + viewer.Token);
+        (await RequestAsync(console, s.DeviceId, SessionKind.Stream, SessionMode.Control)).Error.Code.Should().Be("forbidden");
+        (await RequestAsync(console, s.DeviceId, SessionKind.File, SessionMode.Control)).Error.Code.Should().Be("forbidden");
+        (await RequestAsync(console, Guid.NewGuid(), SessionKind.Stream, SessionMode.View)).Error.Code.Should().Be("not_found");
+        (await RequestAsync(console, s.DeviceId, SessionKind.Stream, SessionMode.View, monitor: -1)).Error.Code.Should().Be("invalid_request");
+
+        await console.SendAsync(MsgType.PowerCommand, new PowerCommand { RequestId = "p1", DeviceId = s.DeviceId.ToString(), Action = PowerAction.Reboot });
+        (await console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("forbidden");
+        await console.SendAsync(MsgType.SasRequest, new SasRequest { RequestId = "s1", DeviceId = s.DeviceId.ToString() });
+        (await console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("forbidden");
+    }
+
+    [Fact]
+    public async Task PowerAndSas_AreForwarded_Audited_AndAcknowledged()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        await s.Console.SendAsync(MsgType.PowerCommand, new PowerCommand { RequestId = "p1", DeviceId = s.DeviceId.ToString(), Action = PowerAction.Reboot });
+        (await s.Agent.ExpectAsync(MsgType.PowerCommand)).Unpack(PowerCommand.Parser).Action.Should().Be(PowerAction.Reboot);
+        (await s.Console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Ok.Should().BeTrue();
+        await s.Console.SendAsync(MsgType.PowerCommand, new PowerCommand { RequestId = "p2", DeviceId = s.DeviceId.ToString() });
+        (await s.Console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("invalid_request");
+        await s.Console.SendAsync(MsgType.SasRequest, new SasRequest { RequestId = "s1", DeviceId = s.DeviceId.ToString() });
+        await s.Agent.ExpectAsync(MsgType.SasRequest);
+        (await s.Console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).RequestId.Should().Be("s1");
+
+        await using var db = f.Db();
+        var actions = await db.AuditLogs.Where(a => a.DeviceId == s.DeviceId).Select(a => a.Action).ToListAsync();
+        actions.Should().Contain(["device.power", "device.sas"]);
+    }
+
+    [Fact]
+    public async Task Thumbnail_UploadIsPushedToRequestingConsole()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "th1", DeviceId = s.DeviceId.ToString() });
+        var forwarded = (await s.Agent.ExpectAsync(MsgType.ThumbnailRequest)).Unpack(ThumbnailRequest.Parser);
+        forwarded.MaxWidth.Should().Be(320);
+        forwarded.UploadToken.Should().NotBeEmpty();
+
+        var http = f.Client();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Session", forwarded.UploadToken);
+        var body = new ThumbnailResult { Thumbnails = { new MonitorThumbnail { Index = 0, Width = 1920, Height = 1080, Jpeg = ByteString.CopyFrom(1, 2, 3) } } };
+        var content = new ByteArrayContent(body.ToByteArray());
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/x-protobuf");
+        (await http.PostAsync("/api/agent/thumbnails", content)).StatusCode.Should().Be(System.Net.HttpStatusCode.NoContent);
+        (await http.PostAsync("/api/agent/thumbnails", new ByteArrayContent(body.ToByteArray()))).StatusCode.Should().Be(System.Net.HttpStatusCode.Unauthorized);
+
+        var result = (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser);
+        result.RequestId.Should().Be("th1");
+        result.DeviceId.Should().Be(s.DeviceId.ToString());
+        result.Thumbnails.Should().ContainSingle();
+
+        await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "th2", DeviceId = Guid.NewGuid().ToString() });
+        (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser).Error.Code.Should().Be("not_found");
+
+        await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "th3", DeviceId = s.DeviceId.ToString(), MaxWidth = 5000 });
+        var third = (await s.Agent.ExpectAsync(MsgType.ThumbnailRequest)).Unpack(ThumbnailRequest.Parser);
+        third.MaxWidth.Should().Be(1920);
+        var bad = new ByteArrayContent([0xFF, 0xFF, 0xFF]);
+        var http3 = f.Client();
+        http3.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Session", third.UploadToken);
+        (await http3.PostAsync("/api/agent/thumbnails", bad)).StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+        (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser).Error.Code.Should().Be("bad_upload");
+    }
+
+    [Fact]
+    public async Task OfflineDevice_AndForeignSession_AreRejected()
+    {
+        var s = await SetupAsync();
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View);
+        resp.Ok.Should().BeTrue();
+        var other = await f.CreateUserAsync(Roles.Admin);
+        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + other.Token)).Should().Be(401);
+        (await f.ConnectFailureAsync($"/ws/relay?session_id={Guid.NewGuid()}", "Session nope")).Should().Be(401);
+        (await f.ConnectFailureAsync("/ws/relay?session_id=bad", "Session nope")).Should().Be(400);
+
+        await s.Agent.DisposeAsync();
+        await AgentTests.ExpectStatusAsync(s.Console, s.DeviceId, st => !st.Online);
+        (await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View)).Error.Code.Should().Be("offline");
+        await s.Console.SendAsync(MsgType.SasRequest, new SasRequest { RequestId = "s9", DeviceId = s.DeviceId.ToString() });
+        (await s.Console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("offline");
+        await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "t9", DeviceId = s.DeviceId.ToString() });
+        (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser).Error.Code.Should().Be("offline");
+    }
+
+    [Fact]
+    public async Task UnpairedSession_TimesOut()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+
+        var session = f.Get<SessionManager>().Get(Guid.Parse(resp.SessionId))!;
+        // Simulate the 60 s pairing deadline passing.
+        typeof(RelaySession).GetField("<CreatedAt>k__BackingField", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(session, DateTimeOffset.UtcNow.AddMinutes(-2));
+        await f.Get<SessionManager>().SweepAsync();
+
+        (await consoleRelay.WaitClosedAsync()).Should().BeTrue();
+        (await s.Console.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser).Reason.Should().Be("timeout");
+        // The control slot is free again.
+        var again = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        again.Ok.Should().BeTrue();
+    }
+}

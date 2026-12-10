@@ -1,0 +1,459 @@
+using Google.Protobuf;
+using RemoteHub.Console.Logic;
+using RemoteHub.Console.Models;
+using RemoteHub.Console.Services;
+using RemoteHub.Console.ViewModels;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+
+namespace RemoteHub.Console.Tests;
+
+public class ViewerViewModelTests
+{
+    private sealed class SolidDecoder : ITileDecoder
+    {
+        public DecodedTile Decode(Tile t) => new(t.X, t.Y, t.Width, t.Height, Enumerable.Repeat((byte)7, t.Width * t.Height * 4).ToArray());
+    }
+
+    private static DeviceRow Device(string permission = "control") =>
+        new(new DeviceDto { Id = "d1", Name = "PC-A", Permission = permission, Online = true });
+
+    private static async Task<(Harness h, ViewerViewModel vm, DateTimeOffset[] clock)> MakeAsync(SessionMode mode = SessionMode.Control, string permission = "control")
+    {
+        var h = new Harness();
+        await h.StartAsync();
+        var clock = new[] { new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero) };
+        var vm = new ViewerViewModel(h.Session, Device(permission), mode, 0, h.Dialogs, new SolidDecoder(), () => clock[0]);
+        return (h, vm, clock);
+    }
+
+    /// <summary>Next envelope from the console, skipping the periodic keep-alive Ping.</summary>
+    private static async Task<Envelope> NextAsync(EnvelopeConnection agent, CancellationToken ct)
+    {
+        while (true)
+        {
+            var e = (await agent.ReceiveAsync(ct))!;
+            if (e.Type != MsgType.Ping) return e;
+        }
+    }
+
+    private static async Task<List<MsgType>> ReadAsync(EnvelopeConnection agent, int count, CancellationToken ct)
+    {
+        var l = new List<MsgType>();
+        for (int i = 0; i < count; i++) l.Add((await NextAsync(agent, ct)).Type);
+        return l;
+    }
+
+    [Fact]
+    public async Task Start_RequestsStreamSession_AndConnects()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+
+        vm.IsConnected.Should().BeTrue();
+        vm.StatusText.Should().Be("연결됨");
+        vm.Title.Should().Contain("PC-A").And.Contain("제어");
+        var req = h.Server.Snapshot().Single(e => e.Type == MsgType.SessionRequest).Unpack(SessionRequest.Parser);
+        (req.Kind, req.Mode, req.DeviceId).Should().Be((SessionKind.Stream, SessionMode.Control, "d1"));
+        h.Agents.Should().HaveCount(1);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Start_ServerRefuses_ShowsKoreanReason()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        h.Server.OnSession = r => new SessionResponse { RequestId = r.RequestId, Ok = false, Error = new Error { Code = "busy" } };
+        await vm.StartAsync();
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("제어 세션");
+        h.Agents.Should().BeEmpty();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task RelayFailure_IsReportedNotThrown()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        h.Session.RelayOpener = (_, _, _) => throw new IOException("boom");
+        await vm.StartAsync();
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("중계 서버");
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task AgentMessages_FlowToViewModel_AndInputFlowsBack()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        var frames = new List<(PixelRect, bool)>();
+        var clip = new List<string>();
+        vm.FrameApplied += (r, resized) => frames.Add((r, resized));
+        vm.ApplyClipboardText += clip.Add;
+        await vm.StartAsync();
+        var agent = h.Agents[0];
+
+        var list = new MonitorList { Current = 0 };
+        list.Monitors.Add(new MonitorInfo { Index = 0, Width = 100, Height = 50 });
+        list.Monitors.Add(new MonitorInfo { Index = 1, Width = 80, Height = 40 });
+        await agent.SendAsync(MsgType.MonitorList, list, h.Cts.Token);
+        var f = new Frame { Codec = "jpeg-tiles", Width = 100, Height = 50, KeyFrame = true, Quality = 70 };
+        f.Tiles.Add(new Tile { X = 0, Y = 0, Width = 100, Height = 50, Data = ByteString.CopyFrom(1) });
+        await agent.SendAsync(MsgType.Frame, f, h.Cts.Token);
+        await agent.SendAsync(MsgType.Clipboard, new RemoteHub.Protocol.Clipboard { Text = "from-remote" }, h.Cts.Token);
+        await Harness.WaitUntil(() => frames.Count == 1 && clip.Count == 1 && vm.Monitors.Count == 2);
+        vm.SelectedMonitor!.Index.Should().Be(0);
+        vm.RemoteWidth.Should().Be(100);
+        vm.RemoteHeight.Should().Be(50);
+        vm.Buffer.Should().NotBeNull();
+        clip.Single().Should().Be("from-remote");
+
+        // input (view 100x50 shown at 2x -> remote coords halve)
+        vm.OnMouseMove(100, 50, 200, 100);
+        vm.OnMouseButton(true, 0, 100, 50, 200, 100);
+        vm.OnMouseButton(false, 2, 100, 50, 200, 100);
+        vm.OnWheel(120, false, 100, 50, 200, 100);
+        vm.OnKey(0x41, true);
+        vm.OnKey(0, true);                       // unknown key ignored
+        vm.OnLocalClipboard("from-local");
+        vm.OnLocalClipboard("from-remote");      // echo of what we just applied: not sent back
+        vm.OnLocalClipboard("from-local");       // unchanged
+        var got = new List<Envelope>();
+        for (int i = 0; i < 5; i++) got.Add(await NextAsync(agent, h.Cts.Token));
+        got.Select(e => e.Type).Should().Equal(MsgType.MouseEvent, MsgType.MouseEvent, MsgType.MouseEvent, MsgType.MouseEvent, MsgType.KeyEvent);
+        var move = got[0].Unpack(MouseEvent.Parser);
+        (move.X, move.Y, move.Action).Should().Be((50, 25, MouseAction.Move));
+        got[1].Unpack(MouseEvent.Parser).Button.Should().Be(MouseButton.Left);
+        got[2].Unpack(MouseEvent.Parser).Button.Should().Be(MouseButton.Right);
+        got[3].Unpack(MouseEvent.Parser).Delta.Should().Be(120);
+        got[4].Unpack(KeyEvent.Parser).VirtualKey.Should().Be(0x41);
+        (await NextAsync(agent, h.Cts.Token)).Type.Should().Be(MsgType.Clipboard);
+
+        vm.UpdateStats();
+        vm.StatsText.Should().Contain("jpeg-tiles").And.Contain("100x50");
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task MonitorQualityAndSpecialKeys_SendMessages()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        var agent = h.Agents[0];
+        var list = new MonitorList { Current = 0 };
+        list.Monitors.Add(new MonitorInfo { Index = 0 });
+        list.Monitors.Add(new MonitorInfo { Index = 1 });
+        await agent.SendAsync(MsgType.MonitorList, list, h.Cts.Token);
+        // agent-side connection is the peer: messages the console sends arrive on h.Agents[0]
+        await Harness.WaitUntil(() => vm.Monitors.Count == 2);
+
+        vm.SelectedMonitor = vm.Monitors[1];
+        vm.QualityIndex = 2;
+        await vm.SendWinKeyCommand.ExecuteAsync(null);
+        await vm.SendAltTabCommand.ExecuteAsync(null);
+        await vm.SendCtrlAltDelCommand.ExecuteAsync(null);
+
+        var types = await ReadAsync(agent, 8, h.Cts.Token);
+        types.Take(2).Should().Equal(MsgType.StreamSettings, MsgType.StreamSettings);
+        types.Skip(2).Should().OnlyContain(t => t == MsgType.KeyEvent);
+        h.Server.Count(MsgType.SasRequest).Should().Be(1);
+        vm.FitWindowCommand.Execute(null);
+        vm.FitToWindow.Should().BeTrue();
+        vm.ActualSizeCommand.Execute(null);
+        vm.FitToWindow.Should().BeFalse();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task ViewMode_BlocksInput_AndToggleReconnectsInOtherMode()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _ = h;
+        await vm.StartAsync();
+        vm.IsControl.Should().BeFalse();
+        vm.OnKey(0x41, true);
+        vm.OnMouseMove(1, 1, 10, 10);
+        vm.OnLocalClipboard("x");
+        await vm.SendCtrlAltDelCommand.ExecuteAsync(null);
+        h.Server.Count(MsgType.SasRequest).Should().Be(0);
+
+        await vm.ToggleModeCommand.ExecuteAsync(null);
+        vm.IsControl.Should().BeTrue();
+        vm.ModeButtonText.Should().Contain("보기");
+        var modes = h.Server.Snapshot().Where(e => e.Type == MsgType.SessionRequest).Select(e => e.Unpack(SessionRequest.Parser).Mode).ToList();
+        modes.Should().Equal(SessionMode.View, SessionMode.Control);
+        h.Agents.Should().HaveCount(2);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task ToggleToControl_WithoutPermission_IsRefused()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View, "view");
+        using var _ = h;
+        await vm.StartAsync();
+        vm.CanSwitchToControl.Should().BeFalse();
+        await vm.ToggleModeCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+        vm.IsControl.Should().BeFalse();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task PeerDisconnect_ShowsReason_AndReconnectWorks()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await h.Agents[0].CloseAsync(h.Cts.Token);
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        vm.StatusText.Should().NotBeEmpty();
+
+        await vm.ReconnectCommand.ExecuteAsync(null);
+        vm.IsConnected.Should().BeTrue();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task ControlSessionEnd_Notice_ShowsReason()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        var sid = h.Server.Snapshot().Count; // session id is the one the server generated
+        var resp = h.Server.OnSession(new SessionRequest { RequestId = "x" }); // different id: must be ignored
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = resp.SessionId, Reason = "no_user_session" });
+        await Task.Delay(100);
+        vm.IsConnected.Should().BeTrue();
+        var realId = vm.GetType().GetField("_sessionId", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(vm) as string;
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = realId!, Reason = "helper_failed" });
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        vm.StatusText.Should().Contain("캡처");
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Reboot_WaitsForOfflineThenOnline_AndReconnectsSameMode()
+    {
+        var (h, vm, clock) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+
+        h.Dialogs.ConfirmResult = false;
+        await vm.RebootCommand.ExecuteAsync(null);
+        h.Server.Count(MsgType.PowerCommand).Should().Be(0);
+        h.Dialogs.ConfirmResult = true;
+        await vm.RebootCommand.ExecuteAsync(null);
+        h.Server.Count(MsgType.PowerCommand).Should().Be(1);
+
+        await h.Agents[0].CloseAsync(h.Cts.Token);          // reboot kills the relay
+        await Harness.WaitUntil(() => vm.StatusText == "재부팅 대기 중…");
+        vm.IsConnected.Should().BeFalse();
+
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "other", Online = true });   // other device ignored
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = false });
+        clock[0] = clock[0].AddMinutes(2);
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = true });
+
+        await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
+        h.Server.Count(MsgType.SessionRequest).Should().Be(2);
+        vm.IsControl.Should().BeTrue();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Reboot_WaitTimesOutAfterTenMinutes()
+    {
+        var (h, vm, clock) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await vm.RebootCommand.ExecuteAsync(null);
+        clock[0] = clock[0].AddMinutes(11);
+        vm.UpdateStats();
+        vm.StatusText.Should().Contain("10분");
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Reboot_NotAllowedInViewMode_AndServerFailureShown()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _ = h;
+        await vm.StartAsync();
+        await vm.RebootCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+
+        var (h2, vm2, _) = await MakeAsync();
+        using var __ = h2;
+        await vm2.StartAsync();
+        h2.Server.PowerOk = false;
+        await vm2.RebootCommand.ExecuteAsync(null);
+        h2.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("권한");
+        vm.Dispose(); vm2.Dispose();
+    }
+}
+
+public class FileTransferViewModelTests : IDisposable
+{
+    private readonly string _local = Path.Combine(Path.GetTempPath(), "rh-ftvm-" + Guid.NewGuid().ToString("N"));
+    public FileTransferViewModelTests() => Directory.CreateDirectory(_local);
+    public void Dispose() { try { Directory.Delete(_local, true); } catch (IOException) { } }
+
+    private (FileTransferViewModel vm, FakeFileAgent agent, FakeDialogs dialogs, Harness h) Make()
+    {
+        var h = new Harness();
+        var (c, a) = MemoryTransport.CreatePair();
+        var session = new FileSession(new EnvelopeConnection(c, Channel.File, "F"));
+        session.Start(h.Cts.Token);
+        var agent = new FakeFileAgent(a);
+        agent.Start(h.Cts.Token);
+        var svc = new FileTransferService(_ => Task.FromResult(session), 2, _ => TimeSpan.Zero);
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs, svc) { LocalPath = _local };
+        return (vm, agent, h.Dialogs, h);
+    }
+
+    [Fact]
+    public async Task Init_ListsLocalAndRemote_SortedDirsFirst()
+    {
+        var (vm, agent, _, h) = Make();
+        using var _ = h;
+        File.WriteAllText(Path.Combine(_local, "b.txt"), "x");
+        Directory.CreateDirectory(Path.Combine(_local, "sub"));
+        agent.ListEntries.Add(new FileEntry { Name = "z.txt", FullPath = @"C:\z.txt", Size = 2048, ModifiedUnixMs = 1_700_000_000_000 });
+        agent.ListEntries.Add(new FileEntry { Name = "dir", FullPath = @"C:\dir", IsDirectory = true });
+
+        await vm.InitAsync();
+
+        vm.LocalItems.Select(i => i.Name).Should().Equal("sub", "b.txt");
+        vm.RemoteItems.Select(i => i.Name).Should().Equal("dir", "z.txt");
+        vm.RemoteItems[1].SizeText.Should().Be("2 KB");
+        vm.RemoteItems[1].Modified.Should().NotBeNull();
+        vm.Title.Should().Contain("PC-A");
+    }
+
+    [Fact]
+    public async Task Navigation_LocalAndRemote()
+    {
+        var (vm, agent, _, h) = Make();
+        using var _ = h;
+        Directory.CreateDirectory(Path.Combine(_local, "sub"));
+        vm.RefreshLocalCommand.Execute(null);
+        vm.OpenLocal(vm.LocalItems[0]);
+        vm.LocalPath.Should().EndWith("sub");
+        vm.LocalUpCommand.Execute(null);
+        vm.LocalPath.Should().Be(_local);
+        vm.OpenLocal(null);
+
+        agent.ListEntries.Add(new FileEntry { Name = "dir", FullPath = @"C:\dir", IsDirectory = true });
+        await vm.OpenRemoteAsync(vm.RemoteItems.FirstOrDefault());
+        await vm.RefreshRemoteAsync();
+        await vm.OpenRemoteAsync(vm.RemoteItems[0]);
+        vm.RemotePath.Should().Be(@"C:\dir");
+        await vm.RemoteUpCommand.ExecuteAsync(null);
+        vm.RemotePath.Should().Be(@"C:\");
+        await vm.RemoteUpCommand.ExecuteAsync(null);
+        vm.RemotePath.Should().BeEmpty();
+        await vm.RemoteUpCommand.ExecuteAsync(null);
+
+        vm.LocalPath = "";
+        vm.RefreshLocalCommand.Execute(null);
+        vm.LocalItems.Should().NotBeEmpty();             // drive list
+        vm.LocalPath = Path.Combine(_local, "does-not-exist");
+        vm.RefreshLocalCommand.Execute(null);
+        vm.StatusText.Should().Contain("로컬 폴더");
+    }
+
+    [Fact]
+    public async Task Upload_And_Download_ShowProgressAndVerify()
+    {
+        var (vm, agent, _, h) = Make();
+        using var _ = h;
+        var data = new byte[3000];
+        new Random(1).NextBytes(data);
+        File.WriteAllBytes(Path.Combine(_local, "up.bin"), data);
+        vm.RemotePath = @"C:\inbox";
+        vm.RefreshLocalCommand.Execute(null);
+
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { vm.LocalItems.First(i => i.Name == "up.bin") });
+        agent.Files[@"C:\inbox\up.bin"].Should().Equal(data);
+        vm.Transfers.Should().ContainSingle();
+        vm.Transfers[0].Percent.Should().Be(100);
+        vm.Transfers[0].Status.Should().Contain("완료");
+
+        agent.Files[@"C:\inbox\down.bin"] = data;
+        var remoteItem = new FileItem { Name = "down.bin", FullPath = @"C:\inbox\down.bin" };
+        await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { remoteItem });
+        File.ReadAllBytes(Path.Combine(_local, "down.bin")).Should().Equal(data);
+
+        vm.ClearFinishedCommand.Execute(null);
+        vm.Transfers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Upload_Folder_AndFailedTransfer_AreReported()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        var folder = Path.Combine(_local, "proj");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "a.txt"), "hello");
+        vm.RemotePath = @"C:\d";
+        vm.RefreshLocalCommand.Execute(null);
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { vm.LocalItems.First(i => i.Name == "proj") });
+        agent.Files.Keys.Should().Contain(@"C:\d\proj\a.txt");
+
+        agent.CorruptHash = true;
+        await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { new() { Name = "x", FullPath = @"C:\d\proj\a.txt" } });
+        vm.Transfers.Last().IsFailed.Should().BeTrue();
+        vm.Transfers.Last().Status.Should().Contain("무결성");
+
+        vm.RemotePath = "";
+        await vm.UploadCommand.ExecuteAsync(null);
+        dialogs.Errors.Should().ContainSingle().Which.Should().Contain("원격 폴더");
+        vm.LocalPath = "";
+        await vm.DownloadCommand.ExecuteAsync(null);
+        dialogs.Errors.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task RemoteOps_Mkdir_Rename_Delete()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        await vm.RemoteMkdirCommand.ExecuteAsync(null);                  // at drive list
+        dialogs.Errors.Should().ContainSingle();
+
+        vm.RemotePath = @"C:\w";
+        dialogs.Prompts.Enqueue("new");
+        await vm.RemoteMkdirCommand.ExecuteAsync(null);
+        agent.Dirs.Should().Contain(@"C:\w\new");
+
+        vm.SelectedRemote = new FileItem { Name = "old.txt", FullPath = @"C:\w\old.txt" };
+        dialogs.Prompts.Enqueue("renamed.txt");
+        await vm.RemoteRenameCommand.ExecuteAsync(null);
+        dialogs.Errors.Should().ContainSingle();                         // fake agent only knows mkdir/bad; rename is ok but nothing listed
+
+        dialogs.ConfirmResult = false;
+        await vm.RemoteDeleteCommand.ExecuteAsync(null);
+        dialogs.ConfirmResult = true;
+        vm.SelectedRemote = new FileItem { Name = "bad", FullPath = @"C:\bad" };
+        await vm.RemoteDeleteCommand.ExecuteAsync(null);
+        dialogs.Errors.Should().HaveCount(2).And.Contain(e => e.Contains("권한"));
+        vm.SelectedRemote = null;
+        await vm.RemoteRenameCommand.ExecuteAsync(null);
+        await vm.RemoteDeleteCommand.ExecuteAsync(null);
+    }
+
+    [Fact]
+    public void FormatSize_Units()
+    {
+        FileItem.FormatSize(10).Should().Be("10 B");
+        FileItem.FormatSize(1536).Should().Be("1.5 KB");
+        FileItem.FormatSize(5L * 1024 * 1024 * 1024).Should().Be("5 GB");
+    }
+}

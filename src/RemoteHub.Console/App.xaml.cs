@@ -1,0 +1,72 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Windows;
+using RemoteHub.Console.Logic;
+using RemoteHub.Console.Services;
+using RemoteHub.Console.ViewModels;
+using RemoteHub.Console.Views;
+using RemoteHub.Protocol;
+
+namespace RemoteHub.Console;
+
+[ExcludeFromCodeCoverage]
+public partial class App : Application, IWindowService
+{
+    private readonly WpfDialogService _dialogs = new();
+    private AppSession? _session;
+    private Window? _loginWindow;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        ShowLogin();
+    }
+
+    private void ShowLogin()
+    {
+        var vm = new LoginViewModel(new SettingsStore());
+        var window = new LoginWindow(vm);
+        vm.LoggedIn += result => OnLoggedIn(result, window);
+        window.Closed += (_, _) => { if (_session == null && _loginWindow == window) Shutdown(); };
+        _loginWindow = window;
+        window.Show();
+    }
+
+    private void OnLoggedIn(LoginResult result, Window loginWindow)
+    {
+        var session = new AppSession(result.Settings, result.Api, result.Login, result.Role)
+        {
+            Post = a => Dispatcher.BeginInvoke(a),
+        };
+        _session = session;
+        session.Expired += () => ReturnToLogin("세션이 만료되었거나 인증이 거부되었습니다. 다시 로그인하세요.");
+        session.StartControl();
+
+        var mainVm = new MainViewModel(session, _dialogs, this);
+        var main = new MainWindow(mainVm);
+        mainVm.LogoutRequested += () => ReturnToLogin(null);
+        main.Closed += (_, _) => { if (_session == session) { _session = null; session.Dispose(); Shutdown(); } };
+        main.Show();
+        _loginWindow = null;
+        loginWindow.Close();
+    }
+
+    private void ReturnToLogin(string? message)
+    {
+        var old = _session;
+        _session = null;
+        foreach (var w in Windows.OfType<Window>().ToList()) w.Close();
+        old?.Dispose();
+        if (message != null) MessageBox.Show(message, "RemoteHub", MessageBoxButton.OK, MessageBoxImage.Information);
+        ShowLogin();
+    }
+
+    // ---- IWindowService ----
+    public void OpenViewer(AppSession session, DeviceRow device, SessionMode mode, int monitor) =>
+        new ViewerWindow(new ViewerViewModel(session, device, mode, monitor, _dialogs)).Show();
+
+    public void OpenFiles(AppSession session, DeviceRow device) =>
+        new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs)).Show();
+
+    public void OpenAdmin(AppSession session) =>
+        new AdminWindow(new AdminViewModel(session, _dialogs)).Show();
+}

@@ -1,0 +1,244 @@
+<Window x:Class="RemoteHub.Console.Views.AdminWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:RemoteHub.Console.ViewModels"
+        Title="RemoteHub 관리" Width="1100" Height="740" WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="B2V"/>
+    </Window.Resources>
+    <DockPanel>
+        <StatusBar DockPanel.Dock="Bottom">
+            <StatusBarItem><TextBlock Text="{Binding StatusText}"/></StatusBarItem>
+            <StatusBarItem HorizontalAlignment="Right">
+                <ProgressBar IsIndeterminate="True" Width="80" Height="8" Visibility="{Binding IsBusy, Converter={StaticResource B2V}}"/>
+            </StatusBarItem>
+        </StatusBar>
+        <TabControl Margin="4">
+            <TabItem Header="고객사 / 사이트">
+                <Grid Margin="6">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Text="고객사" FontWeight="Bold"/>
+                        <DockPanel DockPanel.Dock="Top">
+                            <Button DockPanel.Dock="Right" Content="추가" Command="{Binding AddCustomerCommand}"/>
+                            <TextBox Text="{Binding NewCustomerName, UpdateSourceTrigger=PropertyChanged}"/>
+                        </DockPanel>
+                        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
+                            <Button Content="이름 변경" Command="{Binding RenameCustomerCommand}"/>
+                            <Button Content="삭제" Command="{Binding DeleteCustomerCommand}"/>
+                        </StackPanel>
+                        <ListBox ItemsSource="{Binding Customers}" SelectedItem="{Binding SelectedCustomer}" DisplayMemberPath="Name"/>
+                    </DockPanel>
+                    <DockPanel Grid.Column="2">
+                        <TextBlock DockPanel.Dock="Top" Text="사이트" FontWeight="Bold"/>
+                        <DockPanel DockPanel.Dock="Top">
+                            <Button DockPanel.Dock="Right" Content="추가" Command="{Binding AddSiteCommand}"/>
+                            <ComboBox DockPanel.Dock="Left" Width="140" ItemsSource="{Binding Customers}" DisplayMemberPath="Name" SelectedItem="{Binding NewSiteCustomer}"/>
+                            <TextBox Text="{Binding NewSiteName, UpdateSourceTrigger=PropertyChanged}"/>
+                        </DockPanel>
+                        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
+                            <Button Content="이름 변경" Command="{Binding RenameSiteCommand}"/>
+                            <Button Content="삭제" Command="{Binding DeleteSiteCommand}"/>
+                        </StackPanel>
+                        <ListBox ItemsSource="{Binding Sites}" SelectedItem="{Binding SelectedSite}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock>
+                                        <Run Text="{Binding CustomerName, Mode=OneWay}" Foreground="Gray"/>
+                                        <Run Text=" / "/>
+                                        <Run Text="{Binding Name, Mode=OneWay}"/>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="장비">
+                <DockPanel Margin="6">
+                    <WrapPanel DockPanel.Dock="Bottom">
+                        <Button Content="이름 변경" Command="{Binding RenameDeviceCommand}"/>
+                        <Button Content="라인 지정" Command="{Binding SetDeviceLineCommand}"/>
+                        <ComboBox Width="160" ItemsSource="{Binding Sites}" DisplayMemberPath="Name" SelectedItem="{Binding DeviceTargetSite}" Margin="8,2,2,2"/>
+                        <Button Content="사이트로 이동" Command="{Binding MoveDeviceCommand}"/>
+                        <Button Content="인증 폐기" Command="{Binding RevokeDeviceCommand}" Margin="16,2,2,2"/>
+                        <Button Content="삭제" Command="{Binding DeleteDeviceCommand}"/>
+                        <Button Content="새로고침" Command="{Binding RefreshDevicesCommand}"/>
+                    </WrapPanel>
+                    <DataGrid ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}" AutoGenerateColumns="False"
+                              IsReadOnly="True" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="이름" Binding="{Binding Name}" Width="160"/>
+                            <DataGridTextColumn Header="고객사" Binding="{Binding CustomerName}" Width="120"/>
+                            <DataGridTextColumn Header="사이트" Binding="{Binding SiteName}" Width="120"/>
+                            <DataGridTextColumn Header="라인" Binding="{Binding Line}" Width="80"/>
+                            <DataGridCheckBoxColumn Header="온라인" Binding="{Binding Online}" Width="60"/>
+                            <DataGridCheckBoxColumn Header="폐기됨" Binding="{Binding Revoked}" Width="60"/>
+                            <DataGridTextColumn Header="OS" Binding="{Binding Os}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem Header="계정">
+                <Grid Margin="6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <DockPanel>
+                        <WrapPanel DockPanel.Dock="Top">
+                            <TextBlock Text="아이디" VerticalAlignment="Center"/>
+                            <TextBox Width="110" Text="{Binding NewUserLogin, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Text="초기 비밀번호" VerticalAlignment="Center"/>
+                            <PasswordBox x:Name="NewUserPasswordBox" Width="110" Margin="2" PasswordChanged="OnNewUserPasswordChanged"/>
+                            <ComboBox Width="70" ItemsSource="{x:Static vm:AdminViewModel.Roles}" SelectedItem="{Binding NewUserRole}"/>
+                            <Button Content="계정 생성" Command="{Binding CreateUserCommand}"/>
+                        </WrapPanel>
+                        <WrapPanel DockPanel.Dock="Bottom">
+                            <Button Content="역할 전환" Command="{Binding ToggleRoleCommand}"/>
+                            <Button Content="비활성/활성" Command="{Binding ToggleDisabledCommand}"/>
+                            <Button Content="비밀번호 초기화" Command="{Binding ResetPasswordCommand}"/>
+                            <Button Content="TOTP 초기화" Command="{Binding ResetTotpCommand}"/>
+                            <Button Content="잠금 해제" Command="{Binding UnlockUserCommand}"/>
+                            <Button Content="새로고침" Command="{Binding RefreshUsersCommand}"/>
+                        </WrapPanel>
+                        <DataGrid ItemsSource="{Binding Users}" SelectedItem="{Binding SelectedUser}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="아이디" Binding="{Binding Login}" Width="*"/>
+                                <DataGridTextColumn Header="역할" Binding="{Binding Role}" Width="70"/>
+                                <DataGridCheckBoxColumn Header="비활성" Binding="{Binding Disabled}" Width="55"/>
+                                <DataGridCheckBoxColumn Header="잠김" Binding="{Binding Locked}" Width="45"/>
+                                <DataGridCheckBoxColumn Header="TOTP" Binding="{Binding TotpEnabled}" Width="50"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
+                    <GroupBox Grid.Column="2" Header="권한 편집 (선택한 계정)">
+                        <DockPanel>
+                            <WrapPanel DockPanel.Dock="Top">
+                                <ComboBox Width="90" ItemsSource="{x:Static vm:AdminViewModel.Scopes}" SelectedItem="{Binding PermScope}"/>
+                                <ComboBox Width="150" ItemsSource="{Binding PermissionTargets}" DisplayMemberPath="Name" SelectedItem="{Binding PermTarget}"/>
+                                <ComboBox Width="80" ItemsSource="{x:Static vm:AdminViewModel.Levels}" SelectedItem="{Binding PermLevel}"/>
+                                <Button Content="추가" Command="{Binding AddPermissionCommand}"/>
+                            </WrapPanel>
+                            <WrapPanel DockPanel.Dock="Bottom">
+                                <Button Content="선택 제거" Command="{Binding RemovePermissionCommand}"/>
+                                <Button Content="권한 저장" Command="{Binding SavePermissionsCommand}"/>
+                            </WrapPanel>
+                            <DataGrid ItemsSource="{Binding Permissions}" SelectedItem="{Binding SelectedPermission}" AutoGenerateColumns="False" IsReadOnly="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="범위" Binding="{Binding Scope}" Width="80"/>
+                                    <DataGridTextColumn Header="대상 ID" Binding="{Binding ScopeId}" Width="*"/>
+                                    <DataGridTextColumn Header="수준" Binding="{Binding Level}" Width="80"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                    </GroupBox>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="등록 코드">
+                <DockPanel Margin="6">
+                    <WrapPanel DockPanel.Dock="Top">
+                        <TextBlock Text="사이트" VerticalAlignment="Center"/>
+                        <ComboBox Width="200" ItemsSource="{Binding Sites}" DisplayMemberPath="Name" SelectedItem="{Binding CodeSite}"/>
+                        <TextBlock Text="만료(시간)" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <TextBox Width="50" Text="{Binding CodeExpiresHours, UpdateSourceTrigger=PropertyChanged}"/>
+                        <Button Content="코드 발급" Command="{Binding CreateCodeCommand}"/>
+                    </WrapPanel>
+                    <Border DockPanel.Dock="Top" BorderBrush="#4CAF50" BorderThickness="1" Padding="8" Margin="2,6" Visibility="{Binding HasIssuedCode, Converter={StaticResource B2V}}">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="복사" Command="{Binding CopyCodeCommand}"/>
+                            <StackPanel>
+                                <TextBox Text="{Binding IssuedCode, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas" FontSize="20" BorderThickness="0"/>
+                                <TextBlock Text="{Binding IssuedCodeNote}" Foreground="#2E7D32"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
+                        <Button Content="선택 삭제" Command="{Binding DeleteCodeCommand}"/>
+                    </StackPanel>
+                    <DataGrid ItemsSource="{Binding Codes}" SelectedItem="{Binding SelectedCode}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="사이트" Binding="{Binding SiteName}" Width="*"/>
+                            <DataGridTextColumn Header="만료" Binding="{Binding ExpiresAt, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="150"/>
+                            <DataGridCheckBoxColumn Header="사용됨" Binding="{Binding Used}" Width="60"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem Header="감사 로그">
+                <DockPanel Margin="6">
+                    <WrapPanel DockPanel.Dock="Top">
+                        <TextBlock Text="기간" VerticalAlignment="Center"/>
+                        <DatePicker SelectedDate="{Binding AuditFrom}" Width="110"/>
+                        <TextBlock Text="~" VerticalAlignment="Center"/>
+                        <DatePicker SelectedDate="{Binding AuditTo}" Width="110"/>
+                        <TextBlock Text="장비 ID" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <TextBox Width="70" Text="{Binding AuditDevice}"/>
+                        <TextBlock Text="수행자" VerticalAlignment="Center"/>
+                        <TextBox Width="90" Text="{Binding AuditActor}"/>
+                        <TextBlock Text="동작" VerticalAlignment="Center"/>
+                        <TextBox Width="120" Text="{Binding AuditAction}" ToolTip="예: session.start, file.upload, admin.customer.create"/>
+                        <Button Content="검색" Command="{Binding SearchAuditCommand}"/>
+                    </WrapPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
+                        <Button Content="이전" Command="{Binding PrevAuditPageCommand}"/>
+                        <TextBlock Text="{Binding AuditPage, StringFormat=페이지 {0}}" VerticalAlignment="Center" Margin="8,0"/>
+                        <Button Content="다음" Command="{Binding NextAuditPageCommand}" IsEnabled="{Binding AuditHasMore}"/>
+                    </StackPanel>
+                    <DataGrid ItemsSource="{Binding Audit}" AutoGenerateColumns="False" IsReadOnly="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="시각" Binding="{Binding When, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
+                            <DataGridTextColumn Header="수행자" Binding="{Binding Actor}" Width="100"/>
+                            <DataGridTextColumn Header="동작" Binding="{Binding Action}" Width="170"/>
+                            <DataGridTextColumn Header="장비" Binding="{Binding DeviceName}" Width="120"/>
+                            <DataGridTextColumn Header="상세" Binding="{Binding Text}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem Header="릴리스">
+                <DockPanel Margin="6">
+                    <GroupBox DockPanel.Dock="Top" Header="새 릴리스 업로드">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <TextBlock Text="버전" VerticalAlignment="Center"/>
+                            <TextBox Grid.Column="1" Text="{Binding ReleaseVersion}"/>
+                            <TextBlock Grid.Row="1" Text="MSI 파일" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ReleasePackagePath}"/>
+                            <Button Grid.Row="1" Grid.Column="2" Content="찾아보기..." Command="{Binding PickPackageCommand}"/>
+                            <TextBlock Grid.Row="2" Text="서명(base64)" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding ReleaseSignature}" TextWrapping="Wrap" MaxHeight="60"/>
+                            <TextBlock Grid.Row="3" Text="배포 비율(%)" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
+                                <TextBox Width="60" Text="{Binding ReleaseRollout}"/>
+                                <Button Content="업로드" Command="{Binding UploadReleaseCommand}"/>
+                            </StackPanel>
+                        </Grid>
+                    </GroupBox>
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
+                        <Button Content="배포 비율 변경" Command="{Binding EditRolloutCommand}"/>
+                    </StackPanel>
+                    <DataGrid ItemsSource="{Binding Releases}" SelectedItem="{Binding SelectedRelease}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="버전" Binding="{Binding Version}" Width="140"/>
+                            <DataGridTextColumn Header="배포 비율(%)" Binding="{Binding RolloutPercent}" Width="100"/>
+                            <DataGridTextColumn Header="등록일" Binding="{Binding CreatedAt, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem Header="설정">
+                <StackPanel Margin="10" Width="420" HorizontalAlignment="Left">
+                    <TextBlock Text="Agent 보호 비밀번호" FontWeight="Bold"/>
+                    <TextBlock TextWrapping="Wrap" Foreground="Gray" Text="Agent 제거(msiexec /x ... UNINSTALL_PASSWORD=)에 필요한 비밀번호입니다. 저장하면 모든 Agent에 전달됩니다. 비우고 저장하면 보호가 해제됩니다."/>
+                    <PasswordBox x:Name="ProtectionBox" Margin="2,8" Padding="2" PasswordChanged="OnProtectionChanged"/>
+                    <Button Content="저장" Command="{Binding SaveSettingsCommand}" HorizontalAlignment="Left"/>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

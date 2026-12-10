@@ -1,0 +1,104 @@
+using Google.Protobuf;
+using System.Security.Cryptography;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+
+namespace RemoteHub.Console.Tests;
+
+/// <summary>Fake agent: in-memory remote file system speaking the file protocol over a MemoryTransport.</summary>
+internal sealed class FakeFileAgent
+{
+    public readonly EnvelopeConnection Conn;
+    private static string Hex(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
+    public readonly Dictionary<string, byte[]> Files = new();
+    public readonly Dictionary<string, byte[]> Partials = new();
+    public readonly List<string> Dirs = new();
+    public readonly List<FileEntry> ListEntries = new();
+    public int DropAfterChunks = -1;      // close connection after this many upload chunks
+    public bool CorruptHash, FailDownloadInfo, BadAckOffset, FailComplete;
+    public int ChunksReceived;
+    public Task Loop = Task.CompletedTask;
+
+    public FakeFileAgent(MemoryTransport t) => Conn = new EnvelopeConnection(t, Channel.File);
+
+    public void Start(CancellationToken ct) => Loop = Task.Run(() => RunAsync(ct));
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        string? upPath = null; ulong upSize = 0; string upSha = "";
+        try
+        {
+            while (true)
+            {
+                var env = await Conn.ReceiveAsync(ct);
+                if (env == null) return;
+                switch (env.Type)
+                {
+                    case MsgType.FileUploadBegin:
+                        var b = env.Unpack(FileUploadBegin.Parser);
+                        upPath = b.RemotePath; upSize = b.Size; upSha = b.Sha256Hex;
+                        Partials.TryAdd(upPath, Array.Empty<byte>());
+                        await Conn.SendAsync(MsgType.FileUploadReady, new FileUploadReady { TransferId = b.TransferId, ResumeOffset = (ulong)Partials[upPath].Length }, ct);
+                        if ((ulong)Partials[upPath].Length >= upSize)   // empty / already complete: no chunks
+                        {
+                            var whole = Partials[upPath]; Files[upPath] = whole; Partials.Remove(upPath);
+                            await Conn.SendAsync(MsgType.FileComplete, new FileComplete { TransferId = b.TransferId, Ok = true, Sha256Hex = Hex(whole) }, ct);
+                        }
+                        break;
+                    case MsgType.FileChunk:
+                        var c = env.Unpack(FileChunk.Parser);
+                        ChunksReceived++;
+                        Partials[upPath!] = Partials[upPath!].Concat(c.Data.ToByteArray()).ToArray();
+                        var next = (ulong)Partials[upPath!].Length + (BadAckOffset ? 1UL : 0);
+                        await Conn.SendAsync(MsgType.FileChunkAck, new FileChunkAck { TransferId = c.TransferId, NextOffset = next }, ct);
+                        if (DropAfterChunks > 0 && ChunksReceived >= DropAfterChunks) { await Conn.CloseAsync(ct); return; }
+                        if ((ulong)Partials[upPath!].Length >= upSize)
+                        {
+                            var full = Partials[upPath!];
+                            Files[upPath!] = full; Partials.Remove(upPath!);
+                            await Conn.SendAsync(MsgType.FileComplete, new FileComplete
+                            {
+                                TransferId = c.TransferId, Ok = !FailComplete,
+                                Sha256Hex = CorruptHash ? "deadbeef" : Hex(full),
+                                Error = FailComplete ? new Error { Code = "disk_full", Message = "디스크 공간 부족" } : null,
+                            }, ct);
+                        }
+                        break;
+                    case MsgType.FileDownloadBegin:
+                        var d = env.Unpack(FileDownloadBegin.Parser);
+                        if (FailDownloadInfo || !Files.ContainsKey(d.RemotePath))
+                        {
+                            await Conn.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo { TransferId = d.TransferId, Error = new Error { Code = "not_found" } }, ct);
+                            break;
+                        }
+                        var data = Files[d.RemotePath];
+                        await Conn.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo
+                        { TransferId = d.TransferId, RemotePath = d.RemotePath, Size = (ulong)data.Length, Sha256Hex = CorruptHash ? "bad" : Hex(data) }, ct);
+                        for (long off = (long)d.Offset; off < data.Length; off += ProtocolInfo.FileChunkSize)
+                        {
+                            int n = (int)Math.Min(ProtocolInfo.FileChunkSize, data.Length - off);
+                            await Conn.SendAsync(MsgType.FileChunk, new FileChunk { TransferId = d.TransferId, Offset = (ulong)off, Data = ByteString.CopyFrom(data, (int)off, n) }, ct);
+                            await Conn.ReceiveAsync(ct); // ack (stop-and-wait)
+                        }
+                        break;
+                    case MsgType.FileListRequest:
+                        var l = env.Unpack(FileListRequest.Parser);
+                        var resp = new FileListResponse { RequestId = l.RequestId, Path = l.Path };
+                        if (l.Path == "C:\\denied") resp.Error = new Error { Code = "forbidden" };
+                        else resp.Entries.AddRange(ListEntries);
+                        await Conn.SendAsync(MsgType.FileListResponse, resp, ct);
+                        break;
+                    case MsgType.FileOp:
+                        var o = env.Unpack(FileOp.Parser);
+                        bool ok = o.Path != "C:\\bad";
+                        if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
+                        await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+    }
+}
+
