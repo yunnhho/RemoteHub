@@ -1,0 +1,106 @@
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using RemoteHub.Protocol;
+using static RemoteHub.Agent.Helper.NativeMethods;
+
+namespace RemoteHub.Agent.Helper
+{
+    /// <summary>Protocol input events to SendInput structures (pure, testable).</summary>
+    internal static class InputBuilder
+    {
+        /// <summary>Virtual-desktop pixel to the 0..65535 range used by MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK.</summary>
+        public static Point ToAbsolute(int px, int py, Rectangle virtualScreen)
+        {
+            return new Point(Normalize(px - virtualScreen.X, virtualScreen.Width), Normalize(py - virtualScreen.Y, virtualScreen.Height));
+        }
+
+        private static int Normalize(int offset, int size)
+        {
+            return (int)((long)offset * 65535 / Math.Max(1, size - 1));
+        }
+
+        public static INPUT Mouse(MouseEvent e, Rectangle monitor, Rectangle virtualScreen)
+        {
+            int px = monitor.X + Clamp(e.X, monitor.Width), py = monitor.Y + Clamp(e.Y, monitor.Height);
+            var abs = ToAbsolute(px, py, virtualScreen);
+            var mi = new MOUSEINPUT { dx = abs.X, dy = abs.Y, dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK };
+            switch (e.Action)
+            {
+                case MouseAction.Down: mi.dwFlags |= ButtonFlag(e.Button, true); mi.mouseData = XData(e.Button); break;
+                case MouseAction.Up: mi.dwFlags |= ButtonFlag(e.Button, false); mi.mouseData = XData(e.Button); break;
+                case MouseAction.Wheel: mi.dwFlags |= MOUSEEVENTF_WHEEL; mi.mouseData = e.Delta; break;
+                case MouseAction.Hwheel: mi.dwFlags |= MOUSEEVENTF_HWHEEL; mi.mouseData = e.Delta; break;
+            }
+            return new INPUT { type = INPUT_MOUSE, u = new InputUnion { mi = mi } };
+        }
+
+        public static INPUT Key(KeyEvent e)
+        {
+            uint flags = (e.Extended ? KEYEVENTF_EXTENDEDKEY : 0) | (e.Down ? 0 : KEYEVENTF_KEYUP);
+            if (e.VirtualKey == 0) flags |= KEYEVENTF_SCANCODE;
+            var ki = new KEYBDINPUT { wVk = (ushort)e.VirtualKey, wScan = (ushort)e.ScanCode, dwFlags = flags };
+            return new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = ki } };
+        }
+
+        private static int Clamp(int v, int size) { return Math.Max(0, Math.Min(size - 1, v)); }
+
+        private static uint ButtonFlag(MouseButton b, bool down)
+        {
+            switch (b)
+            {
+                case MouseButton.Left: return down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+                case MouseButton.Right: return down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+                case MouseButton.Middle: return down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+                case MouseButton.X1:
+                case MouseButton.X2: return down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+                default: return 0;
+            }
+        }
+
+        private static int XData(MouseButton b)
+        {
+            return b == MouseButton.X1 ? XBUTTON1 : b == MouseButton.X2 ? XBUTTON2 : 0;
+        }
+    }
+
+    /// <summary>
+    /// SendInput on a dedicated thread that follows the input desktop (Winlogon/UAC secure desktop vs Default),
+    /// because SendInput fails when the calling thread is not on the input desktop.
+    /// </summary>
+    [ExcludeFromCodeCoverage] // native SendInput; mapping logic is covered via InputBuilder
+    internal sealed class NativeInputSink : IInputSink, IDisposable
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<INPUT> _queue =
+            new System.Collections.Concurrent.BlockingCollection<INPUT>(1000);
+
+        public NativeInputSink()
+        {
+            new System.Threading.Thread(Loop) { IsBackground = true, Name = "input" }.Start();
+        }
+
+        public void Mouse(MouseEvent e, MonitorInfo m)
+        {
+            _queue.TryAdd(InputBuilder.Mouse(e, new Rectangle(m.X, m.Y, m.Width, m.Height), SystemInformation.VirtualScreen));
+        }
+
+        public void Key(KeyEvent e) { _queue.TryAdd(InputBuilder.Key(e)); }
+
+        private void Loop()
+        {
+            DesktopSync.SwitchToInputDesktop();
+            int size = Marshal.SizeOf(typeof(INPUT));
+            foreach (var input in _queue.GetConsumingEnumerable())
+            {
+                var batch = new[] { input };
+                if (SendInput(1, batch, size) != 0) continue;
+                DesktopSync.SwitchToInputDesktop();
+                if (SendInput(1, batch, size) == 0) Log.Warn("SendInput failed: " + Marshal.GetLastWin32Error());
+            }
+        }
+
+        public void Dispose() { _queue.CompleteAdding(); }
+    }
+}

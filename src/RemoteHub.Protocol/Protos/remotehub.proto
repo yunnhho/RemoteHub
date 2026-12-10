@@ -60,7 +60,7 @@ message Envelope {
   uint32 version = 1;      // ProtocolInfo.Version (currently 1)
   string session_id = 2;   // empty on Control
   Channel channel = 3;
-  uint64 seq = 4;          // per-connection, per-sender monotonically increasing
+  uint64 seq = 4;          // per-connection, per-sender unique (diagnostics only; concurrent senders may reorder, receivers must not enforce order)
   MsgType type = 5;
   bytes payload = 6;       // serialized message named in MsgType comment
 }

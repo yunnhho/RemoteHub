@@ -1,0 +1,397 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using Google.Protobuf;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+using Xunit;
+
+namespace RemoteHub.Agent.Service.Tests
+{
+    public class PathGuardTests
+    {
+        [Theory]
+        [InlineData(@"C:\temp\a.txt", @"C:\temp\a.txt")]
+        [InlineData(@"c:/temp/x/../a.txt", @"c:\temp\a.txt")]
+        [InlineData(@"D:\", @"D:\")]
+        public void Normalize_AcceptsAbsoluteDrivePaths(string input, string expected)
+        {
+            Assert.Equal(expected, PathGuard.Normalize(input));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData(@"relative\a.txt")]
+        [InlineData(@"C:relative.txt")]
+        [InlineData(@"\temp\a.txt")]
+        [InlineData(@"\\server\share\a.txt")]
+        [InlineData(@"\\.\PhysicalDrive0")]
+        [InlineData(@"\\?\C:\a.txt")]
+        [InlineData(@"C:\temp\a.txt:stream")]
+        [InlineData(@"C:\temp\CON")]
+        [InlineData(@"C:\temp\nul.txt")]
+        [InlineData(@"C:\temp\COM1\x")]
+        [InlineData("C:\\temp\\a|b")]
+        public void Normalize_RejectsTrickyPaths(string input)
+        {
+            Assert.Throws<ArgumentException>(() => PathGuard.Normalize(input));
+        }
+    }
+
+    public class FileSessionHandlerTests : IDisposable
+    {
+        private readonly TempDir _dir = new TempDir();
+        private readonly FakeTransport _transport = new FakeTransport();
+        private readonly FileSessionHandler _handler;
+
+        public FileSessionHandlerTests()
+        {
+            _handler = new FileSessionHandler(new EnvelopeConnection(_transport, Channel.File, "s1"), chunkSize: 4);
+        }
+
+        public void Dispose() { _dir.Dispose(); }
+
+        private Task Send(MsgType type, IMessage msg)
+        {
+            return _handler.HandleAsync(Envelopes.Create(Channel.File, type, msg, 1, "s1"), CancellationToken.None);
+        }
+
+        private T Expect<T>(MsgType type, MessageParser<T> parser) where T : IMessage<T>
+        {
+            var env = _transport.Next();
+            Assert.Equal(type, env.Type);
+            Assert.Equal("s1", env.SessionId);
+            Assert.Equal(Channel.File, env.Channel);
+            return parser.ParseFrom(env.Payload);
+        }
+
+        private static string Sha(byte[] data)
+        {
+            using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+        }
+
+        private static readonly byte[] Data = System.Text.Encoding.ASCII.GetBytes("hello world!");
+
+        // ---- upload ----
+
+        [Fact]
+        public async Task Upload_FullFile_AcksEachChunk_VerifiesHash_AndRenames()
+        {
+            var dest = _dir.Combine("sub", "up.bin");
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data).ToLowerInvariant() });
+            Assert.Equal(0UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
+
+            for (int off = 0; off < Data.Length; off += 5)
+            {
+                var n = Math.Min(5, Data.Length - off);
+                await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = (ulong)off, Data = ByteString.CopyFrom(Data, off, n) });
+                Assert.Equal((ulong)(off + n), Expect(MsgType.FileChunkAck, FileChunkAck.Parser).NextOffset);
+            }
+            var done = Expect(MsgType.FileComplete, FileComplete.Parser);
+            Assert.True(done.Ok);
+            Assert.Equal(Sha(Data), done.Sha256Hex);
+            Assert.Equal(Data, File.ReadAllBytes(dest));
+            Assert.False(File.Exists(dest + FileSessionHandler.PartSuffix));
+        }
+
+        [Fact]
+        public async Task Upload_ResumesFromExistingPartFile()
+        {
+            var dest = _dir.Combine("resume.bin");
+            File.WriteAllBytes(dest + ".rhpart", Data.Take(7).ToArray());
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal(7UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
+
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 7, Data = ByteString.CopyFrom(Data, 7, Data.Length - 7) });
+            Assert.Equal((ulong)Data.Length, Expect(MsgType.FileChunkAck, FileChunkAck.Parser).NextOffset);
+            Assert.True(Expect(MsgType.FileComplete, FileComplete.Parser).Ok);
+            Assert.Equal(Data, File.ReadAllBytes(dest));
+        }
+
+        [Fact]
+        public async Task Upload_PartLargerThanSize_IsDiscarded()
+        {
+            var dest = _dir.Combine("big.bin");
+            File.WriteAllBytes(dest + ".rhpart", new byte[100]);
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal(0UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
+            Assert.False(File.Exists(dest + ".rhpart"));
+        }
+
+        [Fact]
+        public async Task Upload_CompletePartFromEarlierRun_FinishesImmediately()
+        {
+            var dest = _dir.Combine("done.bin");
+            File.WriteAllBytes(dest + ".rhpart", Data);
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal((ulong)Data.Length, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
+            Assert.True(Expect(MsgType.FileComplete, FileComplete.Parser).Ok);
+            Assert.Equal(Data, File.ReadAllBytes(dest));
+        }
+
+        [Fact]
+        public async Task Upload_EmptyFile_CompletesWithoutChunks()
+        {
+            var dest = _dir.Combine("empty.bin");
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = 0, Sha256Hex = Sha(new byte[0]) });
+            Expect(MsgType.FileUploadReady, FileUploadReady.Parser);
+            Assert.True(Expect(MsgType.FileComplete, FileComplete.Parser).Ok);
+            Assert.Equal(0, new FileInfo(dest).Length);
+        }
+
+        [Fact]
+        public async Task Upload_HashMismatch_FailsAndDeletesPart()
+        {
+            var dest = _dir.Combine("bad.bin");
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = new string('0', 64) });
+            Expect(MsgType.FileUploadReady, FileUploadReady.Parser);
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 0, Data = ByteString.CopyFrom(Data) });
+            Expect(MsgType.FileChunkAck, FileChunkAck.Parser);
+            var done = Expect(MsgType.FileComplete, FileComplete.Parser);
+            Assert.False(done.Ok);
+            Assert.Equal("hash_mismatch", done.Error.Code);
+            Assert.False(File.Exists(dest));
+            Assert.False(File.Exists(dest + ".rhpart"));
+        }
+
+        [Fact]
+        public async Task Upload_ExistingFileWithoutOverwrite_IsRefused_WithOverwrite_IsReplaced()
+        {
+            var dest = _dir.Combine("exists.bin");
+            File.WriteAllText(dest, "old");
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal("exists", Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error.Code);
+
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t2", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data), Overwrite = true });
+            Assert.Null(Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error);
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t2", Offset = 0, Data = ByteString.CopyFrom(Data) });
+            Expect(MsgType.FileChunkAck, FileChunkAck.Parser);
+            Assert.True(Expect(MsgType.FileComplete, FileComplete.Parser).Ok);
+            Assert.Equal(Data, File.ReadAllBytes(dest));
+        }
+
+        [Fact]
+        public async Task Upload_WrongOffset_AndUnknownTransfer_AreFileErrors()
+        {
+            var dest = _dir.Combine("off.bin");
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Expect(MsgType.FileUploadReady, FileUploadReady.Parser);
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 3, Data = ByteString.CopyFrom(Data) });
+            Assert.Equal("bad_offset", Expect(MsgType.FileError, FileError.Parser).Error.Code);
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 0, Data = ByteString.CopyFrom(new byte[50]) });
+            Assert.Equal("bad_offset", Expect(MsgType.FileError, FileError.Parser).Error.Code);
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "nope", Offset = 0, Data = ByteString.CopyFrom(Data) });
+            Assert.Equal("unknown_transfer", Expect(MsgType.FileError, FileError.Parser).Error.Code);
+        }
+
+        [Fact]
+        public async Task Upload_InvalidPathOrDirectoryTarget_ReadyCarriesError()
+        {
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = @"relative\x", Size = 1 });
+            Assert.Equal("invalid_path", Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error.Code);
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = _dir.Path, Size = 1 });
+            Assert.Equal("io_error", Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error.Code);
+        }
+
+        [Fact]
+        public async Task PeerError_DropsTransfer_ButKeepsPartForResume()
+        {
+            var dest = _dir.Combine("peer.bin");
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Expect(MsgType.FileUploadReady, FileUploadReady.Parser);
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 0, Data = ByteString.CopyFrom(Data, 0, 4) });
+            Expect(MsgType.FileChunkAck, FileChunkAck.Parser);
+            await Send(MsgType.FileError, new FileError { TransferId = "t", Error = new Error { Code = "cancelled" } });
+            await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 4, Data = ByteString.CopyFrom(Data, 4, 4) });
+            Assert.Equal("unknown_transfer", Expect(MsgType.FileError, FileError.Parser).Error.Code);
+            Assert.Equal(4, new FileInfo(dest + ".rhpart").Length);
+        }
+
+        // ---- download ----
+
+        [Fact]
+        public async Task Download_FromOffset_SendsInfoThenChunksOnAck()
+        {
+            var src = _dir.Combine("down.bin");
+            File.WriteAllBytes(src, Data);
+            await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = src, Offset = 2 });
+            var info = Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser);
+            Assert.Equal((ulong)Data.Length, info.Size);
+            Assert.Equal(Sha(Data), info.Sha256Hex);
+
+            var received = new System.Collections.Generic.List<byte>();
+            ulong next = 2;
+            while (true)
+            {
+                var chunk = Expect(MsgType.FileChunk, FileChunk.Parser);
+                Assert.Equal(next, chunk.Offset);
+                Assert.True(chunk.Data.Length <= 4);
+                received.AddRange(chunk.Data.ToByteArray());
+                next += (ulong)chunk.Data.Length;
+                await Send(MsgType.FileChunkAck, new FileChunkAck { TransferId = "d", NextOffset = next });
+                if (next == info.Size) break;
+            }
+            Assert.Equal(Data.Skip(2).ToArray(), received.ToArray());
+            Assert.True(_transport.NothingSent);
+            await Send(MsgType.FileComplete, new FileComplete { TransferId = "d", Ok = true, Sha256Hex = info.Sha256Hex });
+            await Send(MsgType.FileChunkAck, new FileChunkAck { TransferId = "d", NextOffset = 0 }); // finished: ignored
+            Assert.True(_transport.NothingSent);
+        }
+
+        [Fact]
+        public async Task Download_OffsetAtEnd_SendsOnlyInfo()
+        {
+            var src = _dir.Combine("end.bin");
+            File.WriteAllBytes(src, Data);
+            await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = src, Offset = (ulong)Data.Length });
+            Assert.Null(Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser).Error);
+            Assert.True(_transport.NothingSent);
+        }
+
+        [Fact]
+        public async Task Download_MissingFileOrBadOffset_InfoCarriesError()
+        {
+            await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = _dir.Combine("missing.bin") });
+            Assert.Equal("not_found", Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser).Error.Code);
+
+            var src = _dir.Combine("small.bin");
+            File.WriteAllBytes(src, Data);
+            await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = src, Offset = 1000 });
+            Assert.Equal("bad_offset", Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser).Error.Code);
+            Assert.True(_transport.NothingSent);
+        }
+
+        [Fact]
+        public async Task Download_FileDeletedMidway_SendsFileError()
+        {
+            var src = _dir.Combine("vanish.bin");
+            File.WriteAllBytes(src, Data);
+            await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = src });
+            Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser);
+            Expect(MsgType.FileChunk, FileChunk.Parser);
+            File.Delete(src);
+            await Send(MsgType.FileChunkAck, new FileChunkAck { TransferId = "d", NextOffset = 4 });
+            Assert.Equal("not_found", Expect(MsgType.FileError, FileError.Parser).Error.Code);
+        }
+
+        // ---- list ----
+
+        [Fact]
+        public async Task List_Directory_FlatAndRecursive()
+        {
+            Directory.CreateDirectory(_dir.Combine("a", "b"));
+            File.WriteAllBytes(_dir.Combine("top.txt"), Data);
+            File.WriteAllBytes(_dir.Combine("a", "b", "deep.txt"), Data);
+
+            await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r1", Path = _dir.Path });
+            var flat = Expect(MsgType.FileListResponse, FileListResponse.Parser);
+            Assert.Equal("r1", flat.RequestId);
+            Assert.Equal(new[] { "a", "top.txt" }, flat.Entries.Select(e => e.Name).OrderBy(n => n).ToArray());
+            var top = flat.Entries.Single(e => e.Name == "top.txt");
+            Assert.Equal((ulong)Data.Length, top.Size);
+            Assert.False(top.IsDirectory);
+            Assert.True(top.ModifiedUnixMs > 0);
+            Assert.True(flat.Entries.Single(e => e.Name == "a").IsDirectory);
+
+            await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r2", Path = _dir.Path, Recursive = true });
+            var all = Expect(MsgType.FileListResponse, FileListResponse.Parser);
+            Assert.Contains(all.Entries, e => e.FullPath == _dir.Combine("a", "b", "deep.txt"));
+            Assert.Equal(4, all.Entries.Count);
+        }
+
+        [Fact]
+        public async Task List_EmptyPath_ListsDrives()
+        {
+            await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r" });
+            var resp = Expect(MsgType.FileListResponse, FileListResponse.Parser);
+            Assert.Contains(resp.Entries, e => e.IsDirectory && e.FullPath.StartsWith(Path.GetPathRoot(_dir.Path), StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Fact]
+        public async Task List_MissingOrInvalid_Error()
+        {
+            await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r", Path = _dir.Combine("nope") });
+            Assert.Equal("not_found", Expect(MsgType.FileListResponse, FileListResponse.Parser).Error.Code);
+            await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r", Path = "rel" });
+            Assert.Equal("invalid_path", Expect(MsgType.FileListResponse, FileListResponse.Parser).Error.Code);
+        }
+
+        // ---- ops ----
+
+        [Fact]
+        public async Task Ops_MkdirRenameDelete()
+        {
+            var dir = _dir.Combine("new");
+            await Send(MsgType.FileOp, new FileOp { RequestId = "1", Kind = FileOpKind.Mkdir, Path = dir });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.True(Directory.Exists(dir));
+
+            File.WriteAllBytes(Path.Combine(dir, "f.txt"), Data);
+            await Send(MsgType.FileOp, new FileOp { RequestId = "2", Kind = FileOpKind.Rename, Path = Path.Combine(dir, "f.txt"), NewPath = Path.Combine(dir, "g.txt") });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.True(File.Exists(Path.Combine(dir, "g.txt")));
+
+            var renamedDir = _dir.Combine("renamed");
+            await Send(MsgType.FileOp, new FileOp { RequestId = "3", Kind = FileOpKind.Rename, Path = dir, NewPath = renamedDir });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+
+            await Send(MsgType.FileOp, new FileOp { RequestId = "4", Kind = FileOpKind.Delete, Path = renamedDir });
+            var notEmpty = Expect(MsgType.FileOpResult, FileOpResult.Parser);
+            Assert.False(notEmpty.Ok);
+            Assert.Equal("io_error", notEmpty.Error.Code);
+
+            await Send(MsgType.FileOp, new FileOp { RequestId = "5", Kind = FileOpKind.Delete, Path = Path.Combine(renamedDir, "g.txt") });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            File.WriteAllBytes(Path.Combine(renamedDir, "h.txt"), Data);
+            await Send(MsgType.FileOp, new FileOp { RequestId = "6", Kind = FileOpKind.Delete, Path = renamedDir, Recursive = true });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.False(Directory.Exists(renamedDir));
+        }
+
+        [Fact]
+        public async Task Ops_Errors()
+        {
+            await Send(MsgType.FileOp, new FileOp { RequestId = "1", Kind = FileOpKind.Delete, Path = _dir.Combine("ghost") });
+            Assert.Equal("not_found", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            await Send(MsgType.FileOp, new FileOp { RequestId = "2", Kind = FileOpKind.Rename, Path = _dir.Combine("ghost"), NewPath = _dir.Combine("x") });
+            Assert.Equal("not_found", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            await Send(MsgType.FileOp, new FileOp { RequestId = "3", Kind = FileOpKind.Unspecified, Path = _dir.Path });
+            Assert.Equal("invalid_path", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            await Send(MsgType.FileOp, new FileOp { RequestId = "4", Kind = FileOpKind.Rename, Path = _dir.Path, NewPath = "rel" });
+            Assert.Equal("invalid_path", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+        }
+
+        // ---- robustness ----
+
+        [Fact]
+        public async Task GarbagePayload_AndUnknownType_AreIgnored()
+        {
+            var env = new Envelope { Type = MsgType.FileOp, Payload = ByteString.CopyFrom(new byte[] { 0xFF, 0xFF, 0xFF }) };
+            await _handler.HandleAsync(env, CancellationToken.None);
+            await Send(MsgType.Heartbeat, new Heartbeat());
+            Assert.True(_transport.NothingSent);
+        }
+
+        [Fact]
+        public async Task RunAsync_ProcessesUntilPeerCloses()
+        {
+            _transport.Push(MsgType.FileOp, new FileOp { RequestId = "x", Kind = FileOpKind.Mkdir, Path = _dir.Combine("run") }, Channel.File);
+            _transport.Incoming.CompleteAdding();
+            await _handler.RunAsync(CancellationToken.None);
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+        }
+
+        [Fact]
+        public void ToError_MapsExceptionTypes()
+        {
+            Assert.Equal("access_denied", FileSessionHandler.ToError(new UnauthorizedAccessException()).Code);
+            Assert.Equal("not_found", FileSessionHandler.ToError(new DirectoryNotFoundException()).Code);
+            Assert.Equal("io_error", FileSessionHandler.ToError(new IOException()).Code);
+            Assert.Equal("invalid_path", FileSessionHandler.ToError(new NotSupportedException()).Code);
+        }
+    }
+}

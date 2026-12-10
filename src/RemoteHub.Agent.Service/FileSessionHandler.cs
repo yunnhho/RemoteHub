@@ -1,0 +1,377 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Google.Protobuf;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+
+namespace RemoteHub.Agent.Service
+{
+    /// <summary>
+    /// Path policy for the FILE channel. The service runs as SYSTEM, so any absolute drive path is allowed by design,
+    /// but relative, drive-relative, UNC, device (\\.\ \\?\), alternate-data-stream and reserved-name paths are rejected.
+    /// </summary>
+    public static class PathGuard
+    {
+        private static readonly Regex DriveAbsolute = new Regex(@"^[A-Za-z]:\\", RegexOptions.CultureInvariant);
+        private static readonly Regex Reserved = new Regex(@"^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\..*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <exception cref="ArgumentException">path is not acceptable</exception>
+        public static string Normalize(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("empty path");
+            var p = path.Replace('/', '\\');
+            if (!DriveAbsolute.IsMatch(p)) throw new ArgumentException("absolute drive path required: " + path);
+            if (p.IndexOf(':', 2) >= 0) throw new ArgumentException("alternate data streams are not allowed: " + path);
+            string full;
+            try { full = Path.GetFullPath(p); }
+            catch (NotSupportedException ex) { throw new ArgumentException(ex.Message); }
+            catch (PathTooLongException ex) { throw new ArgumentException(ex.Message); }
+            if (!DriveAbsolute.IsMatch(full)) throw new ArgumentException("device path not allowed: " + path);
+            foreach (var seg in full.Substring(3).Split('\\'))
+                if (Reserved.IsMatch(seg.TrimEnd(' ', '.'))) throw new ArgumentException("reserved device name: " + path);
+            return full;
+        }
+    }
+
+    /// <summary>
+    /// Agent side of the FILE protocol (DESIGN "파일"). One instance per FILE session; messages handled one at a time.
+    /// Upload: Begin → Ready{resume} → Chunk/Ack (stop-and-wait) → SHA-256 verify → rename .rhpart → Complete.
+    /// Download: Begin{offset} → Info{size,sha} → Chunk, next chunk on each Ack → Console sends Complete.
+    /// </summary>
+    public sealed class FileSessionHandler
+    {
+        public const string PartSuffix = ".rhpart";
+        private readonly EnvelopeConnection _conn;
+        private readonly int _chunkSize;
+        private readonly Dictionary<string, Upload> _uploads = new Dictionary<string, Upload>();
+        private readonly Dictionary<string, Download> _downloads = new Dictionary<string, Download>();
+
+        private sealed class Upload { public string Path; public ulong Size; public string Sha; }
+        private sealed class Download { public string Path; public ulong Size; }
+
+        public FileSessionHandler(EnvelopeConnection conn, int chunkSize = ProtocolInfo.FileChunkSize)
+        {
+            _conn = conn;
+            _chunkSize = chunkSize;
+        }
+
+        public async Task RunAsync(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var env = await _conn.ReceiveAsync(ct).ConfigureAwait(false);
+                if (env == null) return;
+                await HandleAsync(env, ct).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Never throws for a bad message: protocol errors are answered, I/O errors become Error payloads.</summary>
+        public async Task HandleAsync(Envelope env, CancellationToken ct)
+        {
+            try
+            {
+                switch (env.Type)
+                {
+                    case MsgType.FileListRequest: await ListAsync(FileListRequest.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false); break;
+                    case MsgType.FileUploadBegin: await UploadBeginAsync(FileUploadBegin.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false); break;
+                    case MsgType.FileChunk: await ChunkAsync(FileChunk.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false); break;
+                    case MsgType.FileDownloadBegin: await DownloadBeginAsync(FileDownloadBegin.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false); break;
+                    case MsgType.FileChunkAck: await AckAsync(FileChunkAck.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false); break;
+                    case MsgType.FileComplete: OnComplete(FileComplete.Parser.ParseFrom(env.Payload)); break;
+                    case MsgType.FileError: OnPeerError(FileError.Parser.ParseFrom(env.Payload)); break;
+                    case MsgType.FileOp: await OpAsync(FileOp.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false); break;
+                    default: Log.Warn("file session: ignored message " + env.Type); break;
+                }
+            }
+            catch (InvalidProtocolBufferException ex) { Log.Warn("file session: bad payload for " + env.Type, ex); }
+        }
+
+        // ---- list ----
+
+        private async Task ListAsync(FileListRequest req, CancellationToken ct)
+        {
+            var resp = new FileListResponse { RequestId = req.RequestId, Path = req.Path };
+            try
+            {
+                if (string.IsNullOrEmpty(req.Path)) AddDrives(resp.Entries);
+                else
+                {
+                    var dir = PathGuard.Normalize(req.Path);
+                    if (!Directory.Exists(dir)) throw new DirectoryNotFoundException("not found: " + dir);
+                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries);
+                }
+                if (resp.CalculateSize() > ProtocolInfo.MaxMessageSize - 1024)
+                {
+                    // ponytail: one message per listing; paging would need a proto change.
+                    resp.Entries.Clear();
+                    resp.Error = new Error { Code = "too_large", Message = "목록이 너무 큽니다. 하위 폴더를 나눠 요청하세요." };
+                }
+            }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                resp.Entries.Clear();
+                resp.Error = ToError(ex);
+            }
+            await SendAsync(MsgType.FileListResponse, resp, ct).ConfigureAwait(false);
+        }
+
+        private static void AddDrives(ICollection<FileEntry> entries)
+        {
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                if (!d.IsReady) continue;
+                entries.Add(new FileEntry { Name = d.Name, FullPath = d.Name, IsDirectory = true, Size = (ulong)d.TotalSize });
+            }
+        }
+
+        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries)
+        {
+            foreach (var info in dir.EnumerateFileSystemInfos())
+            {
+                bool isDir = (info.Attributes & FileAttributes.Directory) != 0;
+                entries.Add(new FileEntry
+                {
+                    Name = info.Name,
+                    FullPath = info.FullName,
+                    IsDirectory = isDir,
+                    Size = isDir ? 0 : (ulong)((FileInfo)info).Length,
+                    ModifiedUnixMs = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
+                });
+                // Reparse points (junctions) are listed but not followed to avoid cycles.
+                if (!recursive || !isDir || (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                try { AddDirectory((DirectoryInfo)info, true, entries); }
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+            }
+        }
+
+        // ---- upload ----
+
+        private async Task UploadBeginAsync(FileUploadBegin req, CancellationToken ct)
+        {
+            var ready = new FileUploadReady { TransferId = req.TransferId };
+            try
+            {
+                var path = PathGuard.Normalize(req.RemotePath);
+                if (Directory.Exists(path)) throw new IOException("a directory exists at " + path);
+                if (File.Exists(path) && !req.Overwrite) { ready.Error = new Error { Code = "exists", Message = "파일이 이미 있습니다: " + path }; }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    var part = path + PartSuffix;
+                    ulong have = File.Exists(part) ? (ulong)new FileInfo(part).Length : 0;
+                    if (have > req.Size) { File.Delete(part); have = 0; }
+                    _uploads[req.TransferId] = new Upload { Path = path, Size = req.Size, Sha = req.Sha256Hex ?? "" };
+                    ready.ResumeOffset = have;
+                }
+            }
+            catch (Exception ex) when (IsFileError(ex)) { ready.Error = ToError(ex); }
+            await SendAsync(MsgType.FileUploadReady, ready, ct).ConfigureAwait(false);
+            // Nothing left to send (empty file, or a fully transferred .rhpart from an interrupted run): finish now.
+            Upload up;
+            if (ready.Error == null && _uploads.TryGetValue(req.TransferId, out up) && ready.ResumeOffset == up.Size)
+                await FinishUploadAsync(req.TransferId, up, ct).ConfigureAwait(false);
+        }
+
+        private async Task ChunkAsync(FileChunk chunk, CancellationToken ct)
+        {
+            Upload up;
+            if (!_uploads.TryGetValue(chunk.TransferId, out up))
+            {
+                await SendFileErrorAsync(chunk.TransferId, "unknown_transfer", "알 수 없는 전송입니다.", ct).ConfigureAwait(false);
+                return;
+            }
+            ulong next;
+            try
+            {
+                var part = up.Path + PartSuffix;
+                using (var fs = new FileStream(part, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                {
+                    if ((ulong)fs.Length != chunk.Offset || chunk.Offset + (ulong)chunk.Data.Length > up.Size)
+                    {
+                        await SendFileErrorAsync(chunk.TransferId, "bad_offset", "offset mismatch: have " + fs.Length + ", got " + chunk.Offset, ct).ConfigureAwait(false);
+                        return;
+                    }
+                    fs.Seek(0, SeekOrigin.End);
+                    chunk.Data.WriteTo(fs);
+                    next = (ulong)fs.Length;
+                }
+            }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                _uploads.Remove(chunk.TransferId);
+                await SendAsync(MsgType.FileError, new FileError { TransferId = chunk.TransferId, Error = ToError(ex) }, ct).ConfigureAwait(false);
+                return;
+            }
+            await SendAsync(MsgType.FileChunkAck, new FileChunkAck { TransferId = chunk.TransferId, NextOffset = next }, ct).ConfigureAwait(false);
+            if (next == up.Size) await FinishUploadAsync(chunk.TransferId, up, ct).ConfigureAwait(false);
+        }
+
+        private async Task FinishUploadAsync(string transferId, Upload up, CancellationToken ct)
+        {
+            _uploads.Remove(transferId);
+            var part = up.Path + PartSuffix;
+            var done = new FileComplete { TransferId = transferId };
+            try
+            {
+                if (!File.Exists(part)) using (File.Create(part)) { }
+                done.Sha256Hex = Sha256File(part);
+                if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Delete(part);
+                    done.Error = new Error { Code = "hash_mismatch", Message = "SHA-256 불일치. 다시 전송하세요." };
+                }
+                else
+                {
+                    if (File.Exists(up.Path)) File.Delete(up.Path);
+                    File.Move(part, up.Path);
+                    done.Ok = true;
+                }
+            }
+            catch (Exception ex) when (IsFileError(ex)) { done.Ok = false; done.Error = ToError(ex); }
+            Log.Info("file upload " + up.Path + " ok=" + done.Ok);
+            await SendAsync(MsgType.FileComplete, done, ct).ConfigureAwait(false);
+        }
+
+        // ---- download ----
+
+        private async Task DownloadBeginAsync(FileDownloadBegin req, CancellationToken ct)
+        {
+            var info = new FileDownloadInfo { TransferId = req.TransferId, RemotePath = req.RemotePath };
+            try
+            {
+                var path = PathGuard.Normalize(req.RemotePath);
+                if (!File.Exists(path)) throw new FileNotFoundException("not found: " + path);
+                info.RemotePath = path;
+                info.Size = (ulong)new FileInfo(path).Length;
+                if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
+                else info.Sha256Hex = Sha256File(path);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { info.Error = ToError(ex); }
+            await SendAsync(MsgType.FileDownloadInfo, info, ct).ConfigureAwait(false);
+            if (info.Error != null) return;
+            _downloads[req.TransferId] = new Download { Path = info.RemotePath, Size = info.Size };
+            await SendChunkAsync(req.TransferId, req.Offset, ct).ConfigureAwait(false);
+        }
+
+        private async Task AckAsync(FileChunkAck ack, CancellationToken ct)
+        {
+            if (!_downloads.ContainsKey(ack.TransferId)) return;
+            await SendChunkAsync(ack.TransferId, ack.NextOffset, ct).ConfigureAwait(false);
+        }
+
+        private async Task SendChunkAsync(string transferId, ulong offset, CancellationToken ct)
+        {
+            var dl = _downloads[transferId];
+            if (offset >= dl.Size) return; // all sent; Console verifies and sends FileComplete
+            var chunk = new FileChunk { TransferId = transferId, Offset = offset };
+            try
+            {
+                using (var fs = new FileStream(dl.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    fs.Seek((long)offset, SeekOrigin.Begin);
+                    var buf = new byte[(int)Math.Min((ulong)_chunkSize, dl.Size - offset)];
+                    int n = 0, r;
+                    while (n < buf.Length && (r = fs.Read(buf, n, buf.Length - n)) > 0) n += r;
+                    chunk.Data = ByteString.CopyFrom(buf, 0, n);
+                }
+            }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                _downloads.Remove(transferId);
+                await SendAsync(MsgType.FileError, new FileError { TransferId = transferId, Error = ToError(ex) }, ct).ConfigureAwait(false);
+                return;
+            }
+            await SendAsync(MsgType.FileChunk, chunk, ct).ConfigureAwait(false);
+        }
+
+        private void OnComplete(FileComplete c)
+        {
+            Download dl;
+            if (_downloads.TryGetValue(c.TransferId, out dl)) Log.Info("file download " + dl.Path + " ok=" + c.Ok);
+            _downloads.Remove(c.TransferId);
+        }
+
+        private void OnPeerError(FileError e)
+        {
+            Log.Warn("file session: peer error " + e.TransferId + " " + (e.Error == null ? "" : e.Error.Code));
+            _downloads.Remove(e.TransferId);
+            _uploads.Remove(e.TransferId); // .rhpart is kept for resume
+        }
+
+        // ---- ops ----
+
+        private async Task OpAsync(FileOp op, CancellationToken ct)
+        {
+            var result = new FileOpResult { RequestId = op.RequestId };
+            try
+            {
+                var path = PathGuard.Normalize(op.Path);
+                switch (op.Kind)
+                {
+                    case FileOpKind.Mkdir: Directory.CreateDirectory(path); break;
+                    case FileOpKind.Delete: Delete(path, op.Recursive); break;
+                    case FileOpKind.Rename: Rename(path, PathGuard.Normalize(op.NewPath)); break;
+                    default: throw new ArgumentException("unknown op " + op.Kind);
+                }
+                result.Ok = true;
+            }
+            catch (Exception ex) when (IsFileError(ex)) { result.Error = ToError(ex); }
+            Log.Info("file op " + op.Kind + " " + op.Path + " ok=" + result.Ok);
+            await SendAsync(MsgType.FileOpResult, result, ct).ConfigureAwait(false);
+        }
+
+        private static void Delete(string path, bool recursive)
+        {
+            if (File.Exists(path)) File.Delete(path);
+            else if (Directory.Exists(path)) Directory.Delete(path, recursive);
+            else throw new FileNotFoundException("not found: " + path);
+        }
+
+        private static void Rename(string path, string newPath)
+        {
+            if (File.Exists(path)) File.Move(path, newPath);
+            else if (Directory.Exists(path)) Directory.Move(path, newPath);
+            else throw new FileNotFoundException("not found: " + path);
+        }
+
+        // ---- helpers ----
+
+        public static string Sha256File(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+            }
+        }
+
+        private Task SendAsync(MsgType type, IMessage msg, CancellationToken ct) { return _conn.SendAsync(type, msg, ct); }
+
+        private Task SendFileErrorAsync(string transferId, string code, string message, CancellationToken ct)
+        {
+            return SendAsync(MsgType.FileError, new FileError { TransferId = transferId, Error = new Error { Code = code, Message = message } }, ct);
+        }
+
+        private static bool IsFileError(Exception ex)
+        {
+            return ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException
+                || ex is System.Security.SecurityException;
+        }
+
+        public static Error ToError(Exception ex)
+        {
+            string code;
+            if (ex is FileNotFoundException || ex is DirectoryNotFoundException) code = "not_found";
+            else if (ex is UnauthorizedAccessException || ex is System.Security.SecurityException) code = "access_denied";
+            else if (ex is ArgumentException || ex is NotSupportedException) code = "invalid_path";
+            else code = "io_error";
+            return new Error { Code = code, Message = ex.Message };
+        }
+    }
+}

@@ -1,0 +1,153 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using RemoteHub.Protocol;
+
+namespace RemoteHub.Agent.Service
+{
+    /// <summary>Command lines for RemoteHub.Agent.Helper.exe (DESIGN "원격 세션" step 3 and "썸네일").</summary>
+    public static class HelperArgs
+    {
+        public const string ExeName = "RemoteHub.Agent.Helper.exe";
+
+        public static string Relay(string serverUrl, string pin, SessionStart s)
+        {
+            return CommandLine.Join(new[]
+            {
+                "--relay", "--server", serverUrl, "--pin", pin ?? "", "--session", s.SessionId, "--token", s.AgentToken,
+                "--monitor", s.Monitor.ToString(CultureInfo.InvariantCulture),
+                "--mode", s.Mode == SessionMode.View ? "view" : "control", "--admin", s.AdminLogin ?? "",
+            });
+        }
+
+        public static string Thumbnails(string serverUrl, string pin, ThumbnailRequest r)
+        {
+            int maxWidth = r.MaxWidth > 0 ? r.MaxWidth : 320;
+            return CommandLine.Join(new[]
+            {
+                "--thumbnails", "--server", serverUrl, "--pin", pin ?? "", "--token", r.UploadToken, "--request", r.RequestId,
+                "--max-width", maxWidth.ToString(CultureInfo.InvariantCulture),
+            });
+        }
+    }
+
+    public static class CommandLine
+    {
+        public static string Join(IEnumerable<string> args) { return string.Join(" ", args.Select(Quote)); }
+
+        /// <summary>Quotes one argument so CommandLineToArgvW / the CRT parse it back unchanged.</summary>
+        public static string Quote(string arg)
+        {
+            arg = arg ?? "";
+            if (arg.Length > 0 && arg.IndexOfAny(new[] { ' ', '\t', '\n', '\v', '"' }) < 0) return arg;
+            var sb = new StringBuilder("\"");
+            int backslashes = 0;
+            foreach (var c in arg)
+            {
+                if (c == '\\') { backslashes++; continue; }
+                if (c == '"') sb.Append('\\', backslashes * 2 + 1);
+                else sb.Append('\\', backslashes);
+                backslashes = 0;
+                sb.Append(c);
+            }
+            sb.Append('\\', backslashes * 2).Append('"');
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>Starts the Helper in the active console session and tracks it per relay session.</summary>
+    public sealed class HelperLauncher
+    {
+        private readonly string _exePath;
+        private readonly Dictionary<string, Process> _bySession = new Dictionary<string, Process>();
+
+        public HelperLauncher(string exePath) { _exePath = exePath; }
+
+        public static string DefaultExePath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, HelperArgs.ExeName); }
+        }
+
+        /// <summary>False when no interactive user is logged on to the console (caller sends SessionEnd no_user_session).</summary>
+        public bool StartStream(string serverUrl, string pin, SessionStart s)
+        {
+            var session = Sessions.ActiveConsoleSessionId();
+            if (session == null || Sessions.ActiveConsoleUser() == null) return false;
+            var p = Launch(session.Value, HelperArgs.Relay(serverUrl, pin, s));
+            lock (_bySession)
+            {
+                Stop(s.SessionId);
+                _bySession[s.SessionId] = p;
+            }
+            Log.Info("helper started for session " + s.SessionId + " pid " + p.Id);
+            return true;
+        }
+
+        public void StartThumbnails(string serverUrl, string pin, ThumbnailRequest r)
+        {
+            var session = Sessions.ActiveConsoleSessionId();
+            if (session == null) { Log.Warn("thumbnail " + r.RequestId + ": no console session"); return; }
+            using (Launch(session.Value, HelperArgs.Thumbnails(serverUrl, pin, r))) { }
+        }
+
+        public void Stop(string sessionId)
+        {
+            lock (_bySession)
+            {
+                Process p;
+                if (!_bySession.TryGetValue(sessionId, out p)) return;
+                _bySession.Remove(sessionId);
+                try { if (!p.HasExited) p.Kill(); }
+                catch (Win32Exception ex) { Log.Warn("helper kill failed", ex); }
+                catch (InvalidOperationException) { }
+                p.Dispose();
+                Log.Info("helper stopped for session " + sessionId);
+            }
+        }
+
+        public void StopAll()
+        {
+            lock (_bySession) foreach (var id in _bySession.Keys.ToList()) Stop(id);
+        }
+
+        /// <summary>SYSTEM token copy with TokenSessionId = console session → CreateProcessAsUser on winsta0\default.</summary>
+        [ExcludeFromCodeCoverage]
+        private Process Launch(uint sessionId, string args)
+        {
+            IntPtr self = IntPtr.Zero, dup = IntPtr.Zero, env = IntPtr.Zero;
+            try
+            {
+                if (!NativeMethods.OpenProcessToken(NativeMethods.GetCurrentProcess(), NativeMethods.TOKEN_ALL_ACCESS, out self)) throw new Win32Exception();
+                if (!NativeMethods.DuplicateTokenEx(self, NativeMethods.MAXIMUM_ALLOWED, IntPtr.Zero, NativeMethods.SecurityImpersonation, NativeMethods.TokenPrimary, out dup))
+                    throw new Win32Exception();
+                if (!NativeMethods.SetTokenInformation(dup, NativeMethods.TokenSessionId, ref sessionId, sizeof(uint))) throw new Win32Exception();
+                NativeMethods.CreateEnvironmentBlock(out env, dup, false);
+                var si = new NativeMethods.STARTUPINFO { cb = Marshal.SizeOf(typeof(NativeMethods.STARTUPINFO)), lpDesktop = @"winsta0\default" };
+                NativeMethods.PROCESS_INFORMATION pi;
+                var cmd = CommandLine.Quote(_exePath) + " " + args;
+                if (!NativeMethods.CreateProcessAsUser(dup, _exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, NativeMethods.CREATE_UNICODE_ENVIRONMENT,
+                        env, Path.GetDirectoryName(_exePath), ref si, out pi))
+                    throw new Win32Exception();
+                try { return Process.GetProcessById(pi.dwProcessId); }
+                finally
+                {
+                    NativeMethods.CloseHandle(pi.hThread);
+                    NativeMethods.CloseHandle(pi.hProcess);
+                }
+            }
+            finally
+            {
+                if (env != IntPtr.Zero) NativeMethods.DestroyEnvironmentBlock(env);
+                if (dup != IntPtr.Zero) NativeMethods.CloseHandle(dup);
+                if (self != IntPtr.Zero) NativeMethods.CloseHandle(self);
+            }
+        }
+    }
+}

@@ -1,0 +1,358 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Google.Protobuf;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+using Xunit;
+
+namespace RemoteHub.Agent.Service.Tests
+{
+    /// <summary>HttpListener stand-in for the server (http://localhost needs no URL ACL).</summary>
+    public sealed class TestHttpServer : IDisposable
+    {
+        private readonly HttpListener _listener = new HttpListener();
+        private readonly Func<HttpListenerContext, Task> _handler;
+
+        public TestHttpServer(Func<HttpListenerContext, Task> handler)
+        {
+            _handler = handler;
+            Port = Ports.Free();
+            _listener.Prefixes.Add("http://localhost:" + Port + "/");
+            _listener.Start();
+            Task.Run(LoopAsync);
+        }
+
+        public int Port { get; private set; }
+        public string Url { get { return "http://localhost:" + Port; } }
+
+        private async Task LoopAsync()
+        {
+            while (_listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await _listener.GetContextAsync(); }
+                catch (Exception) { return; }
+                var _ = Task.Run(async () =>
+                {
+                    try { await _handler(ctx); }
+                    catch (Exception) { try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch (Exception) { } }
+                });
+            }
+        }
+
+        public static async Task WriteAsync(HttpListenerContext ctx, int status, byte[] body, string contentType = "application/json")
+        {
+            ctx.Response.StatusCode = status;
+            ctx.Response.ContentType = contentType;
+            await ctx.Response.OutputStream.WriteAsync(body, 0, body.Length);
+            ctx.Response.Close();
+        }
+
+        public void Dispose() { _listener.Close(); }
+    }
+
+    public class EnrollmentTests
+    {
+        [Fact]
+        public async Task Enroll_PostsCodeAndParsesCredentials()
+        {
+            string body = null;
+            using (var server = new TestHttpServer(async ctx =>
+            {
+                body = new StreamReader(ctx.Request.InputStream).ReadToEnd();
+                Assert.Equal("/api/agent/enroll", ctx.Request.Url.AbsolutePath);
+                await TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("{\"deviceId\":42,\"deviceToken\":\"tok\"}"));
+            }))
+            {
+                var creds = await ServerApi.EnrollAsync(new AgentSettings { ServerUrl = server.Url, EnrollCode = "ABC-123" }, "PC1", "Windows X", CancellationToken.None);
+                Assert.Equal("42", creds.DeviceId);
+                Assert.Equal("tok", creds.DeviceToken);
+                Assert.Contains("\"code\":\"ABC-123\"", body);
+                Assert.Contains("\"machineName\":\"PC1\"", body);
+                Assert.Contains("\"os\":\"Windows X\"", body);
+            }
+        }
+
+        [Theory]
+        [InlineData(400, "{\"error\":\"invalid_code\"}")]
+        [InlineData(200, "{\"deviceId\":\"x\"}")]
+        public async Task Enroll_Failure_Throws(int status, string response)
+        {
+            using (var server = new TestHttpServer(ctx => TestHttpServer.WriteAsync(ctx, status, Encoding.UTF8.GetBytes(response))))
+                await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() =>
+                    ServerApi.EnrollAsync(new AgentSettings { ServerUrl = server.Url, EnrollCode = "x" }, "PC", "os", CancellationToken.None));
+        }
+
+        [Fact]
+        public void CreateClient_WithProxy_Configured()
+        {
+            using (var http = ServerApi.CreateClient(new AgentSettings { ServerUrl = "https://hub", Proxy = "http://proxy:3128" }, TimeSpan.FromSeconds(5)))
+                Assert.Equal(new Uri("https://hub/"), http.BaseAddress);
+        }
+    }
+
+    public class UpdaterTests : IDisposable
+    {
+        private readonly RSA _key = RSA.Create();
+        private readonly TempDir _dir = new TempDir();
+        private static readonly byte[] Package = Encoding.ASCII.GetBytes("fake msi bytes");
+
+        public UpdaterTests() { _key.KeySize = 2048; }
+
+        public void Dispose()
+        {
+            _key.Dispose();
+            _dir.Dispose();
+        }
+
+        private static string Sha(byte[] b)
+        {
+            using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(b)).Replace("-", "").ToLowerInvariant();
+        }
+
+        private string Sign(byte[] b) { return Convert.ToBase64String(_key.SignData(b, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)); }
+
+        [Fact]
+        public void Verify_ValidSignature()
+        {
+            Assert.True(Updater.Verify(Package, Sha(Package), Sign(Package), _key.ToXmlString(false)));
+        }
+
+        [Fact]
+        public void Verify_Rejects_TamperedHashSignatureOrKey()
+        {
+            var pub = _key.ToXmlString(false);
+            var sig = Sign(Package);
+            var tampered = Encoding.ASCII.GetBytes("fake msi bytez");
+            Assert.False(Updater.Verify(tampered, Sha(Package), sig, pub));
+            Assert.False(Updater.Verify(tampered, Sha(tampered), sig, pub));
+            Assert.False(Updater.Verify(Package, Sha(Package), "not-base64!", pub));
+            Assert.False(Updater.Verify(Package, Sha(Package), Convert.ToBase64String(new byte[256]), pub));
+            Assert.False(Updater.Verify(Package, Sha(Package), sig)); // embedded key did not sign this
+            Assert.False(Updater.Verify(null, "", "", pub));
+        }
+
+        [Fact]
+        public void EmbeddedKey_Is3072BitPublicOnly()
+        {
+            using (var rsa = new RSACng())
+            {
+                rsa.FromXmlString(Updater.PublicKeyXml);
+                Assert.Equal(3072, rsa.KeySize);
+            }
+            Assert.DoesNotContain("<D>", Updater.PublicKeyXml);
+        }
+
+        [Fact]
+        public void EmbeddedKey_MatchesDevSigningKey_WhenPresent()
+        {
+            var keyFile = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..\..\..\secrets\update-signing-key.xml"));
+            if (!File.Exists(keyFile)) return; // secrets/ is gitignored; only checked on the dev machine
+            using (var priv = new RSACng())
+            {
+                priv.FromXmlString(File.ReadAllText(keyFile));
+                var sig = Convert.ToBase64String(priv.SignData(Package, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+                Assert.True(Updater.Verify(Package, Sha(Package), sig));
+            }
+        }
+
+        [Theory]
+        [InlineData("1.0.1", "1.0.0", true)]
+        [InlineData("2.0", "1.9.9", true)]
+        [InlineData("1.0.0", "1.0.0", false)]
+        [InlineData("0.9", "1.0.0", false)]
+        [InlineData("garbage", "1.0.0", false)]
+        public void IsNewer(string offered, string current, bool expected)
+        {
+            Assert.Equal(expected, Updater.IsNewer(offered, current));
+        }
+
+        [Fact]
+        public async Task DownloadAndVerify_UsesDeviceAuth_AndReturnsVerifiedMsi()
+        {
+            string auth = null;
+            using (var server = new TestHttpServer(ctx =>
+            {
+                auth = ctx.Request.Headers["Authorization"];
+                return TestHttpServer.WriteAsync(ctx, 200, Package, "application/octet-stream");
+            }))
+            {
+                var updater = new Updater(new AgentPaths(_dir.Path), _key.ToXmlString(false));
+                var settings = new AgentSettings { ServerUrl = server.Url };
+                var u = new UpdateAvailable { Version = "99.0.0", DownloadPath = "/api/agent/releases/99.0.0/package", Sha256Hex = Sha(Package), SignatureB64 = Sign(Package) };
+                var msi = await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None);
+                Assert.Equal("Device devtok", auth);
+                Assert.Equal(Package, File.ReadAllBytes(msi));
+                Assert.StartsWith(Path.Combine(_dir.Path, "updates"), msi);
+
+                u.SignatureB64 = Sign(Encoding.ASCII.GetBytes("other"));
+                Assert.Null(await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None));
+                Assert.False(File.Exists(msi));
+
+                u.Version = "0.0.1";
+                Assert.Null(await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None));
+            }
+        }
+
+        [Fact]
+        public async Task Download_HttpError_Throws()
+        {
+            using (var server = new TestHttpServer(ctx => TestHttpServer.WriteAsync(ctx, 401, new byte[0])))
+            {
+                var updater = new Updater(new AgentPaths(_dir.Path), _key.ToXmlString(false));
+                var u = new UpdateAvailable { Version = "99.0.0", DownloadPath = "x", Sha256Hex = "a", SignatureB64 = "b" };
+                await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() =>
+                    updater.DownloadAndVerifyAsync(u, new AgentSettings { ServerUrl = server.Url }, "t", CancellationToken.None));
+            }
+        }
+    }
+
+    public class AgentHostTests
+    {
+        private static async Task SendEnvelopeAsync(WebSocket ws, MsgType type, IMessage msg)
+        {
+            var bytes = Envelopes.Create(Channel.Control, type, msg, 1).ToByteArray();
+            await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Binary, true, CancellationToken.None);
+        }
+
+        private static async Task<Envelope> ReceiveEnvelopeAsync(WebSocket ws)
+        {
+            var buf = new byte[1 << 20];
+            int n = 0;
+            WebSocketReceiveResult r;
+            do
+            {
+                r = await ws.ReceiveAsync(new ArraySegment<byte>(buf, n, buf.Length - n), CancellationToken.None);
+                n += r.Count;
+            } while (!r.EndOfMessage);
+            return Envelope.Parser.ParseFrom(buf, 0, n);
+        }
+
+        [Fact]
+        public async Task Host_Enrolls_Connects_AppliesConfig_AndSendsHeartbeat()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                var heartbeat = new TaskCompletionSource<Heartbeat>();
+                var wsAuth = new ConcurrentQueue<string>();
+                var hash = Pbkdf2.Hash("pw", Encoding.ASCII.GetBytes("saltsalt"), 10);
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    if (ctx.Request.Url.AbsolutePath == "/api/agent/enroll")
+                    {
+                        await TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("{\"deviceId\":\"dev1\",\"deviceToken\":\"tok1\"}"));
+                        return;
+                    }
+                    wsAuth.Enqueue(ctx.Request.Headers["Authorization"]);
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    await SendEnvelopeAsync(ws, MsgType.AgentConfig, new AgentConfig { ProtectionPasswordHash = hash, HeartbeatIntervalSec = 1 });
+                    var env = await ReceiveEnvelopeAsync(ws);
+                    heartbeat.TrySetResult(Heartbeat.Parser.ParseFrom(env.Payload));
+                }))
+                {
+                    new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
+                    using (var cts = new CancellationTokenSource())
+                    {
+                        var run = new AgentHost(paths).RunAsync(cts.Token);
+                        var done = await Task.WhenAny(heartbeat.Task, Task.Delay(15000));
+                        Assert.Same(heartbeat.Task, done);
+                        Assert.Equal(Environment.MachineName, heartbeat.Task.Result.MachineName);
+                        Assert.Equal("Device tok1", wsAuth.ToArray()[0]);
+
+                        for (int i = 0; i < 50 && !File.Exists(paths.ProtectDat); i++) await Task.Delay(100);
+                        Assert.True(ProtectionStore.Verify(paths.ProtectDat, "pw"));
+                        Assert.False(ProtectionStore.Verify(paths.ProtectDat, "bad"));
+
+                        cts.Cancel();
+                        Assert.Same(run, await Task.WhenAny(run, Task.Delay(10000)));
+                    }
+                }
+                Assert.Equal("tok1", DeviceStore.Load(paths.DeviceDat).DeviceToken);
+                Assert.Null(AgentSettings.Load(paths.AgentJson).EnrollCode);
+            }
+        }
+
+        [Fact]
+        public async Task Runtime_FileSession_ConnectsRelayWithSessionToken_ServesOps_AndEndsOnSessionEnd()
+        {
+            using (var dir = new TempDir())
+            {
+                var result = new TaskCompletionSource<Envelope>();
+                var closed = new TaskCompletionSource<bool>();
+                string auth = null, query = null;
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    auth = ctx.Request.Headers["Authorization"];
+                    query = ctx.Request.Url.Query;
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    var bytes = Envelopes.Create(Channel.File, MsgType.FileOp, new FileOp { RequestId = "r", Kind = FileOpKind.Mkdir, Path = dir.Combine("made") }, 1, "sess 1").ToByteArray();
+                    await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Binary, true, CancellationToken.None);
+                    result.TrySetResult(await ReceiveEnvelopeAsync(ws));
+                    try { await ws.ReceiveAsync(new ArraySegment<byte>(new byte[16]), CancellationToken.None); }
+                    catch (Exception) { }
+                    closed.TrySetResult(true);
+                }))
+                {
+                    var runtime = new AgentRuntime(new AgentPaths(dir.Path));
+                    runtime.SetIdentity(new AgentSettings { ServerUrl = server.Url }, new DeviceCredentials("d", "t"));
+                    runtime.StartFileSession(new SessionStart { SessionId = "sess 1", Kind = SessionKind.File, AgentToken = "agtok" });
+
+                    Assert.Same(result.Task, await Task.WhenAny(result.Task, Task.Delay(10000)));
+                    var env = result.Task.Result;
+                    Assert.Equal(MsgType.FileOpResult, env.Type);
+                    Assert.Equal("sess 1", env.SessionId);
+                    Assert.True(FileOpResult.Parser.ParseFrom(env.Payload).Ok);
+                    Assert.Equal("Session agtok", auth);
+                    Assert.Equal("?session_id=sess%201", query);
+
+                    runtime.EndSession("sess 1");
+                    Assert.Same(closed.Task, await Task.WhenAny(closed.Task, Task.Delay(10000)));
+                    runtime.ApplyConfig(new AgentConfig { ProtectionPasswordHash = "" });
+                    runtime.StopAll();
+                }
+            }
+        }
+
+        [Fact]
+        public async Task Host_WithoutConfig_OrEnrollCode_KeepsWaitingUntilCancelled()
+        {
+            using (var dir = new TempDir())
+            using (var cts = new CancellationTokenSource(1500))
+            {
+                var paths = new AgentPaths(dir.Path);
+                await new AgentHost(paths).RunAsync(cts.Token); // no agent.json
+                new AgentSettings { ServerUrl = "http://localhost:1" }.Save(paths.AgentJson);
+                using (var cts2 = new CancellationTokenSource(1500))
+                    await new AgentHost(paths).RunAsync(cts2.Token); // no enroll code, not enrolled
+                Assert.False(File.Exists(paths.DeviceDat));
+            }
+        }
+
+        [Fact]
+        public async Task Host_Revoked401_RetriesWithoutCrashing()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                int hits = 0;
+                using (var server = new TestHttpServer(ctx => { Interlocked.Increment(ref hits); return TestHttpServer.WriteAsync(ctx, 401, new byte[0]); }))
+                {
+                    new AgentSettings { ServerUrl = server.Url }.Save(paths.AgentJson);
+                    DeviceStore.Save(paths.DeviceDat, new DeviceCredentials("d", "revoked"));
+                    using (var cts = new CancellationTokenSource(2000))
+                        await new AgentHost(paths).RunAsync(cts.Token);
+                    Assert.Equal(1, hits); // second attempt only after ~60s
+                }
+            }
+        }
+    }
+}
