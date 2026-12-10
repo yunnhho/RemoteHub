@@ -102,6 +102,11 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 모든 WS 메시지는 binary, 메시지 하나 = `Envelope` 하나, 최대 `ProtocolInfo.MaxMessageSize`. 서버는 30초 주기 WS ping(keepalive) 사용.
 
+클라이언트(Agent·Console 공통)는 `RemoteHub.Protocol.Transport`를 씁니다:
+- `WsClient.ConnectAsync(uri, headers, certPinHex, ct, proxy?)` → `IMessageTransport` (실패 시 `WsHandshakeException.StatusCode`, 401 = 토큰 무효)
+- `new EnvelopeConnection(transport, channel, sessionId)` → `SendAsync(MsgType, IMessage, ct)` / `ReceiveAsync(ct)` (null = 종료)
+- `CertPinning.Validate(cert, errors, pinHex)` → HttpClient의 인증서 검증 콜백에도 같은 함수 사용
+
 ## 흐름
 
 ### 등록·로그인 (AG-01, AG-05, SV-03)

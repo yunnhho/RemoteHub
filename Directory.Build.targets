@@ -1,0 +1,9 @@
+<Project>
+  <!-- TargetFramework is only known after the project body, so TFM-specific settings live here.
+       .NET Framework / netstandard2.0 (Agent, Protocol): C# 7.3, no nullable, no implicit usings (user rule) -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' or '$(TargetFramework)' == 'netstandard2.0'">
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
