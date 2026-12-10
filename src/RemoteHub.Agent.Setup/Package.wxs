@@ -8,8 +8,8 @@
 
     <!-- Public properties (silent install: msiexec /i X.msi /qn SERVER_URL=... CERT_PIN=... ENROLL_CODE=... [PROXY=...]) -->
     <Property Id="SERVER_URL" Secure="yes" />
-    <Property Id="CERT_PIN" Secure="yes" />
-    <Property Id="ENROLL_CODE" Secure="yes" />
+    <Property Id="CERT_PIN" Secure="yes" Hidden="yes" />
+    <Property Id="ENROLL_CODE" Secure="yes" Hidden="yes" />
     <Property Id="PROXY" Secure="yes" />
     <Property Id="UNINSTALL_PASSWORD" Secure="yes" Hidden="yes" />
     <!-- AG-07: no Add/Remove Programs Uninstall/Change; removal only via msiexec /x -->
@@ -92,22 +92,27 @@
       <ServiceControl Id="AgentServiceControl" Name="RemoteHubAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
     </Component>
 
-    <!-- ===== agent.json from properties (deferred, SYSTEM). Empty SERVER_URL keeps the existing file (upgrade/repair). ===== -->
+    <!-- ===== agent.json from properties (deferred, SYSTEM). Empty SERVER_URL keeps the existing file (upgrade/repair); non-https SERVER_URL fails the install. ===== -->
     <CustomAction Id="WriteAgentConfig" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--write-config &quot;[SERVER_URL]&quot; &quot;[CERT_PIN]&quot; &quot;[ENROLL_CODE]&quot; &quot;[PROXY]&quot;" />
 
-    <!-- ===== AG-07: verify uninstall password (immediate, before anything is removed) ===== -->
+    <!-- ===== AG-07: verify uninstall password (immediate, before anything is removed) =====
+         Runs on every full removal, including major-upgrade removal: UPGRADINGPRODUCTCODE is a public property (msiexec /x {PC} UPGRADINGPRODUCTCODE=x
+         would skip a condition on it), so the exe decides - it only exempts upgrades the service itself started (DATADIR upgrade.pending, under 30 min).
+         The password is the LAST argument and is read from the raw command line up to the final quote, so quotes / trailing backslashes are safe. -->
     <CustomAction Id="VerifyUninstallPassword" FileRef="ServiceExe" Execute="immediate" Return="check"
-                  ExeCommand="--verify-password &quot;[UNINSTALL_PASSWORD]&quot;" />
+                  ExeCommand="--verify-password &quot;[UPGRADINGPRODUCTCODE]&quot; &quot;[UNINSTALL_PASSWORD]&quot;" />
 
-    <!-- Protected DACL (inheritance removed): SYSTEM + Administrators only, by SID so it is locale independent. Deferred = SYSTEM. -->
-    <CustomAction Id="LockDataDir" Directory="DATADIR" Execute="deferred" Impersonate="no" Return="check"
-                  ExeCommand="&quot;[SystemFolder]icacls.exe&quot; &quot;[DATADIR].&quot; /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F" />
+    <!-- H3: %ProgramData%\RemoteHub may have been pre-created by a non-admin (who then owns it). The service exe (deferred = SYSTEM) removes
+         junctions/symlinks, takes ownership (SYSTEM) of the dir and everything below, sets a protected DACL (SYSTEM + Administrators full,
+         by SID) and resets every child to inherit only from it. Must run before WriteAgentConfig writes into the dir. -->
+    <CustomAction Id="LockDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--secure-data-dir" />
 
     <InstallExecuteSequence>
       <Custom Action="LockDataDir" After="InstallFiles" Condition="NOT REMOVE" />
-      <Custom Action="WriteAgentConfig" After="InstallFiles" Condition="NOT REMOVE" />
-      <Custom Action="VerifyUninstallPassword" Before="InstallValidate" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="WriteAgentConfig" After="LockDataDir" Condition="NOT REMOVE" />
+      <Custom Action="VerifyUninstallPassword" Before="InstallValidate" Condition="REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>
 
     <!-- A failed custom action during removal is almost always a wrong/missing password; give it a clear message. -->

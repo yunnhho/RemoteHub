@@ -55,7 +55,7 @@ namespace RemoteHub.Agent.Service
             finally { NativeMethods.LocalFree(sd); }
         }
 
-        private static void EnablePrivilege(string name)
+        internal static void EnablePrivilege(string name)
         {
             IntPtr token;
             if (!NativeMethods.OpenProcessToken(NativeMethods.GetCurrentProcess(), NativeMethods.TOKEN_ADJUST_PRIVILEGES | NativeMethods.TOKEN_QUERY, out token))

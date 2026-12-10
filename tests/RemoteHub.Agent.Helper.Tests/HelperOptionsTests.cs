@@ -77,6 +77,8 @@ namespace RemoteHub.Agent.Helper.Tests
         [InlineData("")]
         [InlineData("--relay")]
         [InlineData("--relay --server ftp://x --session s --token t --mode control")]
+        [InlineData("--relay --server http://x --session s --token t --mode control")]
+        [InlineData("--thumbnails --server http://x --token t --request r")]
         [InlineData("--relay --server https://x --session s --token t --mode admin")]
         [InlineData("--relay --server https://x --session s --token t --mode view --monitor -1")]
         [InlineData("--relay --server https://x --session s --token t --mode view --monitor x")]

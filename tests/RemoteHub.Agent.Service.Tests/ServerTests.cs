@@ -24,6 +24,7 @@ namespace RemoteHub.Agent.Service.Tests
         public TestHttpServer(Func<HttpListenerContext, Task> handler)
         {
             _handler = handler;
+            AgentSettings.AllowInsecureForTests = true; // loopback http:// server; production requires https
             Port = Ports.Free();
             _listener.Prefixes.Add("http://localhost:" + Port + "/");
             _listener.Start();
@@ -188,14 +189,26 @@ namespace RemoteHub.Agent.Service.Tests
                 var updater = new Updater(new AgentPaths(_dir.Path), _key.ToXmlString(false));
                 var settings = new AgentSettings { ServerUrl = server.Url };
                 var u = new UpdateAvailable { Version = "99.0.0", DownloadPath = "/api/agent/releases/99.0.0/package", Sha256Hex = Sha(Package), SignatureB64 = Sign(Package) };
-                var msi = await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None);
-                Assert.Equal("Device devtok", auth);
-                Assert.Equal(Package, File.ReadAllBytes(msi));
-                Assert.StartsWith(Path.Combine(_dir.Path, "updates"), msi);
+                string msi, folder;
+                using (var pkg = await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None))
+                {
+                    msi = pkg.Path;
+                    folder = Path.GetDirectoryName(msi);
+                    Assert.Equal("Device devtok", auth);
+                    Assert.Equal(Package, File.ReadAllBytes(msi)); // readers allowed (msiexec)
+                    // H3 TOCTOU: random per-download folder, and the verified file cannot be rewritten, replaced or deleted while held.
+                    Assert.Equal(Path.Combine(_dir.Path, "updates"), Path.GetDirectoryName(folder));
+                    Assert.Matches("^[0-9a-f]{32}$", Path.GetFileName(folder));
+                    Assert.ThrowsAny<IOException>(() => File.OpenWrite(msi).Dispose());
+                    Assert.ThrowsAny<IOException>(() => File.Delete(msi));
+                    Assert.ThrowsAny<IOException>(() => File.Move(msi, msi + ".x"));
+                    Assert.True(Directory.GetAccessControl(folder).AreAccessRulesProtected);
+                }
+                Assert.False(Directory.Exists(folder)); // released and cleaned up
 
                 u.SignatureB64 = Sign(Encoding.ASCII.GetBytes("other"));
                 Assert.Null(await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None));
-                Assert.False(File.Exists(msi));
+                Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(_dir.Path, "updates")));
 
                 u.Version = "0.0.1";
                 Assert.Null(await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None));
@@ -269,8 +282,8 @@ namespace RemoteHub.Agent.Service.Tests
                         Assert.Equal("Device tok1", wsAuth.ToArray()[0]);
 
                         for (int i = 0; i < 50 && !File.Exists(paths.ProtectDat); i++) await Task.Delay(100);
-                        Assert.True(ProtectionStore.Verify(paths.ProtectDat, "pw"));
-                        Assert.False(ProtectionStore.Verify(paths.ProtectDat, "bad"));
+                        Assert.True(ProtectionStore.Verify(paths.ProtectDat, paths.DeviceDat, "pw"));
+                        Assert.False(ProtectionStore.Verify(paths.ProtectDat, paths.DeviceDat, "bad"));
 
                         cts.Cancel();
                         Assert.Same(run, await Task.WhenAny(run, Task.Delay(10000)));
@@ -317,6 +330,7 @@ namespace RemoteHub.Agent.Service.Tests
                     runtime.EndSession("sess 1");
                     Assert.Same(closed.Task, await Task.WhenAny(closed.Task, Task.Delay(10000)));
                     runtime.ApplyConfig(new AgentConfig { ProtectionPasswordHash = "" });
+                    Assert.Equal(ProtectionStore.NoProtection, File.ReadAllText(dir.Combine("protect.dat"))); // M1: always written
                     runtime.StopAll();
                 }
             }

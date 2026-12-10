@@ -66,6 +66,7 @@ namespace RemoteHub.Agent.Helper
             }
 
             o.Server = HttpUri(Required(values, "--server"), "--server");
+            if (o.Server.Scheme != Uri.UriSchemeHttps) throw new ArgumentException("--server must be https (tokens are sent to it)");
             o.Token = Required(values, "--token");
             o.Pin = Optional(values, "--pin");
             string proxy = Optional(values, "--proxy");

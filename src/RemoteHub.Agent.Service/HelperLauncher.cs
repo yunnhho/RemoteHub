@@ -17,23 +17,24 @@ namespace RemoteHub.Agent.Service
     {
         public const string ExeName = "RemoteHub.Agent.Helper.exe";
 
-        public static string Relay(string serverUrl, string pin, SessionStart s)
+        /// <param name="proxy">agent.json proxy; empty = direct (Helper treats "" as none)</param>
+        public static string Relay(string serverUrl, string pin, string proxy, SessionStart s)
         {
             return CommandLine.Join(new[]
             {
                 "--relay", "--server", serverUrl, "--pin", pin ?? "", "--session", s.SessionId, "--token", s.AgentToken,
                 "--monitor", s.Monitor.ToString(CultureInfo.InvariantCulture),
-                "--mode", s.Mode == SessionMode.View ? "view" : "control", "--admin", s.AdminLogin ?? "",
+                "--mode", s.Mode == SessionMode.View ? "view" : "control", "--admin", s.AdminLogin ?? "", "--proxy", proxy ?? "",
             });
         }
 
-        public static string Thumbnails(string serverUrl, string pin, ThumbnailRequest r)
+        public static string Thumbnails(string serverUrl, string pin, string proxy, ThumbnailRequest r)
         {
             int maxWidth = r.MaxWidth > 0 ? r.MaxWidth : 320;
             return CommandLine.Join(new[]
             {
                 "--thumbnails", "--server", serverUrl, "--pin", pin ?? "", "--token", r.UploadToken, "--request", r.RequestId,
-                "--max-width", maxWidth.ToString(CultureInfo.InvariantCulture),
+                "--max-width", maxWidth.ToString(CultureInfo.InvariantCulture), "--proxy", proxy ?? "",
             });
         }
     }
@@ -67,6 +68,7 @@ namespace RemoteHub.Agent.Service
     {
         private readonly string _exePath;
         private readonly Dictionary<string, Process> _bySession = new Dictionary<string, Process>();
+        private Process _thumbnails;
 
         public HelperLauncher(string exePath) { _exePath = exePath; }
 
@@ -76,11 +78,11 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>False when no interactive user is logged on to the console (caller sends SessionEnd no_user_session).</summary>
-        public bool StartStream(string serverUrl, string pin, SessionStart s)
+        public bool StartStream(string serverUrl, string pin, string proxy, SessionStart s)
         {
             var session = Sessions.ActiveConsoleSessionId();
             if (session == null || Sessions.ActiveConsoleUser() == null) return false;
-            var p = Launch(session.Value, HelperArgs.Relay(serverUrl, pin, s));
+            var p = Launch(session.Value, HelperArgs.Relay(serverUrl, pin, proxy, s));
             lock (_bySession)
             {
                 Stop(s.SessionId);
@@ -90,11 +92,27 @@ namespace RemoteHub.Agent.Service
             return true;
         }
 
-        public void StartThumbnails(string serverUrl, string pin, ThumbnailRequest r)
+        /// <summary>At most one thumbnail Helper at a time: requests arriving while one runs are dropped (the server times them out).</summary>
+        public void StartThumbnails(string serverUrl, string pin, string proxy, ThumbnailRequest r)
         {
-            var session = Sessions.ActiveConsoleSessionId();
-            if (session == null) { Log.Warn("thumbnail " + r.RequestId + ": no console session"); return; }
-            using (Launch(session.Value, HelperArgs.Thumbnails(serverUrl, pin, r))) { }
+            lock (_bySession)
+            {
+                if (_thumbnails != null)
+                {
+                    if (IsRunning(_thumbnails)) { Log.Info("thumbnail " + r.RequestId + " dropped: previous thumbnail helper still running"); return; }
+                    _thumbnails.Dispose();
+                    _thumbnails = null;
+                }
+                var session = Sessions.ActiveConsoleSessionId();
+                if (session == null) { Log.Warn("thumbnail " + r.RequestId + ": no console session"); return; }
+                _thumbnails = Launch(session.Value, HelperArgs.Thumbnails(serverUrl, pin, proxy, r));
+            }
+        }
+
+        private static bool IsRunning(Process p)
+        {
+            try { return !p.HasExited; }
+            catch (Exception ex) when (ex is Win32Exception || ex is InvalidOperationException) { return false; }
         }
 
         public void Stop(string sessionId)
@@ -138,7 +156,12 @@ namespace RemoteHub.Agent.Service
                 if (!NativeMethods.CreateProcessAsUser(dup, _exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, NativeMethods.CREATE_UNICODE_ENVIRONMENT,
                         env, Path.GetDirectoryName(_exePath), ref si, out pi))
                     throw new Win32Exception();
-                try { return Process.GetProcessById(pi.dwProcessId); }
+                try
+                {
+                    var p = Process.GetProcessById(pi.dwProcessId);
+                    var unused = p.Handle; // open our own handle while pi.hProcess still pins the PID (no reuse races in HasExited/Kill)
+                    return p;
+                }
                 finally
                 {
                     NativeMethods.CloseHandle(pi.hThread);

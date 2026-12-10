@@ -120,9 +120,9 @@ namespace RemoteHub.Agent.Service
             _creds = creds;
         }
 
-        public bool StartStream(SessionStart start) { return _helper.StartStream(_settings.ServerUrl, _settings.CertPin, start); }
+        public bool StartStream(SessionStart start) { return _helper.StartStream(_settings.ServerUrl, _settings.CertPin, _settings.Proxy, start); }
 
-        public void Thumbnails(ThumbnailRequest request) { _helper.StartThumbnails(_settings.ServerUrl, _settings.CertPin, request); }
+        public void Thumbnails(ThumbnailRequest request) { _helper.StartThumbnails(_settings.ServerUrl, _settings.CertPin, _settings.Proxy, request); }
 
         public void StartFileSession(SessionStart start)
         {
@@ -190,8 +190,8 @@ namespace RemoteHub.Agent.Service
             {
                 try
                 {
-                    var msi = await _updater.DownloadAndVerifyAsync(update, settings, creds.DeviceToken, CancellationToken.None).ConfigureAwait(false);
-                    if (msi != null) _updater.Install(msi, update.Version);
+                    var package = await _updater.DownloadAndVerifyAsync(update, settings, creds.DeviceToken, CancellationToken.None).ConfigureAwait(false);
+                    if (package != null) _updater.Install(package, update.Version);
                 }
                 catch (Exception ex) { Log.Error("update " + update.Version + " failed", ex); }
             });

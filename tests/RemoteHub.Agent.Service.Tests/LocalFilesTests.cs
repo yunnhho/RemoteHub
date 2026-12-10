@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Xunit;
 
@@ -26,6 +28,32 @@ namespace RemoteHub.Agent.Service.Tests
                 Assert.Null(s.Proxy);
             }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+        }
+    }
+
+    public class WriteConfigSecurityTests
+    {
+        [Theory]
+        [InlineData("http://hub")]
+        [InlineData("ws://hub")]
+        public void WriteConfig_RejectsNonHttps(string url)
+        {
+            using (var t = new TempDir())
+                Assert.Throws<InvalidDataException>(() => AgentSettings.WriteConfig(t.Combine("agent.json"), url, "", "", ""));
+        }
+
+        [Fact]
+        public void Save_IgnoresPlantedPredictableTmpPath()
+        {
+            using (var t = new TempDir())
+            {
+                var path = t.Combine("agent.json");
+                Directory.CreateDirectory(path + ".tmp"); // attacker-planted object at the old predictable temp name
+                new AgentSettings { ServerUrl = "https://a" }.Save(path);
+                new AgentSettings { ServerUrl = "https://b" }.Save(path);
+                Assert.Contains("https://b", File.ReadAllText(path));
+                Assert.Single(Directory.GetFiles(t.Path));
+            }
         }
     }
 
@@ -120,28 +148,181 @@ namespace RemoteHub.Agent.Service.Tests
     public class ProtectionStoreTests
     {
         [Fact]
-        public void NoFile_AllowsAnyPassword()
+        public void NotEnrolled_NoFile_AllowsAnyPassword()
         {
             using (var t = new TempDir())
-                Assert.True(ProtectionStore.Verify(t.Combine("protect.dat"), "anything"));
+                Assert.True(ProtectionStore.Verify(t.Combine("protect.dat"), t.Combine("device.dat"), "anything"));
         }
 
         [Fact]
-        public void SavedHash_IsEnforced_AndEmptyHashRemovesProtection()
+        public void Enrolled_ProtectDatMissing_FailsClosed()
+        {
+            using (var t = new TempDir())
+            {
+                File.WriteAllText(t.Combine("device.dat"), "x");
+                Assert.False(ProtectionStore.Verify(t.Combine("protect.dat"), t.Combine("device.dat"), "anything"));
+            }
+        }
+
+        [Fact]
+        public void SavedHash_IsEnforced_AndEmptyHashWritesExplicitNoProtection()
         {
             using (var t = new TempDir())
             {
                 var path = t.Combine("protect.dat");
+                var dev = t.Combine("device.dat");
+                File.WriteAllText(dev, "x");
                 ProtectionStore.Save(path, Pbkdf2.Hash("pw", Encoding.ASCII.GetBytes("saltsalt"), 100));
-                Assert.True(ProtectionStore.Verify(path, "pw"));
-                Assert.False(ProtectionStore.Verify(path, "nope"));
-                Assert.False(ProtectionStore.Verify(path, null));
+                Assert.True(ProtectionStore.Verify(path, dev, "pw"));
+                Assert.False(ProtectionStore.Verify(path, dev, "nope"));
+                Assert.False(ProtectionStore.Verify(path, dev, null));
 
                 ProtectionStore.Save(path, "");
-                Assert.False(File.Exists(path));
-                Assert.True(ProtectionStore.Verify(path, "nope"));
-                ProtectionStore.Save(path, null); // deleting twice is fine
+                Assert.Equal(ProtectionStore.NoProtection, File.ReadAllText(path));
+                Assert.True(ProtectionStore.Verify(path, dev, "nope"));
+                ProtectionStore.Save(path, null);
+                Assert.True(ProtectionStore.Verify(path, dev, ""));
             }
+        }
+    }
+
+    public class UninstallGuardTests
+    {
+        private const string Pc = "{11111111-2222-3333-4444-555555555555}";
+
+        private static AgentPaths Protected(TempDir t)
+        {
+            var paths = new AgentPaths(t.Path);
+            File.WriteAllText(paths.DeviceDat, "x");
+            ProtectionStore.Save(paths.ProtectDat, Pbkdf2.Hash("pw", Encoding.ASCII.GetBytes("saltsalt"), 100));
+            return paths;
+        }
+
+        [Fact]
+        public void UpgradingProductCode_WithoutServiceMarker_StillNeedsPassword()
+        {
+            using (var t = new TempDir())
+            {
+                var paths = Protected(t);
+                Assert.False(UninstallGuard.Allow(paths, Pc, "", DateTime.UtcNow)); // msiexec /x {PC} UPGRADINGPRODUCTCODE=... bypass
+                Assert.True(UninstallGuard.Allow(paths, Pc, "pw", DateTime.UtcNow));
+            }
+        }
+
+        [Fact]
+        public void ServiceStartedUpgrade_FreshMarker_Allows_StaleOrNonGuid_DoesNot()
+        {
+            using (var t = new TempDir())
+            {
+                var paths = Protected(t);
+                File.WriteAllText(paths.UpgradeMarker, "x");
+                var written = File.GetLastWriteTimeUtc(paths.UpgradeMarker);
+                Assert.True(UninstallGuard.Allow(paths, Pc, "", written.AddMinutes(1)));
+                Assert.False(UninstallGuard.Allow(paths, "", "", written.AddMinutes(1)));        // plain uninstall
+                Assert.False(UninstallGuard.Allow(paths, "1", "", written.AddMinutes(1)));       // not a product code
+                Assert.False(UninstallGuard.Allow(paths, Pc, "", written.AddMinutes(31)));      // stale
+                Assert.False(UninstallGuard.Allow(paths, Pc, "", written.AddMinutes(-5)));      // future-dated
+            }
+        }
+
+        [Theory]
+        [InlineData("pw")]
+        [InlineData("")]
+        [InlineData("ends with backslash\\")]
+        [InlineData("has \"quotes\" and \" \" inside")]
+        [InlineData("[brackets] %PATH% ^&|<>")]
+        public void TryParseCommandLine_TakesPasswordVerbatim(string pw)
+        {
+            string pc, parsed;
+            var cmd = "\"C:\\Program Files\\RemoteHub Agent\\RemoteHub.Agent.Service.exe\" --verify-password \"" + Pc + "\" \"" + pw + "\"";
+            Assert.True(UninstallGuard.TryParseCommandLine(cmd, out pc, out parsed));
+            Assert.Equal(Pc, pc);
+            Assert.Equal(pw, parsed);
+            Assert.True(UninstallGuard.TryParseCommandLine("x.exe --verify-password \"\" \"" + pw + "\"  ", out pc, out parsed));
+            Assert.Equal("", pc);
+            Assert.Equal(pw, parsed);
+        }
+
+        [Theory]
+        [InlineData("x.exe")]
+        [InlineData("x.exe --verify-password pw")]
+        [InlineData("x.exe --verify-password \"pc\"")]
+        [InlineData("x.exe --verify-password \"pc\" \"pw")]
+        public void TryParseCommandLine_Malformed_False(string cmd)
+        {
+            string pc, pw;
+            Assert.False(UninstallGuard.TryParseCommandLine(cmd, out pc, out pw));
+        }
+    }
+
+    public class DataDirTests
+    {
+        private static void Junction(string link, string target)
+        {
+            var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
+            p.WaitForExit();
+            Assert.True(Directory.Exists(link));
+        }
+
+        private static readonly SecurityIdentifier Everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+
+        [Fact]
+        public void EnsureSecure_LocksDir_ResetsChildAcls_AndRemovesPlantedJunctions()
+        {
+            using (var t = new TempDir())
+            using (var outside = new TempDir())
+            {
+                var dir = t.Combine("RemoteHub");
+                Directory.CreateDirectory(Path.Combine(dir, "logs"));
+                var planted = Path.Combine(dir, "agent.json");
+                File.WriteAllText(planted, "{}");
+                // Attacker-style child ACL: protected, Everyone full control.
+                var fs = new FileSecurity();
+                fs.SetAccessRuleProtection(true, false);
+                fs.AddAccessRule(new FileSystemAccessRule(Everyone, FileSystemRights.FullControl, AccessControlType.Allow));
+                fs.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.FullControl, AccessControlType.Allow));
+                File.SetAccessControl(planted, fs);
+                File.WriteAllText(outside.Combine("victim.txt"), "keep");
+                Junction(Path.Combine(dir, "updates"), outside.Path);
+
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, out error), error);
+
+                Assert.True(DataDir.IsLocked(dir));
+                var child = File.GetAccessControl(planted);
+                Assert.False(child.AreAccessRulesProtected);
+                Assert.All(child.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>(), r =>
+                {
+                    Assert.True(r.IsInherited);
+                    Assert.NotEqual(Everyone, r.IdentityReference);
+                });
+                Assert.False(Directory.Exists(Path.Combine(dir, "updates")));        // junction removed...
+                Assert.Equal("keep", File.ReadAllText(outside.Combine("victim.txt"))); // ...target untouched
+                Assert.False(Directory.GetAccessControl(outside.Path).AreAccessRulesProtected);
+            }
+        }
+
+        [Fact]
+        public void EnsureSecure_DirItselfIsJunction_ReplacedByRealDir()
+        {
+            using (var t = new TempDir())
+            using (var outside = new TempDir())
+            {
+                var dir = t.Combine("RemoteHub");
+                Junction(dir, outside.Path);
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, out error), error);
+                Assert.Equal((FileAttributes)0, File.GetAttributes(dir) & FileAttributes.ReparsePoint);
+                Assert.True(Directory.Exists(outside.Path));
+                Assert.False(Directory.GetAccessControl(outside.Path).AreAccessRulesProtected);
+            }
+        }
+
+        [Fact]
+        public void IsLocked_FalseForDefaultInheritedDir()
+        {
+            using (var t = new TempDir())
+                Assert.False(DataDir.IsLocked(t.Path));
         }
     }
 
@@ -185,6 +366,7 @@ namespace RemoteHub.Agent.Service.Tests
         [InlineData("not json")]
         [InlineData("{\"certPin\":\"x\"}")]
         [InlineData("{\"serverUrl\":\"ftp://x\"}")]
+        [InlineData("{\"serverUrl\":\"ws://x\"}")]
         [InlineData("{\"serverUrl\":\"https://x\",\"proxy\":\"not a url\"}")]
         public void Load_Invalid_Throws(string content)
         {

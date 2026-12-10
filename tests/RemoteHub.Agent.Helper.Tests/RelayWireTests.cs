@@ -24,15 +24,13 @@ namespace RemoteHub.Agent.Helper.Tests
             listener.Start();
             try
             {
-                var options = HelperOptions.Parse(new[]
-                {
-                    "--relay", "--server", "http://localhost:" + port, "--session", "abc", "--token", "tok", "--mode", "view",
-                });
+                // HelperOptions.Parse requires https; the loopback test server is plain ws, so build the relay URI directly.
+                var relayUri = HelperOptions.BuildRelayUri(new Uri("http://localhost:" + port), "abc");
                 var serverTask = ServeAsync(listener);
-                var headers = new Dictionary<string, string> { { "Authorization", "Session " + options.Token } };
+                var headers = new Dictionary<string, string> { { "Authorization", "Session tok" } };
                 var rig = new Rig();
-                using (var transport = await WsClient.ConnectAsync(options.RelayUri, headers, null, CancellationToken.None))
-                using (var conn = new EnvelopeConnection(transport, Channel.Stream, options.SessionId))
+                using (var transport = await WsClient.ConnectAsync(relayUri, headers, null, CancellationToken.None))
+                using (var conn = new EnvelopeConnection(transport, Channel.Stream, "abc"))
                 {
                     var pump = new StreamPump(conn, rig.Monitors[0], (m, f) => new FakeCapturer(m), () => true);
                     var session = new RelaySession(conn, false, rig.Monitors, 0, pump, rig.Input, t => { });

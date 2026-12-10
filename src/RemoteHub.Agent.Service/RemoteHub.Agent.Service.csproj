@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\RemoteHub.Protocol\RemoteHub.Protocol.csproj" />
+    <InternalsVisibleTo Include="RemoteHub.Agent.Service.Tests" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="System.ServiceProcess" />

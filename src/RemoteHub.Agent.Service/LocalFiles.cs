@@ -24,6 +24,8 @@ namespace RemoteHub.Agent.Service
         public string ProtectDat { get { return Path.Combine(BaseDir, "protect.dat"); } }
         public string LogDir { get { return Path.Combine(BaseDir, "logs"); } }
         public string UpdateDir { get { return Path.Combine(BaseDir, "updates"); } }
+        /// <summary>Written by <see cref="Updater.Install"/> right before msiexec; lets the old package's uninstall password check pass during a service-initiated upgrade.</summary>
+        public string UpgradeMarker { get { return Path.Combine(BaseDir, "upgrade.pending"); } }
     }
 
     internal static class Json
@@ -54,6 +56,16 @@ namespace RemoteHub.Agent.Service
 
         public Uri ProxyUri { get { return string.IsNullOrEmpty(Proxy) ? null : new Uri(Proxy); } }
 
+        /// <summary>Tests only: lets <see cref="Load"/> accept http:// so loopback HttpListener servers work. Production never sets it.</summary>
+        internal static bool AllowInsecureForTests;
+
+        /// <summary>Absolute https URL (http only when <paramref name="allowHttp"/>): device/session tokens are sent to it.</summary>
+        public static bool IsAllowedServerUrl(string url, bool allowHttp)
+        {
+            Uri uri;
+            return url != null && Uri.TryCreate(url, UriKind.Absolute, out uri) && (uri.Scheme == Uri.UriSchemeHttps || (allowHttp && uri.Scheme == Uri.UriSchemeHttp));
+        }
+
         /// <exception cref="InvalidDataException">missing file / bad JSON / bad serverUrl</exception>
         public static AgentSettings Load(string path)
         {
@@ -68,9 +80,8 @@ namespace RemoteHub.Agent.Service
                 EnrollCode = Json.GetString(d, "enrollCode"),
                 Proxy = Json.GetString(d, "proxy"),
             };
-            Uri uri;
-            if (s.ServerUrl == null || !Uri.TryCreate(s.ServerUrl, UriKind.Absolute, out uri) || (uri.Scheme != "https" && uri.Scheme != "http"))
-                throw new InvalidDataException("agent.json serverUrl missing or not http(s)");
+            if (!IsAllowedServerUrl(s.ServerUrl, AllowInsecureForTests))
+                throw new InvalidDataException("agent.json serverUrl missing or not https");
             s.ServerUrl = s.ServerUrl.TrimEnd('/');
             Uri proxy;
             if (s.Proxy != null && !Uri.TryCreate(s.Proxy, UriKind.Absolute, out proxy))
@@ -87,9 +98,11 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>MSI helper: writes agent.json from installer properties. Empty serverUrl keeps an existing file (upgrade). Returns false when nothing was written.</summary>
+        /// <exception cref="InvalidDataException">serverUrl is not https</exception>
         public static bool WriteConfig(string path, string serverUrl, string certPin, string enrollCode, string proxy)
         {
             if (string.IsNullOrWhiteSpace(serverUrl)) return false;
+            if (!IsAllowedServerUrl(serverUrl.Trim(), false)) throw new InvalidDataException("SERVER_URL must be an absolute https URL");
             new AgentSettings { ServerUrl = serverUrl.Trim(), CertPin = certPin, EnrollCode = enrollCode, Proxy = proxy }.Save(path);
             return true;
         }
@@ -102,13 +115,22 @@ namespace RemoteHub.Agent.Service
             return b.Uri;
         }
 
+        /// <summary>Writes to an unpredictable temp file in the same dir (CreateNew: never reuses a planted object), then swaps it in.</summary>
         internal static void AtomicWrite(string path, byte[] data)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            var tmp = path + ".tmp";
-            File.WriteAllBytes(tmp, data);
-            if (File.Exists(path)) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
+            var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    f.Write(data, 0, data.Length);
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
         }
     }
 
@@ -153,24 +175,64 @@ namespace RemoteHub.Agent.Service
         }
     }
 
-    /// <summary>protect.dat: the uninstall/stop protection hash pushed by AgentConfig. Missing/empty = no protection.</summary>
+    /// <summary>
+    /// protect.dat: the uninstall protection hash pushed by AgentConfig, or <see cref="NoProtection"/> when the server sent none.
+    /// Always written on AgentConfig, so a missing file on an enrolled device (device.dat present) means tampering → fail closed.
+    /// </summary>
     public static class ProtectionStore
     {
+        public const string NoProtection = "none";
+
         public static void Save(string path, string hash)
         {
-            if (string.IsNullOrEmpty(hash))
-            {
-                if (File.Exists(path)) File.Delete(path);
-                return;
-            }
-            AgentSettings.AtomicWrite(path, Encoding.ASCII.GetBytes(hash));
+            AgentSettings.AtomicWrite(path, Encoding.ASCII.GetBytes(string.IsNullOrEmpty(hash) ? NoProtection : hash));
         }
 
-        /// <summary>True when no hash is stored (protection off) or the password matches.</summary>
-        public static bool Verify(string path, string password)
+        /// <summary>True when the password matches, protection is explicitly off, or the device was never enrolled (no device.dat).</summary>
+        public static bool Verify(string protectPath, string deviceDatPath, string password)
         {
-            var hash = File.Exists(path) ? File.ReadAllText(path).Trim() : "";
-            return hash.Length == 0 || Pbkdf2.Verify(password ?? "", hash);
+            if (!File.Exists(protectPath)) return !File.Exists(deviceDatPath);
+            var hash = File.ReadAllText(protectPath).Trim();
+            return hash == NoProtection || Pbkdf2.Verify(password ?? "", hash);
+        }
+    }
+
+    /// <summary>
+    /// MSI uninstall check (AG-07). CA command line: <c>--verify-password "[UPGRADINGPRODUCTCODE]" "[UNINSTALL_PASSWORD]"</c>.
+    /// UPGRADINGPRODUCTCODE is a public property (anyone can pass it to msiexec /x), so it only exempts the password when the
+    /// service itself started the upgrade moments ago (<see cref="AgentPaths.UpgradeMarker"/>, SYSTEM/Administrators-only dir).
+    /// </summary>
+    public static class UninstallGuard
+    {
+        public static readonly TimeSpan MarkerLifetime = TimeSpan.FromMinutes(30);
+        private const string Prefix = "--verify-password \"";
+
+        public static bool Allow(AgentPaths paths, string upgradingProductCode, string password, DateTime utcNow)
+        {
+            Guid pc;
+            if (!string.IsNullOrEmpty(upgradingProductCode) && Guid.TryParse(upgradingProductCode, out pc) && File.Exists(paths.UpgradeMarker))
+            {
+                var age = utcNow - File.GetLastWriteTimeUtc(paths.UpgradeMarker);
+                if (age >= TimeSpan.Zero && age < MarkerLifetime) return true;
+            }
+            return ProtectionStore.Verify(paths.ProtectDat, paths.DeviceDat, password);
+        }
+
+        /// <summary>
+        /// Reads the two quoted values from the raw command line instead of argv: the password is the last argument and is taken
+        /// verbatim up to the final quote, so quotes and trailing backslashes (which break CommandLineToArgvW) survive.
+        /// </summary>
+        public static bool TryParseCommandLine(string commandLine, out string upgradingProductCode, out string password)
+        {
+            upgradingProductCode = password = null;
+            int start = (commandLine ?? "").IndexOf(Prefix, StringComparison.Ordinal);
+            if (start < 0) return false;
+            var rest = commandLine.Substring(start + Prefix.Length).TrimEnd();
+            int sep = rest.IndexOf("\" \"", StringComparison.Ordinal);
+            if (sep < 0 || !rest.EndsWith("\"", StringComparison.Ordinal) || rest.Length < sep + 4) return false;
+            upgradingProductCode = rest.Substring(0, sep);
+            password = rest.Substring(sep + 3, rest.Length - sep - 4);
+            return true;
         }
     }
 

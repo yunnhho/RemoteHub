@@ -130,25 +130,25 @@ namespace RemoteHub.Agent.Service.Tests
         public void Relay_ExactArgs()
         {
             var s = new SessionStart { SessionId = "sid", AgentToken = "tok", Monitor = 1, Mode = SessionMode.View, AdminLogin = "kim admin" };
-            var line = HelperArgs.Relay("https://hub:8443", "ABCD", s);
-            Assert.Equal("--relay --server https://hub:8443 --pin ABCD --session sid --token tok --monitor 1 --mode view --admin \"kim admin\"", line);
-            Assert.Equal(new[] { "--relay", "--server", "https://hub:8443", "--pin", "ABCD", "--session", "sid", "--token", "tok", "--monitor", "1", "--mode", "view", "--admin", "kim admin" }, Parse(line));
+            var line = HelperArgs.Relay("https://hub:8443", "ABCD", "http://proxy:3128", s);
+            Assert.Equal("--relay --server https://hub:8443 --pin ABCD --session sid --token tok --monitor 1 --mode view --admin \"kim admin\" --proxy http://proxy:3128", line);
+            Assert.Equal(new[] { "--relay", "--server", "https://hub:8443", "--pin", "ABCD", "--session", "sid", "--token", "tok", "--monitor", "1", "--mode", "view", "--admin", "kim admin", "--proxy", "http://proxy:3128" }, Parse(line));
         }
 
         [Fact]
         public void Relay_ControlMode_EmptyPin()
         {
-            var line = HelperArgs.Relay("https://h", null, new SessionStart { SessionId = "s", AgentToken = "t", Mode = SessionMode.Control });
-            Assert.Equal("--relay --server https://h --pin \"\" --session s --token t --monitor 0 --mode control --admin \"\"", line);
+            var line = HelperArgs.Relay("https://h", null, null, new SessionStart { SessionId = "s", AgentToken = "t", Mode = SessionMode.Control });
+            Assert.Equal("--relay --server https://h --pin \"\" --session s --token t --monitor 0 --mode control --admin \"\" --proxy \"\"", line);
         }
 
         [Fact]
         public void Thumbnails_ExactArgs_DefaultWidth320()
         {
             var r = new ThumbnailRequest { RequestId = "req", UploadToken = "up" };
-            Assert.Equal("--thumbnails --server https://h --pin P --token up --request req --max-width 320", HelperArgs.Thumbnails("https://h", "P", r));
+            Assert.Equal("--thumbnails --server https://h --pin P --token up --request req --max-width 320 --proxy \"\"", HelperArgs.Thumbnails("https://h", "P", null, r));
             r.MaxWidth = 640;
-            Assert.EndsWith("--max-width 640", HelperArgs.Thumbnails("https://h", "P", r));
+            Assert.EndsWith("--max-width 640 --proxy http://p:1", HelperArgs.Thumbnails("https://h", "P", "http://p:1", r));
         }
 
         [Fact]

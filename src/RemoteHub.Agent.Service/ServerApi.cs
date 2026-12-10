@@ -49,7 +49,7 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        public static async Task DownloadAsync(AgentSettings settings, string deviceToken, string relativePath, string destination, CancellationToken ct)
+        public static async Task DownloadAsync(AgentSettings settings, string deviceToken, string relativePath, Stream destination, CancellationToken ct)
         {
             using (var http = CreateClient(settings, TimeSpan.FromMinutes(30)))
             using (var req = new HttpRequestMessage(HttpMethod.Get, relativePath.TrimStart('/')))
@@ -58,15 +58,39 @@ namespace RemoteHub.Agent.Service
                 using (var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {
                     if (!resp.IsSuccessStatusCode) throw new HttpRequestException("download failed: HTTP " + (int)resp.StatusCode);
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination));
                     using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                    using (var dst = File.Create(destination))
-                        await src.CopyToAsync(dst, 81920, ct).ConfigureAwait(false);
+                        await src.CopyToAsync(destination, 81920, ct).ConfigureAwait(false);
                 }
             }
         }
 
         private static string Truncate(string s) { return s == null || s.Length <= 200 ? s : s.Substring(0, 200); }
+    }
+
+    /// <summary>
+    /// A downloaded, verified update MSI in its own random-named SYSTEM/Administrators-only folder. The file stays open
+    /// (read-only, FileShare.Read) so it cannot be modified, replaced or deleted between verification and msiexec.
+    /// Dispose releases the handle and deletes the folder.
+    /// </summary>
+    public sealed class VerifiedPackage : IDisposable
+    {
+        private readonly string _dir;
+        private readonly FileStream _handle;
+
+        internal VerifiedPackage(string path, string dir, FileStream handle)
+        {
+            Path = path;
+            _dir = dir;
+            _handle = handle;
+        }
+
+        public string Path { get; private set; }
+
+        public void Dispose()
+        {
+            _handle.Dispose();
+            Updater.TryDeleteDir(_dir);
+        }
     }
 
     /// <summary>AG-06: download → SHA-256 → RSA PKCS#1 v1.5 SHA-256 signature (embedded public key) → msiexec.</summary>
@@ -109,30 +133,82 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        /// <summary>Downloads and verifies; returns the MSI path or null (reason logged). Failures are retried on the next connection.</summary>
-        public async Task<string> DownloadAndVerifyAsync(UpdateAvailable u, AgentSettings settings, string deviceToken, CancellationToken ct)
+        /// <summary>
+        /// Downloads into a fresh random folder and verifies the bytes read through a handle that denies writers/deleters;
+        /// returns the still-locked package or null (reason logged). Failures are retried on the next connection.
+        /// </summary>
+        public async Task<VerifiedPackage> DownloadAndVerifyAsync(UpdateAvailable u, AgentSettings settings, string deviceToken, CancellationToken ct)
         {
             if (!IsNewer(u.Version, HeartbeatCollector.AgentVersion)) { Log.Info("update " + u.Version + " ignored (not newer)"); return null; }
             if (Interlocked.Exchange(ref _busy, 1) == 1) { Log.Info("update already in progress"); return null; }
+            var dir = Path.Combine(_paths.UpdateDir, Guid.NewGuid().ToString("N"));
+            FileStream held = null;
+            VerifiedPackage result = null;
             try
             {
-                var msi = Path.Combine(_paths.UpdateDir, "RemoteHub.Agent-" + SafeName(u.Version) + ".msi");
-                await ServerApi.DownloadAsync(settings, deviceToken, u.DownloadPath, msi, ct).ConfigureAwait(false);
-                if (Verify(File.ReadAllBytes(msi), u.Sha256Hex, u.SignatureB64, _publicKeyXml)) return msi;
-                Log.Error("update " + u.Version + " rejected: hash or signature mismatch");
-                File.Delete(msi);
-                return null;
+                Directory.CreateDirectory(_paths.UpdateDir);
+                if (Directory.Exists(dir)) throw new IOException("update folder already exists: " + dir);
+                Directory.CreateDirectory(dir, DataDir.LockedSecurity());
+                var msi = Path.Combine(dir, "RemoteHub.Agent-" + SafeName(u.Version) + ".msi");
+                using (var w = new FileStream(msi, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    await ServerApi.DownloadAsync(settings, deviceToken, u.DownloadPath, w, ct).ConfigureAwait(false);
+                held = new FileStream(msi, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var bytes = new MemoryStream();
+                held.CopyTo(bytes);
+                if (!Verify(bytes.ToArray(), u.Sha256Hex, u.SignatureB64, _publicKeyXml))
+                {
+                    Log.Error("update " + u.Version + " rejected: hash or signature mismatch");
+                    return null;
+                }
+                result = new VerifiedPackage(msi, dir, held);
+                return result;
             }
-            finally { Interlocked.Exchange(ref _busy, 0); }
+            finally
+            {
+                if (result == null)
+                {
+                    if (held != null) held.Dispose();
+                    TryDeleteDir(dir);
+                }
+                Interlocked.Exchange(ref _busy, 0);
+            }
         }
 
-        /// <summary>Detached msiexec; the MSI stops/restarts this service.</summary>
-        public void Install(string msi, string version)
+        public static readonly TimeSpan InstallWait = TimeSpan.FromMinutes(10);
+
+        /// <summary>
+        /// Runs msiexec on the still-locked package and keeps the lock until msiexec exits (or <see cref="InstallWait"/>);
+        /// a successful upgrade stops this service first, which releases it. Writes the upgrade marker that lets the old
+        /// package's uninstall password check pass (<see cref="UninstallGuard"/>).
+        /// </summary>
+        public void Install(VerifiedPackage package, string version)
         {
-            var log = Path.Combine(_paths.LogDir, "update-" + SafeName(version) + ".msi.txt");
-            var args = "/i " + CommandLine.Quote(msi) + " /qn /norestart /l*v " + CommandLine.Quote(log);
-            Log.Info("starting msiexec " + args);
-            using (Process.Start(new ProcessStartInfo("msiexec.exe", args) { UseShellExecute = false, CreateNoWindow = true })) { }
+            using (package)
+            {
+                var log = Path.Combine(_paths.LogDir, "update-" + SafeName(version) + ".msi.txt");
+                var args = "/i " + CommandLine.Quote(package.Path) + " /qn /norestart /l*v " + CommandLine.Quote(log);
+                AgentSettings.AtomicWrite(_paths.UpgradeMarker, Encoding.ASCII.GetBytes(DateTime.UtcNow.ToString("o")));
+                try
+                {
+                    Log.Info("starting msiexec " + args);
+                    var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), args) { UseShellExecute = false, CreateNoWindow = true };
+                    using (var p = Process.Start(psi))
+                    {
+                        if (p.WaitForExit((int)InstallWait.TotalMilliseconds)) Log.Warn("update " + version + ": msiexec exited with " + p.ExitCode + " and this service is still running (see " + log + ")");
+                        else Log.Warn("update " + version + ": msiexec still running after " + InstallWait.TotalMinutes + " min; releasing package lock");
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(_paths.UpgradeMarker)) File.Delete(_paths.UpgradeMarker);
+                }
+            }
+        }
+
+        internal static void TryDeleteDir(string dir)
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Log.Warn("cannot delete " + dir, ex); }
         }
 
         private static string SafeName(string version)
