@@ -27,7 +27,7 @@ public sealed partial class AdminViewModel
     /// <summary>Set from the PasswordBox code-behind.</summary>
     public string NewUserPassword { get; set; } = "";
 
-    private async Task LoadUsersAsync() => Replace(Users, await Api.GetListAsync<UserDto>("api/admin/users"));
+    private async Task LoadUsersAsync() => Replace(Users, await Api.GetAsync<List<UserDto>>("api/admin/users"));
 
     private static string UserPath(UserDto u, string suffix = "") => "api/admin/users/" + Uri.EscapeDataString(u.Id) + suffix;
 
@@ -47,7 +47,7 @@ public sealed partial class AdminViewModel
         Permissions.Clear();
         if (u == null) return Task.CompletedTask;
         RefreshPermissionTargets();
-        return Run(async () => Replace(Permissions, await Api.GetListAsync<PermissionDto>(UserPath(u, "/permissions"))));
+        return Run(async () => Replace(Permissions, await Api.GetAsync<List<PermissionDto>>(UserPath(u, "/permissions"))));
     }
 
     [RelayCommand]

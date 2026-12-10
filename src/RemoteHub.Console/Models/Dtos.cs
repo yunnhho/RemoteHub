@@ -124,15 +124,9 @@ public sealed class ReleaseDto
 public sealed class AuditEntryDto
 {
     public string? Id { get; set; }
-    public DateTimeOffset? Time { get; set; }
     public DateTimeOffset? At { get; set; }
-    public DateTimeOffset? Timestamp { get; set; }
     public string? Actor { get; set; }
     public string? Action { get; set; }
     public string? DeviceId { get; set; }
-    public string? DeviceName { get; set; }
     public string? Detail { get; set; }
-    public string? Details { get; set; }
-    public DateTimeOffset? When => Time ?? At ?? Timestamp;
-    public string Text => Detail ?? Details ?? "";
 }

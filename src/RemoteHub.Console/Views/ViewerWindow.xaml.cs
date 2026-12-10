@@ -29,8 +29,22 @@ public partial class ViewerWindow : Window
         _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(ViewerViewModel.FitToWindow)) ApplyFitMode(); };
         _clipboardTimer.Tick += (_, _) => PollClipboard();
         _clipboardTimer.Start();
-        Loaded += async (_, _) => { ApplyFitMode(); Screen.Focus(); await _vm.StartAsync(); };
+        Loaded += OnLoaded;
+        Deactivated += (_, _) => _vm.ReleaseAllInput();
+        Screen.LostKeyboardFocus += (_, _) => _vm.ReleaseAllInput();
+        Closing += (_, _) => _vm.ReleaseAllInput();
         Closed += (_, _) => { _clipboardTimer.Stop(); _vm.Dispose(); };
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            ApplyFitMode();
+            Screen.Focus();
+            await _vm.StartAsync();
+        }
+        catch (Exception ex) { _vm.StatusText = "연결을 시작하지 못했습니다: " + ex.Message; } // async void: never let it escape
     }
 
     private void ApplyFitMode()
@@ -94,6 +108,10 @@ public partial class ViewerWindow : Window
 
     private void SendButton(bool down, MouseButtonEventArgs e)
     {
+        // capture so the release is seen even outside the image; otherwise the remote button sticks
+        if (down) Screen.CaptureMouse();
+        else if (Mouse.LeftButton == MouseButtonState.Released && Mouse.RightButton == MouseButtonState.Released
+                 && Mouse.MiddleButton == MouseButtonState.Released) Screen.ReleaseMouseCapture();
         var p = Pos(e);
         _vm.OnMouseButton(down, (int)e.ChangedButton, p.X, p.Y, p.W, p.H);
         e.Handled = true;
@@ -102,7 +120,7 @@ public partial class ViewerWindow : Window
     private void OnMouseWheel(object sender, MouseWheelEventArgs e)
     {
         var p = Pos(e);
-        _vm.OnWheel(e.Delta, false, p.X, p.Y, p.W, p.H);
+        _vm.OnWheel(e.Delta, p.X, p.Y, p.W, p.H);
         e.Handled = true;
     }
 

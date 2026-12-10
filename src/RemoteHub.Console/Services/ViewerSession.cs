@@ -9,6 +9,8 @@ namespace RemoteHub.Console.Services;
 public sealed class ViewerSession : IDisposable
 {
     public const string SupportedCodec = "jpeg-tiles";
+    /// <summary>Largest accepted frame side; a hostile size must not allocate gigabytes or overflow.</summary>
+    public const int MaxFrameSide = 16384;
     private readonly EnvelopeConnection _conn;
     private readonly ITileDecoder _decoder;
     private readonly Func<long> _nowMs;
@@ -48,6 +50,7 @@ public sealed class ViewerSession : IDisposable
         {
             reason = "연결이 끊어졌습니다. (" + ex.Message + ")";
         }
+        catch (Exception ex) { reason = "스트림 처리 중 오류가 발생했습니다. (" + ex.Message + ")"; }
         Closed?.Invoke(reason);
     }
 
@@ -66,7 +69,7 @@ public sealed class ViewerSession : IDisposable
     {
         var frame = env.Unpack(Frame.Parser);
         Stats.OnMessage(_nowMs(), env.Payload.Length, true, frame.Codec, frame.Width, frame.Height, frame.Quality);
-        if (frame.Codec != SupportedCodec || frame.Width <= 0 || frame.Height <= 0) return;
+        if (frame.Codec != SupportedCodec || frame.Width is <= 0 or > MaxFrameSide || frame.Height is <= 0 or > MaxFrameSide) return;
 
         bool resized = Buffer.Resize(frame.Width, frame.Height);
         PixelRect dirty = resized ? new PixelRect(0, 0, frame.Width, frame.Height) : default;
@@ -79,7 +82,7 @@ public sealed class ViewerSession : IDisposable
     private DecodedTile? SafeDecode(Tile t)
     {
         try { return _decoder.Decode(t); }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException or IOException)
+        catch (Exception ex) when (ex is not OperationCanceledException) // WPF throws FileFormatException, COMException, ...
         {
             return null; // a corrupt tile must not kill the stream; the next key frame repairs it
         }

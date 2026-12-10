@@ -23,6 +23,10 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _connectionCts;
     private string? _sessionId;
     private int _monitor;
+    private int _generation;                                  // bumps on every connect; stale connects back off
+    private readonly HashSet<int> _heldKeys = new();
+    private readonly HashSet<int> _heldButtons = new();
+    private (int X, int Y) _lastPos;
     private bool _switching;
     private bool _disposed;
 
@@ -30,7 +34,8 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private string _statsText = "";
-    [ObservableProperty] private bool _isControl;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Title)), NotifyPropertyChangedFor(nameof(ModeButtonText))]
+    private bool _isControl;
     [ObservableProperty] private bool _isConnected;
     [ObservableProperty] private bool _fitToWindow = true;
     [ObservableProperty] private int _qualityIndex;
@@ -62,16 +67,11 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         _ = StatsLoopAsync();
     }
 
-    partial void OnIsControlChanged(bool value)
-    {
-        OnPropertyChanged(nameof(Title));
-        OnPropertyChanged(nameof(ModeButtonText));
-    }
-
     public Task StartAsync() => ConnectAsync(IsControl ? SessionMode.Control : SessionMode.View, _monitor);
 
     private async Task<bool> ConnectAsync(SessionMode mode, int monitor)
     {
+        int gen = ++_generation;
         DisposeViewer();
         IsConnected = false;
         StatusText = "접속 요청 중…";
@@ -80,9 +80,11 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         try
         {
             var resp = await _session.Control.RequestSessionAsync(_device.Id, SessionKind.Stream, mode, monitor, ct);
+            if (gen != _generation) return false;
             if (!resp.Ok) { StatusText = ErrorText.ToKorean(resp.Error); return false; }
             StatusText = "장비 응답 대기 중…";
             var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.Stream, ct);
+            if (gen != _generation) { conn.Dispose(); return false; }
             _sessionId = resp.SessionId;
             _monitor = monitor;
             IsControl = mode == SessionMode.Control;
@@ -92,6 +94,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
             return true;
         }
         catch (OperationCanceledException) { return false; }
+        catch (Exception) when (gen != _generation) { return false; }        // a newer connect owns the status line
         catch (ControlException ex) { StatusText = ex.Message; return false; }
         catch (Exception ex) when (ex is IOException or WsHandshakeException or System.Net.Sockets.SocketException
                                        or System.Security.Authentication.AuthenticationException)
@@ -111,7 +114,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         viewer.MonitorsReceived += list => _session.Post(() => OnMonitors(list));
         viewer.ClipboardReceived += text => _session.Post(() =>
         {
-            var apply = IsControl ? _clipboard.OnRemoteText(text) : null;
+            var apply = IsControl ? _clipboard.OnText(text) : null;
             if (apply != null) ApplyClipboardText?.Invoke(apply);
         });
         viewer.Closed += reason => _session.Post(() => OnViewerClosed(viewer, reason));
@@ -155,7 +158,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         if (end.SessionId != _sessionId) return;
         _session.Post(() =>
         {
-            if (_switching) return;
+            if (_switching || end.SessionId != _sessionId) return; // re-check: a reconnect may have run meanwhile
             IsConnected = false;
             HandleSessionEnd(ErrorText.SessionEndReason(end.Reason));
         });
@@ -176,10 +179,14 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         if (s.DeviceId != _device.Id) return;
         _session.Post(async () =>
         {
-            if (!_reboot.OnDeviceStatus(s.Online, _now())) return;
-            StatusText = "장비가 다시 켜졌습니다. 재접속 중…";
-            var mode = IsControl ? SessionMode.Control : SessionMode.View;
-            if (!await ConnectAsync(mode, _monitor)) StatusText = "자동 재접속에 실패했습니다: " + StatusText;
+            try
+            {
+                if (!_reboot.OnDeviceStatus(s.Online, _now())) return;
+                StatusText = "장비가 다시 켜졌습니다. 재접속 중…";
+                var mode = IsControl ? SessionMode.Control : SessionMode.View;
+                if (!await ConnectAsync(mode, _monitor)) StatusText = "자동 재접속에 실패했습니다: " + StatusText;
+            }
+            catch (Exception ex) { StatusText = "자동 재접속에 실패했습니다: " + ex.Message; } // async void: never let it escape
         });
     }
 
@@ -230,12 +237,6 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private Task SendAltTabAsync() => _viewer?.SendKeysAsync(KeyMapper.AltTab()) ?? Task.CompletedTask;
 
-    [RelayCommand]
-    private void FitWindow() => FitToWindow = true;
-
-    [RelayCommand]
-    private void ActualSize() => FitToWindow = false;
-
     // ---- input from the view ----
     public void OnMouseMove(double x, double y, double viewW, double viewH)
     {
@@ -247,33 +248,46 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     public void OnMouseButton(bool down, int wpfButton, double x, double y, double viewW, double viewH)
     {
         if (_viewer == null || !IsControl) return;
-        var (rx, ry) = Map(x, y, viewW, viewH);
-        _ = _viewer.SendMouseAsync(new MouseEvent
-        {
-            Action = down ? MouseAction.Down : MouseAction.Up, X = rx, Y = ry, Button = KeyMapper.ToButton(wpfButton),
-        });
+        _lastPos = Map(x, y, viewW, viewH);
+        if (down) _heldButtons.Add(wpfButton); else _heldButtons.Remove(wpfButton);
+        SendButton(down, wpfButton);
     }
 
-    public void OnWheel(int delta, bool horizontal, double x, double y, double viewW, double viewH)
+    private void SendButton(bool down, int wpfButton) => _ = _viewer?.SendMouseAsync(new MouseEvent
+    {
+        Action = down ? MouseAction.Down : MouseAction.Up, X = _lastPos.X, Y = _lastPos.Y, Button = KeyMapper.ToButton(wpfButton),
+    });
+
+    public void OnWheel(int delta, double x, double y, double viewW, double viewH)
     {
         if (_viewer == null || !IsControl) return;
         var (rx, ry) = Map(x, y, viewW, viewH);
-        _ = _viewer.SendMouseAsync(new MouseEvent
-        {
-            Action = horizontal ? MouseAction.Hwheel : MouseAction.Wheel, X = rx, Y = ry, Delta = delta,
-        });
+        _ = _viewer.SendMouseAsync(new MouseEvent { Action = MouseAction.Wheel, X = rx, Y = ry, Delta = delta });
     }
 
     public void OnKey(int virtualKey, bool down)
     {
         if (_viewer == null || !IsControl || virtualKey == 0) return;
+        if (down) _heldKeys.Add(virtualKey); else _heldKeys.Remove(virtualKey);
         _ = _viewer.SendKeyAsync(KeyMapper.Make(virtualKey, down));
+    }
+
+    /// <summary>Focus lost / window closing: release everything still held so no key or button sticks on the remote.</summary>
+    public void ReleaseAllInput()
+    {
+        if (_viewer != null && IsControl)
+        {
+            foreach (var b in _heldButtons) SendButton(false, b);
+            foreach (var vk in _heldKeys) _ = _viewer.SendKeyAsync(KeyMapper.Make(vk, false));
+        }
+        _heldButtons.Clear();
+        _heldKeys.Clear();
     }
 
     public void OnLocalClipboard(string? text)
     {
         if (_viewer == null || !IsControl) return;
-        var send = _clipboard.OnLocalText(text);
+        var send = _clipboard.OnText(text);
         if (send != null) _ = _viewer.SendClipboardAsync(send);
     }
 
@@ -314,7 +328,12 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     {
         var old = _viewer;
         _viewer = null;
+        _sessionId = null;
         _connectionCts?.Cancel();
+        _connectionCts?.Dispose();
+        _connectionCts = null;
+        _heldKeys.Clear();
+        _heldButtons.Clear();
         old?.Dispose();
     }
 

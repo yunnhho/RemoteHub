@@ -49,7 +49,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     public ObservableCollection<TransferItem> Transfers { get; } = new();
 
     [ObservableProperty] private string _localPath = "";
-    [ObservableProperty] private string _remotePath = "";
+    [ObservableProperty] private string _remoteDir = "";
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private FileItem? _selectedLocal;
     [ObservableProperty] private FileItem? _selectedRemote;
@@ -127,7 +127,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         try
         {
             StatusText = "원격 목록을 가져오는 중…";
-            var entries = await _service.ListAsync(RemotePath, false, _cts.Token);
+            var entries = await _service.ListAsync(RemoteDir, false, _cts.Token);
             RemoteItems.Clear();
             foreach (var e in entries.OrderByDescending(x => x.IsDirectory).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
                 RemoteItems.Add(new FileItem
@@ -140,33 +140,30 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         catch (Exception ex) when (IsReportable(ex)) { StatusText = ex.Message; }
     }
 
-    private static bool IsReportable(Exception ex) =>
-        ex is FileTransferException or IOException or ControlException or Services.ApiException
-           or System.Net.Sockets.SocketException or RemoteHub.Protocol.Transport.WsHandshakeException;
+    /// <summary>Everything but cancellation is shown to the user: an exception escaping an async command crashes the app.</summary>
+    private static bool IsReportable(Exception ex) => ex is not OperationCanceledException;
 
     [RelayCommand]
     private async Task RemoteUpAsync()
     {
-        RemotePath = RemotePath.Length == 0 ? "" : RemotePath_Parent();
+        RemoteDir = RemoteDir.Length == 0 ? "" : RemotePath.Parent(RemoteDir);
         await RefreshRemoteAsync();
     }
-
-    private string RemotePath_Parent() => Logic.RemotePath.Parent(RemotePath);
 
     public async Task OpenRemoteAsync(FileItem? item)
     {
         if (item is not { IsDirectory: true }) return;
-        RemotePath = item.FullPath;
+        RemoteDir = item.FullPath;
         await RefreshRemoteAsync();
     }
 
     [RelayCommand]
     private async Task RemoteMkdirAsync()
     {
-        if (RemotePath.Length == 0) { _dialogs.Error("드라이브 목록에서는 폴더를 만들 수 없습니다."); return; }
+        if (RemoteDir.Length == 0) { _dialogs.Error("드라이브 목록에서는 폴더를 만들 수 없습니다."); return; }
         var name = _dialogs.Prompt("새 폴더", "폴더 이름");
         if (string.IsNullOrWhiteSpace(name)) return;
-        await RunOpAsync(FileOpKind.Mkdir, Logic.RemotePath.Combine(RemotePath, name.Trim()), "");
+        await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(RemoteDir, name.Trim()), "");
     }
 
     [RelayCommand]
@@ -175,7 +172,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (SelectedRemote == null) return;
         var name = _dialogs.Prompt("이름 바꾸기", "새 이름", SelectedRemote.Name);
         if (string.IsNullOrWhiteSpace(name) || name == SelectedRemote.Name) return;
-        await RunOpAsync(FileOpKind.Rename, SelectedRemote.FullPath, Logic.RemotePath.Combine(Logic.RemotePath.Parent(SelectedRemote.FullPath), name.Trim()));
+        await RunOpAsync(FileOpKind.Rename, SelectedRemote.FullPath, RemotePath.Combine(RemotePath.Parent(SelectedRemote.FullPath), name.Trim()));
     }
 
     [RelayCommand]
@@ -202,14 +199,14 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private async Task UploadAsync(System.Collections.IList? selected)
     {
         var items = SelectedItems(selected, SelectedLocal);
-        if (RemotePath.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
+        if (RemoteDir.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
         foreach (var item in items)
         {
             var t = NewTransfer("업로드", item.Name);
-            var remote = RemotePath;
+            var remote = RemoteDir;
             await RunTransferAsync(t, p => item.IsDirectory
                 ? _service.UploadFolderAsync(item.FullPath, remote, true, p, _cts.Token)
-                : _service.UploadAsync(item.FullPath, Logic.RemotePath.Combine(remote, item.Name), true, p, _cts.Token));
+                : _service.UploadAsync(item.FullPath, RemotePath.Combine(remote, item.Name), true, p, _cts.Token));
         }
         await RefreshRemoteAsync();
     }

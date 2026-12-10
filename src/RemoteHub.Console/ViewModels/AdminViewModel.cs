@@ -70,8 +70,8 @@ public sealed partial class AdminViewModel : ObservableObject
     // ---- customers & sites ----
     private async Task LoadCustomersAndSitesAsync()
     {
-        var customers = await Api.GetListAsync<NamedItem>("api/admin/customers");
-        var sites = await Api.GetListAsync<NamedItem>("api/admin/sites");
+        var customers = await Api.GetAsync<List<NamedItem>>("api/admin/customers");
+        var sites = await Api.GetAsync<List<NamedItem>>("api/admin/sites");
         Replace(Customers, customers);
         Replace(Sites, sites);
         var names = customers.ToDictionary(c => c.Id, c => c.Name);

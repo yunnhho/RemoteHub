@@ -8,8 +8,7 @@
             <ToolBar>
                 <Button Content="{Binding ModeButtonText}" Command="{Binding ToggleModeCommand}"/>
                 <Separator/>
-                <Button Content="창에 맞춤" Command="{Binding FitWindowCommand}"/>
-                <Button Content="1:1" Command="{Binding ActualSizeCommand}"/>
+                <ToggleButton Content="창에 맞춤" IsChecked="{Binding FitToWindow}" ToolTip="해제하면 1:1 크기로 표시"/>
                 <Separator/>
                 <TextBlock Text="모니터" VerticalAlignment="Center" Margin="4,0"/>
                 <ComboBox Width="150" ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}">

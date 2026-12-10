@@ -26,7 +26,9 @@ public readonly record struct TransferProgress(string Name, long Done, long Tota
 public sealed class FileSession : IDisposable
 {
     public const string PartialSuffix = ".rhpart";
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
     private readonly EnvelopeConnection _conn;
+    private readonly TimeSpan _timeout;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Envelope>> _requests = new();
     private readonly ConcurrentDictionary<string, Channel<Envelope>> _transfers = new();
     private Task? _pump;
@@ -34,7 +36,24 @@ public sealed class FileSession : IDisposable
 
     public bool IsClosed => Volatile.Read(ref _closed) == 1;
 
-    public FileSession(EnvelopeConnection conn) => _conn = conn;
+    /// <param name="timeout">How long to wait for each agent reply before the session is declared dead (default 30 s).</param>
+    public FileSession(EnvelopeConnection conn, TimeSpan? timeout = null)
+    {
+        _conn = conn;
+        _timeout = timeout ?? DefaultTimeout;
+    }
+
+    /// <summary>Waits for an agent reply; a silent agent closes the session so <see cref="FileTransferService"/> reopens it.</summary>
+    private async Task<T> ReplyAsync<T>(Task<T> reply, CancellationToken ct)
+    {
+        try { return await reply.WaitAsync(_timeout, ct); }
+        catch (TimeoutException)
+        {
+            Interlocked.Exchange(ref _closed, 1);
+            _conn.Dispose();
+            throw new FileSessionClosedException();
+        }
+    }
 
     public void Start(CancellationToken ct) => _pump = Task.Run(() => PumpAsync(ct), CancellationToken.None);
 
@@ -87,8 +106,7 @@ public sealed class FileSession : IDisposable
         try
         {
             await SendAsync(type, msg, ct);
-            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
-            return await tcs.Task;
+            return await ReplyAsync(tcs.Task, ct);
         }
         finally { _requests.TryRemove(requestId, out _); }
     }
@@ -124,7 +142,7 @@ public sealed class FileSession : IDisposable
     private async Task<Envelope> NextAsync(Channel<Envelope> q, MsgType expected, CancellationToken ct)
     {
         Envelope env;
-        try { env = await q.Reader.ReadAsync(ct); }
+        try { env = await ReplyAsync(q.Reader.ReadAsync(ct).AsTask(), ct); }
         catch (ChannelClosedException) { throw new FileSessionClosedException(); }
         if (env.Type == MsgType.FileError) throw new FileTransferException(ErrorText.ToKorean(env.Unpack(FileError.Parser).Error));
         if (env.Type != expected) throw new FileTransferException("예상하지 못한 응답을 받았습니다: " + env.Type);

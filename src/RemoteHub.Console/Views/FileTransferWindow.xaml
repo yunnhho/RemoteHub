@@ -51,7 +51,7 @@
                 <DockPanel DockPanel.Dock="Top">
                     <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshRemoteCommand}"/>
                     <Button DockPanel.Dock="Left" Content="상위" Command="{Binding RemoteUpCommand}"/>
-                    <TextBox Text="{Binding RemotePath, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnRemotePathKeyDown"
+                    <TextBox Text="{Binding RemoteDir, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnRemotePathKeyDown"
                              ToolTip="비우면 드라이브 목록"/>
                 </DockPanel>
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">

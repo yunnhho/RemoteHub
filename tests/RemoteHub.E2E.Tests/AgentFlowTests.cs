@@ -48,7 +48,7 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
     private async Task<int> AuditCountAsync(string action, string? deviceId = null)
     {
         var q = "api/admin/audit?action=" + action + (deviceId is null ? "" : "&deviceId=" + deviceId) + "&take=500";
-        return (await _session.Api.GetListAsync<AuditEntryDto>(q)).Count;
+        return (await _session.Api.GetAsync<List<AuditEntryDto>>(q)).Count;
     }
 
     [Fact]
@@ -229,10 +229,10 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         entries.Should().ContainSingle(e => e.Name == "uploaded.bin");
 
         var shaHex = Convert.ToHexStringLower(SHA256.HashData(data));
-        var rows = await _session.Api.GetListAsync<AuditEntryDto>("api/admin/audit?action=file.*&deviceId=" + _agent.DeviceId);
-        rows.Should().Contain(r => r.Action == "file.upload" && r.Text.Contains(shaHex));
+        var rows = await _session.Api.GetAsync<List<AuditEntryDto>>("api/admin/audit?action=file.*&deviceId=" + _agent.DeviceId);
+        rows.Should().Contain(r => r.Action == "file.upload" && r.Detail!.Contains(shaHex));
         rows.Should().Contain(r => r.Action == "file.download");
-        rows.Count(r => r.Action == "file.complete" && r.Text.Contains("\"ok\":true")).Should().Be(2, "upload (agent) + download (console)");
+        rows.Count(r => r.Action == "file.complete" && r.Detail!.Contains("\"ok\":true")).Should().Be(2, "upload (agent) + download (console)");
     }
 
     [Fact]

@@ -116,7 +116,7 @@ public class ViewerViewModelTests
         vm.OnMouseMove(100, 50, 200, 100);
         vm.OnMouseButton(true, 0, 100, 50, 200, 100);
         vm.OnMouseButton(false, 2, 100, 50, 200, 100);
-        vm.OnWheel(120, false, 100, 50, 200, 100);
+        vm.OnWheel(120, 100, 50, 200, 100);
         vm.OnKey(0x41, true);
         vm.OnKey(0, true);                       // unknown key ignored
         vm.OnLocalClipboard("from-local");
@@ -162,10 +162,6 @@ public class ViewerViewModelTests
         types.Take(2).Should().Equal(MsgType.StreamSettings, MsgType.StreamSettings);
         types.Skip(2).Should().OnlyContain(t => t == MsgType.KeyEvent);
         h.Server.Count(MsgType.SasRequest).Should().Be(1);
-        vm.FitWindowCommand.Execute(null);
-        vm.FitToWindow.Should().BeTrue();
-        vm.ActualSizeCommand.Execute(null);
-        vm.FitToWindow.Should().BeFalse();
         vm.Dispose();
     }
 
@@ -353,11 +349,11 @@ public class FileTransferViewModelTests : IDisposable
         await vm.OpenRemoteAsync(vm.RemoteItems.FirstOrDefault());
         await vm.RefreshRemoteAsync();
         await vm.OpenRemoteAsync(vm.RemoteItems[0]);
-        vm.RemotePath.Should().Be(@"C:\dir");
+        vm.RemoteDir.Should().Be(@"C:\dir");
         await vm.RemoteUpCommand.ExecuteAsync(null);
-        vm.RemotePath.Should().Be(@"C:\");
+        vm.RemoteDir.Should().Be(@"C:\");
         await vm.RemoteUpCommand.ExecuteAsync(null);
-        vm.RemotePath.Should().BeEmpty();
+        vm.RemoteDir.Should().BeEmpty();
         await vm.RemoteUpCommand.ExecuteAsync(null);
 
         vm.LocalPath = "";
@@ -376,7 +372,7 @@ public class FileTransferViewModelTests : IDisposable
         var data = new byte[3000];
         new Random(1).NextBytes(data);
         File.WriteAllBytes(Path.Combine(_local, "up.bin"), data);
-        vm.RemotePath = @"C:\inbox";
+        vm.RemoteDir = @"C:\inbox";
         vm.RefreshLocalCommand.Execute(null);
 
         await vm.UploadCommand.ExecuteAsync(new List<FileItem> { vm.LocalItems.First(i => i.Name == "up.bin") });
@@ -402,7 +398,7 @@ public class FileTransferViewModelTests : IDisposable
         var folder = Path.Combine(_local, "proj");
         Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "a.txt"), "hello");
-        vm.RemotePath = @"C:\d";
+        vm.RemoteDir = @"C:\d";
         vm.RefreshLocalCommand.Execute(null);
         await vm.UploadCommand.ExecuteAsync(new List<FileItem> { vm.LocalItems.First(i => i.Name == "proj") });
         agent.Files.Keys.Should().Contain(@"C:\d\proj\a.txt");
@@ -412,7 +408,7 @@ public class FileTransferViewModelTests : IDisposable
         vm.Transfers.Last().IsFailed.Should().BeTrue();
         vm.Transfers.Last().Status.Should().Contain("무결성");
 
-        vm.RemotePath = "";
+        vm.RemoteDir = "";
         await vm.UploadCommand.ExecuteAsync(null);
         dialogs.Errors.Should().ContainSingle().Which.Should().Contain("원격 폴더");
         vm.LocalPath = "";
@@ -450,7 +446,7 @@ public class FileTransferViewModelTests : IDisposable
         await vm.RemoteMkdirCommand.ExecuteAsync(null);                  // at drive list
         dialogs.Errors.Should().ContainSingle();
 
-        vm.RemotePath = @"C:\w";
+        vm.RemoteDir = @"C:\w";
         dialogs.Prompts.Enqueue("new");
         await vm.RemoteMkdirCommand.ExecuteAsync(null);
         agent.Dirs.Should().Contain(@"C:\w\new");

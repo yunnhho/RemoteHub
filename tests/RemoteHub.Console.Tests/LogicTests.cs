@@ -235,13 +235,13 @@ public class ClipboardSyncTests
     public void LocalChange_SentOnceAndRemoteEchoSuppressed()
     {
         var c = new ClipboardSync();
-        c.OnLocalText("a").Should().Be("a");
-        c.OnLocalText("a").Should().BeNull();
-        c.OnRemoteText("b").Should().Be("b");
-        c.OnLocalText("b").Should().BeNull();   // applying remote text must not bounce back
-        c.OnRemoteText("b").Should().BeNull();
-        c.OnLocalText("").Should().BeNull();
-        c.OnRemoteText(null).Should().BeNull();
+        c.OnText("a").Should().Be("a");
+        c.OnText("a").Should().BeNull();
+        c.OnText("b").Should().Be("b");
+        c.OnText("b").Should().BeNull();   // applying remote text must not bounce back
+        c.OnText("b").Should().BeNull();
+        c.OnText("").Should().BeNull();
+        c.OnText(null).Should().BeNull();
     }
 }
 

@@ -21,13 +21,18 @@ public sealed class ApiException : Exception
 /// <summary>REST client for the server. Reports 401 on authenticated calls through <see cref="Unauthorized"/>.</summary>
 public sealed class ApiClient : IDisposable
 {
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(10);
     private readonly HttpClient _http;
+    private readonly TimeSpan _timeout;
     public string? Token { get; set; }
     public event Action? Unauthorized;
 
-    public ApiClient(HttpMessageHandler handler, Uri baseAddress)
+    /// <param name="timeout">Per-request timeout for ordinary calls (default 30 s); release uploads use <see cref="UploadTimeout"/>.</param>
+    public ApiClient(HttpMessageHandler handler, Uri baseAddress, TimeSpan? timeout = null)
     {
-        _http = new HttpClient(handler, disposeHandler: true) { BaseAddress = baseAddress, Timeout = TimeSpan.FromMinutes(10) };
+        _http = new HttpClient(handler, disposeHandler: true) { BaseAddress = baseAddress, Timeout = Timeout.InfiniteTimeSpan };
+        _timeout = timeout ?? DefaultTimeout;
     }
 
     public static ApiClient Create(ConsoleSettings settings)
@@ -49,7 +54,8 @@ public sealed class ApiClient : IDisposable
         SendAsync<TotpConfirmResponse>(HttpMethod.Post, "api/auth/totp/confirm",
             new { pendingToken, code = code.Trim() }, ct, authFailureIsExpiry: false);
 
-    public Task LogoutAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Post, "api/auth/logout", null, ct);
+    /// <summary>An expired token on logout is not an expiry event: the user is leaving anyway.</summary>
+    public Task LogoutAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Post, "api/auth/logout", null, ct, authFailureIsExpiry: false);
 
     public Task ChangePasswordAsync(string current, string next, CancellationToken ct = default) =>
         SendAsync(HttpMethod.Post, "api/auth/change-password", new { currentPassword = current, newPassword = next }, ct);
@@ -59,47 +65,37 @@ public sealed class ApiClient : IDisposable
     public Task<List<DeviceDto>> GetDevicesAsync(CancellationToken ct = default) => GetAsync<List<DeviceDto>>("api/devices", ct);
     public Task<DeviceDto> GetDeviceAsync(string id, CancellationToken ct = default) => GetAsync<DeviceDto>("api/devices/" + Uri.EscapeDataString(id), ct);
 
-    /// <summary>GET a list that may arrive as a bare array or wrapped as {items|entries|data:[...]}.</summary>
-    public async Task<List<T>> GetListAsync<T>(string path, CancellationToken ct = default)
-    {
-        var el = await GetAsync<JsonElement>(path, ct);
-        if (el.ValueKind == JsonValueKind.Object)
-            foreach (var name in new[] { "items", "entries", "data", "results" })
-                if (el.TryGetProperty(name, out var inner) && inner.ValueKind == JsonValueKind.Array) { el = inner; break; }
-        return el.ValueKind == JsonValueKind.Array
-            ? el.Deserialize<List<T>>(Json.Options) ?? new()
-            : new List<T>();
-    }
-
     public Task<T> GetAsync<T>(string path, CancellationToken ct = default) => SendAsync<T>(HttpMethod.Get, path, null, ct);
 
     public async Task<T> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken ct = default, bool authFailureIsExpiry = true)
     {
-        using var resp = await SendRawAsync(method, path, body == null ? null : JsonContent.Create(body, options: Json.Options), ct, authFailureIsExpiry);
+        using var resp = await SendRawAsync(method, path, body == null ? null : JsonContent.Create(body, options: Json.Options), ct, authFailureIsExpiry, _timeout);
         var result = await resp.Content.ReadFromJsonAsync<T>(Json.Options, ct);
         return result ?? throw new ApiException(resp.StatusCode, "empty", "서버 응답이 비어 있습니다.");
     }
 
-    public async Task SendAsync(HttpMethod method, string path, object? body, CancellationToken ct = default)
+    public async Task SendAsync(HttpMethod method, string path, object? body, CancellationToken ct = default, bool authFailureIsExpiry = true)
     {
-        using var _ = await SendRawAsync(method, path, body == null ? null : JsonContent.Create(body, options: Json.Options), ct, true);
+        using var _ = await SendRawAsync(method, path, body == null ? null : JsonContent.Create(body, options: Json.Options), ct, authFailureIsExpiry, _timeout);
     }
 
     public async Task<T> SendMultipartAsync<T>(string path, MultipartFormDataContent content, CancellationToken ct = default)
     {
-        using var resp = await SendRawAsync(HttpMethod.Post, path, content, ct, true);
+        using var resp = await SendRawAsync(HttpMethod.Post, path, content, ct, true, UploadTimeout);
         return await resp.Content.ReadFromJsonAsync<T>(Json.Options, ct)
             ?? throw new ApiException(resp.StatusCode, "empty", "서버 응답이 비어 있습니다.");
     }
 
-    private async Task<HttpResponseMessage> SendRawAsync(HttpMethod method, string path, HttpContent? content, CancellationToken ct, bool authFailureIsExpiry)
+    private async Task<HttpResponseMessage> SendRawAsync(HttpMethod method, string path, HttpContent? content, CancellationToken ct, bool authFailureIsExpiry, TimeSpan timeout)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
         using var req = new HttpRequestMessage(method, path) { Content = content };
         if (!string.IsNullOrEmpty(Token)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         HttpResponseMessage resp;
         try
         {
-            resp = await _http.SendAsync(req, ct);
+            resp = await _http.SendAsync(req, timeoutCts.Token);
         }
         catch (HttpRequestException ex)
         {

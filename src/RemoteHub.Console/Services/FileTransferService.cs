@@ -41,15 +41,22 @@ public sealed class FileTransferService : IDisposable
     {
         for (int attempt = 0; ; attempt++)
         {
-            try { return await op(await SessionAsync(ct)); }
-            catch (Exception ex) when (IsRetryable(ex) && attempt + 1 < _maxAttempts && !ct.IsCancellationRequested)
+            FileSession? session = null;
+            try
+            {
+                session = await SessionAsync(ct);
+                return await op(session);
+            }
+            catch (Exception ex) when (IsRetryable(ex, opening: session == null) && attempt + 1 < _maxAttempts && !ct.IsCancellationRequested)
             {
                 await Task.Delay(_backoff(attempt), ct);
             }
         }
     }
 
-    private static bool IsRetryable(Exception ex) => ex is IOException or System.Net.Sockets.SocketException && ex is not FileTransferException;
+    /// <summary>Opening a relay retries on network IO errors; once open, only a dropped session is retried (a local disk error is not).</summary>
+    private static bool IsRetryable(Exception ex, bool opening) =>
+        ex is FileSessionClosedException or System.Net.Sockets.SocketException || (opening && ex is IOException);
 
     public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
         WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct);

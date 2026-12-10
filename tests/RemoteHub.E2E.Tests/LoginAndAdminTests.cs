@@ -244,8 +244,8 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.AuditActor = E2EServer.BootstrapLogin;
         vm.AuditAction = "admin.customer.*";
         await vm.SearchAuditCommand.ExecuteAsync(null);
-        vm.Audit.Should().Contain(a => a.Action == "admin.customer.create" && a.Text.Contains(custName));
-        vm.Audit.Should().OnlyContain(a => a.Action!.StartsWith("admin.customer.") && a.Actor == E2EServer.BootstrapLogin && a.When != null && a.Id != null);
+        vm.Audit.Should().Contain(a => a.Action == "admin.customer.create" && a.Detail!.Contains(custName));
+        vm.Audit.Should().OnlyContain(a => a.Action!.StartsWith("admin.customer.") && a.Actor == E2EServer.BootstrapLogin && a.At != null && a.Id != null);
         vm.AuditAction = "device.revoke";
         vm.AuditDevice = agent.DeviceId;
         await vm.SearchAuditCommand.ExecuteAsync(null);

@@ -31,7 +31,6 @@ public sealed class AppSession : IDisposable
     public ConsoleSettings Settings { get; }
     public ApiClient Api { get; }
     public ControlConnection Control { get; }
-    public Connections Connections { get; }
     public string Login { get; }
     public string Role { get; }
     public bool IsAdmin => string.Equals(Role, "Admin", StringComparison.OrdinalIgnoreCase);
@@ -44,20 +43,27 @@ public sealed class AppSession : IDisposable
     /// <summary>Opens relay sockets; replaceable so tests can run without a server.</summary>
     internal Func<string, Channel, CancellationToken, Task<EnvelopeConnection>> RelayOpener { get; set; }
 
-    public AppSession(ConsoleSettings settings, ApiClient api, string login, string role)
-        : this(settings, api, login, role, null) { }
-
-    internal AppSession(ConsoleSettings settings, ApiClient api, string login, string role, ControlConnection? control)
+    /// <param name="control">Tests inject a control connection; the app connects /ws/console with the pinned certificate.</param>
+    public AppSession(ConsoleSettings settings, ApiClient api, string login, string role, ControlConnection? control = null)
     {
         Settings = settings;
         Api = api;
         Login = login;
         Role = role;
-        Connections = new Connections(settings, () => api.Token);
-        RelayOpener = Connections.ConnectRelayAsync;
-        Control = control ?? new ControlConnection(Connections.ConnectConsoleAsync);
+        RelayOpener = ConnectRelayAsync;
+        Control = control ?? new ControlConnection(async ct =>
+            await WsClient.ConnectAsync(settings.ToWebSocketUri("/ws/console"), AuthHeaders(), settings.NormalizedPin, ct));
         Api.Unauthorized += NotifyExpired;
         Control.Unauthorized += NotifyExpired;
+    }
+
+    private Dictionary<string, string> AuthHeaders() => new() { ["Authorization"] = "Bearer " + Api.Token };
+
+    private async Task<EnvelopeConnection> ConnectRelayAsync(string sessionId, Channel channel, CancellationToken ct)
+    {
+        var uri = Settings.ToWebSocketUri("/ws/relay?session_id=" + Uri.EscapeDataString(sessionId));
+        var ws = await WsClient.ConnectAsync(uri, AuthHeaders(), Settings.NormalizedPin, ct);
+        return new EnvelopeConnection(ws, channel, sessionId);
     }
 
     public void StartControl() => _ = Control.RunAsync(_cts.Token);
@@ -80,6 +86,9 @@ public sealed class AppSession : IDisposable
 
     public void Dispose()
     {
+        Expired = null;   // a 401 queued before logout/close must not reach the next login
+        Api.Unauthorized -= NotifyExpired;
+        Control.Unauthorized -= NotifyExpired;
         _cts.Cancel();
         Api.Dispose();
     }

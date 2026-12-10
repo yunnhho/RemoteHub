@@ -18,7 +18,16 @@ public partial class App : Application, IWindowService
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        DispatcherUnhandledException += OnUnhandled;
         ShowLogin();
+    }
+
+    /// <summary>Last line of defence: log and show instead of crashing the console.</summary>
+    private void OnUnhandled(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+    {
+        System.Diagnostics.Trace.TraceError("Unhandled UI exception: " + e.Exception);
+        MessageBox.Show("예기치 않은 오류가 발생했습니다: " + e.Exception.Message, "RemoteHub", MessageBoxButton.OK, MessageBoxImage.Error);
+        e.Handled = true;
     }
 
     private void ShowLogin()
@@ -38,7 +47,7 @@ public partial class App : Application, IWindowService
             Post = a => Dispatcher.BeginInvoke(a),
         };
         _session = session;
-        session.Expired += () => ReturnToLogin("세션이 만료되었거나 인증이 거부되었습니다. 다시 로그인하세요.");
+        session.Expired += () => { if (_session == session) ReturnToLogin("세션이 만료되었거나 인증이 거부되었습니다. 다시 로그인하세요."); };
         session.StartControl();
 
         var mainVm = new MainViewModel(session, _dialogs, this);

@@ -11,8 +11,6 @@ internal sealed class FlexibleStringConverter : JsonConverter<string>
         {
             JsonTokenType.String => reader.GetString(),
             JsonTokenType.Number => reader.GetDecimal().ToString(System.Globalization.CultureInfo.InvariantCulture),
-            JsonTokenType.True => "true",
-            JsonTokenType.False => "false",
             _ => throw new JsonException("문자열로 변환할 수 없는 값입니다."),
         };
 

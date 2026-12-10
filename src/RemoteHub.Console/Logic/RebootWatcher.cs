@@ -44,16 +44,8 @@ public sealed class ClipboardSync
 {
     private string? _last;
 
-    /// <summary>Local clipboard changed; returns text to send, or null when unchanged / echo.</summary>
-    public string? OnLocalText(string? text)
-    {
-        if (string.IsNullOrEmpty(text) || text == _last) return null;
-        _last = text;
-        return text;
-    }
-
-    /// <summary>Remote text arrived; returns text to apply locally (and remembers it so it is not echoed back).</summary>
-    public string? OnRemoteText(string? text)
+    /// <summary>Local or remote clipboard text seen; returns it when it should be forwarded (to the other side), or null when unchanged / echo.</summary>
+    public string? OnText(string? text)
     {
         if (string.IsNullOrEmpty(text) || text == _last) return null;
         _last = text;

@@ -19,7 +19,7 @@ public class AdminViewModelTests
                 "/api/admin/users" => FakeHandler.Json("""[{"id":5,"login":"kim","role":"User"}]"""),
                 "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"site","scopeId":10,"level":"view"}]"""),
                 "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"siteName":"본사"}]"""),
-                "/api/admin/audit" => FakeHandler.Json("""{"items":[{"time":"2026-01-01T00:00:00Z","actor":"admin","action":"session.start","details":"x"}]}"""),
+                "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","deviceId":null,"action":"session.start","detail":"x"}]"""),
                 "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
                 _ => new HttpResponseMessage(HttpStatusCode.OK),
             }
@@ -43,8 +43,8 @@ public class AdminViewModelTests
         vm.Codes.Should().ContainSingle();
         vm.Releases.Single().RolloutPercent.Should().Be(50);
         vm.Audit.Single().Action.Should().Be("session.start");
-        vm.Audit.Single().Text.Should().Be("x");
-        vm.Audit.Single().When.Should().NotBeNull();
+        vm.Audit.Single().Detail.Should().Be("x");
+        vm.Audit.Single().At.Should().NotBeNull();
         vm.IsBusy.Should().BeFalse();
     }
 

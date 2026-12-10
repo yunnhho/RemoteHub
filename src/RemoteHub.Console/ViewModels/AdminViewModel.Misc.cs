@@ -44,7 +44,7 @@ public sealed partial class AdminViewModel
     public string ProtectionPassword { get; set; } = "";
 
     // ---- enroll codes ----
-    private async Task LoadCodesAsync() => Replace(Codes, await Api.GetListAsync<EnrollCodeDto>("api/admin/enroll-codes"));
+    private async Task LoadCodesAsync() => Replace(Codes, await Api.GetAsync<List<EnrollCodeDto>>("api/admin/enroll-codes"));
 
     [RelayCommand]
     private Task CreateCodeAsync() => Run(async () =>
@@ -89,7 +89,9 @@ public sealed partial class AdminViewModel
 
     private async Task LoadAuditPageAsync()
     {
-        var rows = await Api.GetListAsync<AuditEntryDto>(
+        if (!string.IsNullOrWhiteSpace(AuditDevice) && !Guid.TryParse(AuditDevice.Trim(), out _))
+            throw new ApiException(0, "invalid", "장비 ID는 GUID 형식이어야 합니다. (예: 0f8fad5b-d9cb-469f-a165-70867728950e)");
+        var rows = await Api.GetAsync<List<AuditEntryDto>>(
             BuildAuditQuery(AuditFrom, AuditTo, AuditDevice, AuditActor, AuditAction, AuditPage * AuditPageSize, AuditPageSize));
         Replace(Audit, rows);
         AuditHasMore = rows.Count == AuditPageSize;
@@ -117,7 +119,7 @@ public sealed partial class AdminViewModel
     }
 
     // ---- releases ----
-    private async Task LoadReleasesAsync() => Replace(Releases, await Api.GetListAsync<ReleaseDto>("api/admin/releases"));
+    private async Task LoadReleasesAsync() => Replace(Releases, await Api.GetAsync<List<ReleaseDto>>("api/admin/releases"));
 
     [RelayCommand]
     private void PickPackage()

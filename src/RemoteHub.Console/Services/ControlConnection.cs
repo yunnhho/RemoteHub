@@ -162,14 +162,15 @@ public sealed class ControlConnection
         _pending[requestId] = tcs;
         try
         {
-            await conn.SendAsync(type, payload, ct);
-            var done = await Task.WhenAny(tcs.Task, Task.Delay(_requestTimeout, ct));
-            if (done != tcs.Task)
+            try { await conn.SendAsync(type, payload, ct); }
+            catch (Exception ex) when (ex is ObjectDisposedException or IOException or System.Net.Sockets.SocketException
+                                           or System.Net.WebSockets.WebSocketException or WsHandshakeException)
             {
-                ct.ThrowIfCancellationRequested();
-                throw new ControlException("timeout", "서버 응답 시간이 초과되었습니다.");
+                throw new ControlException("disconnected", "서버와의 연결이 끊어졌습니다.");
             }
-            var env = await tcs.Task;
+            Envelope env;
+            try { env = await tcs.Task.WaitAsync(_requestTimeout, ct); }
+            catch (TimeoutException) { throw new ControlException("timeout", "서버 응답 시간이 초과되었습니다."); }
             if (env.Type == MsgType.Error) throw new ControlException(env.Unpack(Error.Parser).Code, ErrorText.ToKorean(env.Unpack(Error.Parser)));
             return env;
         }

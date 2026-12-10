@@ -39,6 +39,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IDialogService _dialogs;
     private readonly IWindowService _windows;
     private TreeSelection? _selection;
+    private readonly HashSet<string> _pendingDevices = new();   // unknown ids being fetched (heartbeats can repeat meanwhile)
 
     public ObservableCollection<DeviceRow> Devices { get; } = new();
     /// <summary>Devices matching search / online-only / tree selection. The grid binds here (sorting is done by the DataGrid).</summary>
@@ -144,6 +145,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task LoadUnknownDeviceAsync(string id)
     {
+        lock (_pendingDevices) if (!_pendingDevices.Add(id)) return;
         try
         {
             var dto = await _session.Api.GetDeviceAsync(id);
@@ -152,7 +154,8 @@ public sealed partial class MainViewModel : ObservableObject
                 if (Devices.All(d => d.Id != dto.Id)) { Devices.Add(new DeviceRow(dto)); ApplyFilter(); }
             });
         }
-        catch (ApiException) { /* device not visible to this account */ }
+        catch (Exception ex) when (ex is ApiException or System.Text.Json.JsonException) { /* not visible to this account / bad body */ }
+        finally { lock (_pendingDevices) _pendingDevices.Remove(id); }
     }
 
     [RelayCommand]

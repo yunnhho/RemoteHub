@@ -188,11 +188,11 @@
                     </StackPanel>
                     <DataGrid ItemsSource="{Binding Audit}" AutoGenerateColumns="False" IsReadOnly="True">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="시각" Binding="{Binding When, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
+                            <DataGridTextColumn Header="시각" Binding="{Binding At, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
                             <DataGridTextColumn Header="수행자" Binding="{Binding Actor}" Width="100"/>
                             <DataGridTextColumn Header="동작" Binding="{Binding Action}" Width="170"/>
-                            <DataGridTextColumn Header="장비" Binding="{Binding DeviceName}" Width="120"/>
-                            <DataGridTextColumn Header="상세" Binding="{Binding Text}" Width="*"/>
+                            <DataGridTextColumn Header="장비 ID" Binding="{Binding DeviceId}" Width="120"/>
+                            <DataGridTextColumn Header="상세" Binding="{Binding Detail}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
