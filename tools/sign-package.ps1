@@ -8,14 +8,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not $KeyFile) { $KeyFile = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\secrets\update-signing-key.xml' }
-$bytes = [IO.File]::ReadAllBytes((Resolve-Path $Package).Path)
+$path = (Resolve-Path $Package).Path
+$bytes = [IO.File]::ReadAllBytes($path)
 $rsa = [Security.Cryptography.RSA]::Create()
 try {
     $rsa.FromXmlString([IO.File]::ReadAllText((Resolve-Path $KeyFile).Path))
     $sig = $rsa.SignData($bytes, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
 }
 finally { $rsa.Dispose() }
-$sha = [Security.Cryptography.SHA256]::Create()
-try { $hash = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+$hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Output "SHA256    : $hash"
 Write-Output "SIGNATURE : $([Convert]::ToBase64String($sig))"

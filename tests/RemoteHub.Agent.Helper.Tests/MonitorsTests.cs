@@ -20,6 +20,13 @@ namespace RemoteHub.Agent.Helper.Tests
         }
 
         [Fact]
+        public void MirroredMonitorsTieBreakByNameOrdinal()
+        {
+            var ordered = Monitors.Order(new[] { M("b", 0, 0), M("B", 0, 0), M("a", 0, 0) });
+            Assert.Equal(new[] { "B", "a", "b" }, ordered.Select(m => m.Name));
+        }
+
+        [Fact]
         public void EnumeratesAtLeastThePrimaryScreen()
         {
             var list = Monitors.Enumerate();

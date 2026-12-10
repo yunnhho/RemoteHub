@@ -90,6 +90,11 @@ namespace RemoteHub.Agent.Helper
             catch (OperationCanceledException) { }
             catch (IOException ex) { Log.Warn("Stream send failed, stopping: " + ex.Message); }
             catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                Log.Error("Stream pump failed, ending session", ex);
+                _conn.Dispose(); // unblocks the relay receive loop so the session ends instead of streaming nothing
+            }
             finally { DisposeCapturer(); }
         }
 
@@ -98,12 +103,10 @@ namespace RemoteHub.Agent.Helper
         {
             long start = _clockMs();
             MonitorInfo monitor;
-            bool key;
             lock (_gate)
             {
                 monitor = _monitor;
                 if (_recreate) { _recreate = false; DisposeCapturer(); }
-                key = _keyRequested;
             }
             if (_capturer == null && !CreateCapturer(monitor)) return RetryMs;
 
@@ -121,8 +124,14 @@ namespace RemoteHub.Agent.Helper
                 return RetryMs;
             }
             _hasImage |= changed;
+            bool key;
+            lock (_gate)
+            {
+                key = _keyRequested && _hasImage; // read and clear together: a request arriving later stays pending
+                if (key) _keyRequested = false;
+            }
 
-            var frame = BuildFrame(image, changed, key && _hasImage);
+            var frame = BuildFrame(image, changed, key);
             if (frame != null) Send(frame, ct);
             return NextWait(start);
         }
@@ -167,7 +176,6 @@ namespace RemoteHub.Agent.Helper
             var frame = new Frame { Codec = TileEncoder.Codec, Quality = _rate.Quality };
             if (changed || key)
             {
-                if (key) lock (_gate) _keyRequested = false;
                 bool isKey;
                 frame.Tiles.AddRange(_encoder.Encode(image, key, frame.Quality, out isKey));
                 frame.KeyFrame = isKey;

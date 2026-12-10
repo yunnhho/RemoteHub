@@ -216,6 +216,24 @@ namespace RemoteHub.Agent.Service.Tests
         }
 
         [Fact]
+        public async Task DownloadAndVerify_StaysBusyUntilPackageReleased()
+        {
+            using (var server = new TestHttpServer(ctx => TestHttpServer.WriteAsync(ctx, 200, Package, "application/octet-stream")))
+            {
+                var updater = new Updater(new AgentPaths(_dir.Path), _key.ToXmlString(false));
+                var settings = new AgentSettings { ServerUrl = server.Url };
+                var u = new UpdateAvailable { Version = "99.0.0", DownloadPath = "p", Sha256Hex = Sha(Package), SignatureB64 = Sign(Package) };
+                using (var first = await updater.DownloadAndVerifyAsync(u, settings, "t", CancellationToken.None))
+                {
+                    Assert.NotNull(first);
+                    Assert.Null(await updater.DownloadAndVerifyAsync(u, settings, "t", CancellationToken.None)); // install still pending
+                }
+                using (var again = await updater.DownloadAndVerifyAsync(u, settings, "t", CancellationToken.None))
+                    Assert.NotNull(again);
+            }
+        }
+
+        [Fact]
         public async Task Download_HttpError_Throws()
         {
             using (var server = new TestHttpServer(ctx => TestHttpServer.WriteAsync(ctx, 401, new byte[0])))
@@ -348,6 +366,80 @@ namespace RemoteHub.Agent.Service.Tests
                 using (var cts2 = new CancellationTokenSource(1500))
                     await new AgentHost(paths).RunAsync(cts2.Token); // no enroll code, not enrolled
                 Assert.False(File.Exists(paths.DeviceDat));
+            }
+        }
+
+        [Fact]
+        public async Task Host_UnexpectedEnrollFailure_KeepsRetrying()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                int hits = 0;
+                // e.g. a proxy answering with an HTML page: Json.Parse throws ArgumentException
+                using (var server = new TestHttpServer(ctx => { Interlocked.Increment(ref hits); return TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("<html>proxy</html>"), "text/html"); }))
+                {
+                    new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
+                    using (var cts = new CancellationTokenSource(2500))
+                        await new AgentHost(paths).RunAsync(cts.Token);
+                    Assert.True(hits >= 2, "hits=" + hits);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task Host_EnrollSaveFails_KeepsCredentialsInMemory_AndConnects()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                Directory.CreateDirectory(paths.DeviceDat); // device.dat cannot be written
+                int enrolls = 0;
+                var wsAuth = new ConcurrentQueue<string>();
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    if (ctx.Request.Url.AbsolutePath == "/api/agent/enroll")
+                    {
+                        Interlocked.Increment(ref enrolls);
+                        await TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("{\"deviceId\":\"dev1\",\"deviceToken\":\"tok1\"}"));
+                        return;
+                    }
+                    wsAuth.Enqueue(ctx.Request.Headers["Authorization"]);
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+                }))
+                {
+                    new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
+                    using (var cts = new CancellationTokenSource(2500))
+                        await new AgentHost(paths).RunAsync(cts.Token);
+                    Assert.Equal(1, enrolls); // one-time code used once
+                    Assert.True(wsAuth.Count >= 2, "connects=" + wsAuth.Count);
+                    Assert.All(wsAuth, a => Assert.Equal("Device tok1", a));
+                }
+            }
+        }
+
+        [Fact]
+        public async Task Host_ServerDropsRightAfterConnect_BacksOff()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                int connects = 0;
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    Interlocked.Increment(ref connects);
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+                }))
+                {
+                    new AgentSettings { ServerUrl = server.Url }.Save(paths.AgentJson);
+                    DeviceStore.Save(paths.DeviceDat, new DeviceCredentials("d", "t"));
+                    using (var cts = new CancellationTokenSource(4500))
+                        await new AgentHost(paths).RunAsync(cts.Token);
+                    // backoff 1s, 2s, 4s (+-20%) => at most 3 connects in 4.5s; a reset on every connect gives ~5
+                    Assert.True(connects <= 3, "connects=" + connects);
+                }
             }
         }
 

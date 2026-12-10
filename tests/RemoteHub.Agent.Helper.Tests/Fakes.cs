@@ -44,8 +44,9 @@ namespace RemoteHub.Agent.Helper.Tests
             }, ct);
         }
 
+        public bool Disposed;
         public Task CloseAsync(CancellationToken ct) { return Task.FromResult(0); }
-        public void Dispose() { }
+        public void Dispose() { Disposed = true; }
     }
 
     internal sealed class FakeCapturer : IScreenCapturer
@@ -54,6 +55,7 @@ namespace RemoteHub.Agent.Helper.Tests
         public readonly MonitorInfo Monitor;
         public bool Changed = true;
         public bool ThrowNext;
+        public bool ZeroSize; // makes JPEG encoding throw
         public bool Disposed;
 
         public FakeCapturer(MonitorInfo monitor)
@@ -68,7 +70,7 @@ namespace RemoteHub.Agent.Helper.Tests
         public bool TryCapture(int timeoutMs, out RawImage image)
         {
             if (ThrowNext) { ThrowNext = false; throw new InvalidOperationException("capture lost"); }
-            image = Image.Image;
+            image = ZeroSize ? new RawImage(Image.Image.Scan0, 0, 0, 0) : Image.Image;
             bool changed = Changed;
             Changed = false;
             return changed;

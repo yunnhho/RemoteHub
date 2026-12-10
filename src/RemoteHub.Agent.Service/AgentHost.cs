@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Threading;
@@ -16,6 +17,10 @@ namespace RemoteHub.Agent.Service
         private readonly Backoff _backoff = new Backoff();
         private readonly HeartbeatCollector _collector = new HeartbeatCollector();
         private AgentRuntime _runtime;
+        private DeviceCredentials _unsaved; // enrolled but device.dat not written yet: the one-time code is already spent
+
+        /// <summary>A connection must stay up this long before the reconnect backoff starts over.</summary>
+        public static readonly TimeSpan StableConnection = TimeSpan.FromSeconds(30);
 
         public AgentHost(AgentPaths paths) { _paths = paths; }
 
@@ -24,7 +29,16 @@ namespace RemoteHub.Agent.Service
             try
             {
                 while (!ct.IsCancellationRequested)
-                    await Task.Delay(await RunOnceAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+                {
+                    TimeSpan delay;
+                    try { delay = await RunOnceAsync(ct).ConfigureAwait(false); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        Log.Error("agent loop failed", ex);
+                        delay = _backoff.Next();
+                    }
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) { }
             finally
@@ -44,11 +58,13 @@ namespace RemoteHub.Agent.Service
                 return Backoff.Max;
             }
 
-            var creds = DeviceStore.Load(_paths.DeviceDat) ?? await EnrollAsync(settings, ct).ConfigureAwait(false);
+            var creds = _unsaved ?? DeviceStore.Load(_paths.DeviceDat) ?? await EnrollAsync(settings, ct).ConfigureAwait(false);
             if (creds == null) return _backoff.Next();
+            if (_unsaved != null) SaveEnrollment(settings);
             if (_runtime == null) _runtime = new AgentRuntime(_paths);
             _runtime.SetIdentity(settings, creds);
 
+            Stopwatch up = null;
             try
             {
                 var headers = new Dictionary<string, string> { { "Authorization", "Device " + creds.DeviceToken } };
@@ -57,7 +73,7 @@ namespace RemoteHub.Agent.Service
                 using (ct.Register(conn.Dispose))
                 {
                     Log.Info("connected to " + settings.ServerUrl + " as device " + creds.DeviceId);
-                    _backoff.Reset();
+                    up = Stopwatch.StartNew();
                     await new ControlSession(conn, _runtime, _collector.Collect).RunAsync(ct).ConfigureAwait(false);
                     Log.Info("control connection closed by server");
                 }
@@ -71,6 +87,7 @@ namespace RemoteHub.Agent.Service
             {
                 Log.Warn("control connection failed", ex);
             }
+            if (up != null && up.Elapsed >= StableConnection) _backoff.Reset();
             return _backoff.Next();
         }
 
@@ -83,17 +100,30 @@ namespace RemoteHub.Agent.Service
             }
             try
             {
-                var creds = await ServerApi.EnrollAsync(settings, Environment.MachineName, HeartbeatCollector.OsDescription(), ct).ConfigureAwait(false);
-                DeviceStore.Save(_paths.DeviceDat, creds);
-                settings.EnrollCode = null;
-                settings.Save(_paths.AgentJson);
-                Log.Info("enrolled as device " + creds.DeviceId);
-                return creds;
+                _unsaved = await ServerApi.EnrollAsync(settings, Environment.MachineName, HeartbeatCollector.OsDescription(), ct).ConfigureAwait(false);
+                Log.Info("enrolled as device " + _unsaved.DeviceId);
+                return _unsaved;
             }
             catch (Exception ex) when (ex is HttpRequestException || ex is IOException || ex is TaskCanceledException && !ct.IsCancellationRequested)
             {
                 Log.Error("enrollment failed", ex);
                 return null;
+            }
+        }
+
+        /// <summary>Persists fresh credentials; on failure they stay in memory and saving is retried on the next attempt.</summary>
+        private void SaveEnrollment(AgentSettings settings)
+        {
+            try
+            {
+                DeviceStore.Save(_paths.DeviceDat, _unsaved);
+                _unsaved = null;
+                settings.EnrollCode = null;
+                settings.Save(_paths.AgentJson);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("saving enrollment failed (will retry)", ex);
             }
         }
     }

@@ -10,7 +10,7 @@
     <Property Id="SERVER_URL" Secure="yes" />
     <Property Id="CERT_PIN" Secure="yes" Hidden="yes" />
     <Property Id="ENROLL_CODE" Secure="yes" Hidden="yes" />
-    <Property Id="PROXY" Secure="yes" />
+    <Property Id="PROXY" Secure="yes" Hidden="yes" />
     <Property Id="UNINSTALL_PASSWORD" Secure="yes" Hidden="yes" />
     <!-- AG-07: no Add/Remove Programs Uninstall/Change; removal only via msiexec /x -->
     <Property Id="ARPNOREMOVE" Value="1" />

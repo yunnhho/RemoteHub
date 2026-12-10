@@ -133,5 +133,17 @@ namespace RemoteHub.Agent.Helper.Tests
             }
             Assert.NotEmpty(rig.Frames);
         }
+
+        [Fact]
+        public void EncodeFailureEndsRunAndClosesConnectionInsteadOfCrashing()
+        {
+            var rig = new Rig();
+            rig.Pump.Step(CancellationToken.None);
+            rig.Last.ZeroSize = true;
+            rig.Last.Changed = true;
+            rig.Pump.Run(CancellationToken.None); // must return, not throw
+            Assert.True(rig.Capturers[0].Disposed);
+            Assert.True(rig.Transport.Disposed);
+        }
     }
 }

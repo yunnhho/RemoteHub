@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 
 namespace RemoteHub.Agent.Helper
@@ -17,13 +18,13 @@ namespace RemoteHub.Agent.Helper
         private static void Write(string level, string message)
         {
             var now = DateTime.Now;
-            string line = now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " [" + level + "] [" + System.Diagnostics.Process.GetCurrentProcess().Id + "] " + message + Environment.NewLine;
+            string line = now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + " [" + level + "] [" + System.Diagnostics.Process.GetCurrentProcess().Id + "] " + message + Environment.NewLine;
             try
             {
                 lock (Gate)
                 {
                     System.IO.Directory.CreateDirectory(Directory);
-                    File.AppendAllText(Path.Combine(Directory, "helper-" + now.ToString("yyyyMMdd") + ".log"), line);
+                    File.AppendAllText(Path.Combine(Directory, "helper-" + now.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".log"), line);
                 }
             }
             catch (IOException) { }

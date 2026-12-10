@@ -21,10 +21,10 @@ namespace RemoteHub.Agent.Helper
             }));
         }
 
-        /// <summary>Contract ordering shared with the Agent service heartbeat: primary first, then by x, then by y.</summary>
+        /// <summary>Contract ordering shared with the Agent service heartbeat (MonitorOrdering): primary first, then x, then y, then name (ordinal).</summary>
         public static List<MonitorInfo> Order(IEnumerable<MonitorInfo> monitors)
         {
-            var list = monitors.OrderByDescending(m => m.Primary).ThenBy(m => m.X).ThenBy(m => m.Y)
+            var list = monitors.OrderByDescending(m => m.Primary).ThenBy(m => m.X).ThenBy(m => m.Y).ThenBy(m => m.Name, System.StringComparer.Ordinal)
                 .Select(m => new MonitorInfo(m)).ToList();
             for (int i = 0; i < list.Count; i++) list[i].Index = i;
             return list;

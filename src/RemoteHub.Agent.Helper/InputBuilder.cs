@@ -69,24 +69,63 @@ namespace RemoteHub.Agent.Helper
     /// <summary>
     /// SendInput on a dedicated thread that follows the input desktop (Winlogon/UAC secure desktop vs Default),
     /// because SendInput fails when the calling thread is not on the input desktop.
+    /// Remembers what is held down so Dispose (session end) can release it; key/button releases are never dropped.
     /// </summary>
     [ExcludeFromCodeCoverage] // native SendInput; mapping logic is covered via InputBuilder
     internal sealed class NativeInputSink : IInputSink, IDisposable
     {
         private readonly System.Collections.Concurrent.BlockingCollection<INPUT> _queue =
             new System.Collections.Concurrent.BlockingCollection<INPUT>(1000);
+        private readonly System.Collections.Generic.Dictionary<int, INPUT> _held = new System.Collections.Generic.Dictionary<int, INPUT>();
+        private readonly System.Threading.Thread _thread;
 
         public NativeInputSink()
         {
-            new System.Threading.Thread(Loop) { IsBackground = true, Name = "input" }.Start();
+            _thread = new System.Threading.Thread(Loop) { IsBackground = true, Name = "input" };
+            _thread.Start();
         }
 
         public void Mouse(MouseEvent e, MonitorInfo m)
         {
-            _queue.TryAdd(InputBuilder.Mouse(e, new Rectangle(m.X, m.Y, m.Width, m.Height), SystemInformation.VirtualScreen));
+            var monitor = new Rectangle(m.X, m.Y, m.Width, m.Height);
+            var screen = SystemInformation.VirtualScreen;
+            bool up = e.Action == MouseAction.Up;
+            if (up || e.Action == MouseAction.Down)
+            {
+                var release = e.Clone();
+                release.Action = MouseAction.Up;
+                Track(0x20000 | (int)e.Button, !up, InputBuilder.Mouse(release, monitor, screen));
+            }
+            Enqueue(InputBuilder.Mouse(e, monitor, screen), up);
         }
 
-        public void Key(KeyEvent e) { _queue.TryAdd(InputBuilder.Key(e)); }
+        public void Key(KeyEvent e)
+        {
+            var release = e.Clone();
+            release.Down = false;
+            Track(e.VirtualKey != 0 ? e.VirtualKey : 0x10000 | e.ScanCode, e.Down, InputBuilder.Key(release));
+            Enqueue(InputBuilder.Key(e), !e.Down);
+        }
+
+        private void Track(int id, bool down, INPUT release)
+        {
+            lock (_held)
+            {
+                if (down) _held[id] = release;
+                else _held.Remove(id);
+            }
+        }
+
+        /// <summary>Moves/presses are dropped when the queue is full; releases wait for room so nothing stays stuck down.</summary>
+        private void Enqueue(INPUT input, bool release)
+        {
+            try
+            {
+                if (release) _queue.Add(input);
+                else _queue.TryAdd(input);
+            }
+            catch (InvalidOperationException) { } // disposed
+        }
 
         private void Loop()
         {
@@ -101,6 +140,15 @@ namespace RemoteHub.Agent.Helper
             }
         }
 
-        public void Dispose() { _queue.CompleteAdding(); }
+        public void Dispose()
+        {
+            lock (_held)
+            {
+                foreach (var release in _held.Values) Enqueue(release, true);
+                _held.Clear();
+            }
+            _queue.CompleteAdding();
+            _thread.Join(1000); // let the releases go out before the process exits
+        }
     }
 }

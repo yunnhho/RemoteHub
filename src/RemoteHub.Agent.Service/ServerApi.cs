@@ -70,18 +70,20 @@ namespace RemoteHub.Agent.Service
     /// <summary>
     /// A downloaded, verified update MSI in its own random-named SYSTEM/Administrators-only folder. The file stays open
     /// (read-only, FileShare.Read) so it cannot be modified, replaced or deleted between verification and msiexec.
-    /// Dispose releases the handle and deletes the folder.
+    /// Dispose releases the handle, deletes the folder and lets the next update start.
     /// </summary>
     public sealed class VerifiedPackage : IDisposable
     {
         private readonly string _dir;
         private readonly FileStream _handle;
+        private readonly Action _release;
 
-        internal VerifiedPackage(string path, string dir, FileStream handle)
+        internal VerifiedPackage(string path, string dir, FileStream handle, Action release)
         {
             Path = path;
             _dir = dir;
             _handle = handle;
+            _release = release;
         }
 
         public string Path { get; private set; }
@@ -90,6 +92,7 @@ namespace RemoteHub.Agent.Service
         {
             _handle.Dispose();
             Updater.TryDeleteDir(_dir);
+            _release();
         }
     }
 
@@ -119,17 +122,22 @@ namespace RemoteHub.Agent.Service
         /// <summary>Checks hash and signature of the package bytes. Never throws for bad input.</summary>
         public static bool Verify(byte[] package, string sha256Hex, string signatureB64, string publicKeyXml = PublicKeyXml)
         {
-            if (package == null || string.IsNullOrEmpty(sha256Hex) || string.IsNullOrEmpty(signatureB64)) return false;
-            using (var sha = SHA256.Create())
-                if (!string.Equals(BitConverter.ToString(sha.ComputeHash(package)).Replace("-", ""), sha256Hex.Trim(), StringComparison.OrdinalIgnoreCase))
-                    return false;
+            if (package == null) return false;
+            using (var sha = SHA256.Create()) return VerifyHash(sha.ComputeHash(package), sha256Hex, signatureB64, publicKeyXml);
+        }
+
+        private static bool VerifyHash(byte[] hash, string sha256Hex, string signatureB64, string publicKeyXml)
+        {
+            if (string.IsNullOrEmpty(sha256Hex) || string.IsNullOrEmpty(signatureB64)) return false;
+            if (!string.Equals(BitConverter.ToString(hash).Replace("-", ""), sha256Hex.Trim(), StringComparison.OrdinalIgnoreCase))
+                return false;
             byte[] sig;
             try { sig = Convert.FromBase64String(signatureB64); }
             catch (FormatException) { return false; }
             using (var rsa = new RSACng())
             {
                 rsa.FromXmlString(publicKeyXml);
-                return rsa.VerifyData(package, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                return rsa.VerifyHash(hash, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             }
         }
 
@@ -153,14 +161,14 @@ namespace RemoteHub.Agent.Service
                 using (var w = new FileStream(msi, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     await ServerApi.DownloadAsync(settings, deviceToken, u.DownloadPath, w, ct).ConfigureAwait(false);
                 held = new FileStream(msi, FileMode.Open, FileAccess.Read, FileShare.Read);
-                var bytes = new MemoryStream();
-                held.CopyTo(bytes);
-                if (!Verify(bytes.ToArray(), u.Sha256Hex, u.SignatureB64, _publicKeyXml))
+                byte[] hash;
+                using (var sha = SHA256.Create()) hash = sha.ComputeHash(held);
+                if (!VerifyHash(hash, u.Sha256Hex, u.SignatureB64, _publicKeyXml))
                 {
                     Log.Error("update " + u.Version + " rejected: hash or signature mismatch");
                     return null;
                 }
-                result = new VerifiedPackage(msi, dir, held);
+                result = new VerifiedPackage(msi, dir, held, () => Interlocked.Exchange(ref _busy, 0)); // busy until Install is done
                 return result;
             }
             finally
@@ -169,8 +177,8 @@ namespace RemoteHub.Agent.Service
                 {
                     if (held != null) held.Dispose();
                     TryDeleteDir(dir);
+                    Interlocked.Exchange(ref _busy, 0);
                 }
-                Interlocked.Exchange(ref _busy, 0);
             }
         }
 

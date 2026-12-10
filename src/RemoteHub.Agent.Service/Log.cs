@@ -4,7 +4,7 @@ using System.IO;
 
 namespace RemoteHub.Agent.Service
 {
-    /// <summary>Tiny daily-file logger: &lt;dir&gt;\yyyy-MM-dd.log, files older than <see cref="KeepDays"/> are deleted.</summary>
+    /// <summary>Tiny daily-file logger: &lt;dir&gt;\yyyy-MM-dd.log, files older than <see cref="KeepDays"/> are deleted (also the Helper's helper-yyyyMMdd.log).</summary>
     public static class Log
     {
         public const int KeepDays = 7;
@@ -52,13 +52,13 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        /// <summary>Deletes *.log files whose date name is older than KeepDays before <paramref name="now"/>.</summary>
+        /// <summary>Deletes yyyy-MM-dd.log / helper-yyyyMMdd.log files whose date is older than KeepDays before <paramref name="now"/>.</summary>
         public static void DeleteOld(string dir, DateTime now)
         {
             foreach (var file in Directory.GetFiles(dir, "*.log"))
             {
                 DateTime day;
-                if (!DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
+                if (!DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file), new[] { "yyyy-MM-dd", "'helper-'yyyyMMdd" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out day))
                     continue;
                 if (day < now.Date.AddDays(-KeepDays + 1))
                 {

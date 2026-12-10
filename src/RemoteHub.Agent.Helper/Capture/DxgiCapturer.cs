@@ -127,7 +127,6 @@ namespace RemoteHub.Agent.Helper
     internal static class CapturerFactory
     {
         public const int FailuresBeforeGdi = 3;
-        public static bool ForceGdi;
 
         public static bool DxgiSupported
         {
@@ -136,7 +135,7 @@ namespace RemoteHub.Agent.Helper
 
         public static IScreenCapturer Create(MonitorInfo monitor, int consecutiveFailures)
         {
-            if (!ForceGdi && DxgiSupported && consecutiveFailures < FailuresBeforeGdi)
+            if (DxgiSupported && consecutiveFailures < FailuresBeforeGdi)
             {
                 try { return new DxgiCapturer(monitor); }
                 catch (Exception ex) when (ex is SharpDXException || ex is InvalidOperationException || ex is DllNotFoundException)

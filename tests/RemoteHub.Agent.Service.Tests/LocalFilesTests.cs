@@ -440,7 +440,9 @@ namespace RemoteHub.Agent.Service.Tests
                 var recent = t.Combine(DateTime.Now.AddDays(-6).ToString("yyyy-MM-dd") + ".log");
                 var other = t.Combine("update-1.0.msi.txt");
                 var bogus = t.Combine("notadate.log");
-                foreach (var f in new[] { old, recent, other, bogus }) File.WriteAllText(f, "x");
+                var helperOld = t.Combine("helper-20000101.log");
+                var helperRecent = t.Combine("helper-" + DateTime.Now.AddDays(-6).ToString("yyyyMMdd") + ".log");
+                foreach (var f in new[] { old, recent, other, bogus, helperOld, helperRecent }) File.WriteAllText(f, "x");
 
                 Log.Init(t.Path);
                 Log.Info("hello");
@@ -455,6 +457,8 @@ namespace RemoteHub.Agent.Service.Tests
                 Assert.True(File.Exists(recent));
                 Assert.True(File.Exists(other));
                 Assert.True(File.Exists(bogus));
+                Assert.False(File.Exists(helperOld));
+                Assert.True(File.Exists(helperRecent));
                 Log.Init(null);
             }
         }

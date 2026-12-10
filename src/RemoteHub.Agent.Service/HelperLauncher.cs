@@ -88,6 +88,8 @@ namespace RemoteHub.Agent.Service
                 Stop(s.SessionId);
                 _bySession[s.SessionId] = p;
             }
+            p.Exited += (sender, e) => Forget(s.SessionId, p);
+            p.EnableRaisingEvents = true; // fires at once if it already exited
             Log.Info("helper started for session " + s.SessionId + " pid " + p.Id);
             return true;
         }
@@ -130,9 +132,30 @@ namespace RemoteHub.Agent.Service
             }
         }
 
+        /// <summary>A Helper exited on its own (relay closed): drop it so it does not linger until the next Stop.</summary>
+        private void Forget(string sessionId, Process p)
+        {
+            lock (_bySession)
+            {
+                Process current;
+                if (!_bySession.TryGetValue(sessionId, out current) || current != p) return; // already stopped or replaced
+                _bySession.Remove(sessionId);
+                p.Dispose();
+            }
+        }
+
         public void StopAll()
         {
-            lock (_bySession) foreach (var id in _bySession.Keys.ToList()) Stop(id);
+            lock (_bySession)
+            {
+                foreach (var id in _bySession.Keys.ToList()) Stop(id);
+                if (_thumbnails == null) return;
+                try { if (!_thumbnails.HasExited) _thumbnails.Kill(); }
+                catch (Win32Exception ex) { Log.Warn("thumbnail helper kill failed", ex); }
+                catch (InvalidOperationException) { }
+                _thumbnails.Dispose();
+                _thumbnails = null;
+            }
         }
 
         /// <summary>SYSTEM token copy with TokenSessionId = console session → CreateProcessAsUser on winsta0\default.</summary>
