@@ -1,0 +1,381 @@
+syntax = "proto3";
+package remotehub;
+option csharp_namespace = "RemoteHub.Protocol";
+
+// ---------------------------------------------------------------------------
+// Envelope: every binary WebSocket message is exactly one serialized Envelope.
+// ---------------------------------------------------------------------------
+enum Channel {
+  CHANNEL_UNSPECIFIED = 0;
+  CHANNEL_CONTROL = 1;
+  CHANNEL_STREAM = 2;
+  CHANNEL_FILE = 3;
+}
+
+enum MsgType {
+  MSG_TYPE_UNSPECIFIED = 0;
+
+  // ---- Control (1xx) ----
+  MSG_TYPE_HEARTBEAT = 100;          // Agent -> Server            : Heartbeat
+  MSG_TYPE_DEVICE_STATUS = 101;      // Server -> Console (push)   : DeviceStatus
+  MSG_TYPE_SESSION_REQUEST = 102;    // Console -> Server          : SessionRequest
+  MSG_TYPE_SESSION_RESPONSE = 103;   // Server -> Console          : SessionResponse
+  MSG_TYPE_SESSION_START = 104;      // Server -> Agent            : SessionStart
+  MSG_TYPE_SESSION_END = 105;        // any direction              : SessionEnd
+  MSG_TYPE_POWER_COMMAND = 106;      // Console -> Server -> Agent : PowerCommand
+  MSG_TYPE_SAS_REQUEST = 107;        // Console -> Server -> Agent : SasRequest (Ctrl+Alt+Del)
+  MSG_TYPE_THUMBNAIL_REQUEST = 108;  // Console -> Server -> Agent : ThumbnailRequest
+  MSG_TYPE_THUMBNAIL_RESULT = 109;   // Server -> Console          : ThumbnailResult
+  MSG_TYPE_UPDATE_AVAILABLE = 110;   // Server -> Agent            : UpdateAvailable
+  MSG_TYPE_AGENT_CONFIG = 111;       // Server -> Agent            : AgentConfig
+  MSG_TYPE_COMMAND_RESULT = 112;     // Server -> Console          : CommandResult (power/sas/thumbnail ack)
+  MSG_TYPE_ERROR = 199;              // any                        : Error
+
+  // ---- Stream (2xx) ----
+  MSG_TYPE_FRAME = 200;              // Agent -> Console           : Frame
+  MSG_TYPE_MONITOR_LIST = 201;       // Agent -> Console           : MonitorList
+  MSG_TYPE_MOUSE_EVENT = 210;        // Console -> Agent (blocked in view mode) : MouseEvent
+  MSG_TYPE_KEY_EVENT = 211;          // Console -> Agent (blocked in view mode) : KeyEvent
+  MSG_TYPE_CLIPBOARD = 220;          // both; Console->Agent blocked in view mode : Clipboard
+  MSG_TYPE_STREAM_SETTINGS = 230;    // Console -> Agent (monitor switch audited) : StreamSettings
+  MSG_TYPE_PING = 240;               // Console -> Agent           : Ping
+  MSG_TYPE_PONG = 241;               // Agent -> Console           : Ping (echo)
+
+  // ---- File (3xx) ----
+  MSG_TYPE_FILE_LIST_REQUEST = 300;    // Console -> Agent : FileListRequest
+  MSG_TYPE_FILE_LIST_RESPONSE = 301;   // Agent -> Console : FileListResponse
+  MSG_TYPE_FILE_UPLOAD_BEGIN = 302;    // Console -> Agent : FileUploadBegin   (audited)
+  MSG_TYPE_FILE_UPLOAD_READY = 303;    // Agent -> Console : FileUploadReady
+  MSG_TYPE_FILE_CHUNK = 304;           // sender -> receiver : FileChunk
+  MSG_TYPE_FILE_CHUNK_ACK = 305;       // receiver -> sender : FileChunkAck
+  MSG_TYPE_FILE_DOWNLOAD_BEGIN = 306;  // Console -> Agent : FileDownloadBegin
+  MSG_TYPE_FILE_DOWNLOAD_INFO = 307;   // Agent -> Console : FileDownloadInfo  (audited)
+  MSG_TYPE_FILE_COMPLETE = 308;        // receiver -> sender : FileComplete    (audited)
+  MSG_TYPE_FILE_OP = 310;              // Console -> Agent : FileOp (rename/delete/mkdir) (audited)
+  MSG_TYPE_FILE_OP_RESULT = 311;       // Agent -> Console : FileOpResult
+  MSG_TYPE_FILE_ERROR = 312;           // either           : FileError
+}
+
+message Envelope {
+  uint32 version = 1;      // ProtocolInfo.Version (currently 1)
+  string session_id = 2;   // empty on Control
+  Channel channel = 3;
+  uint64 seq = 4;          // per-connection, per-sender monotonically increasing
+  MsgType type = 5;
+  bytes payload = 6;       // serialized message named in MsgType comment
+}
+
+// ---------------------------------------------------------------------------
+// Common
+// ---------------------------------------------------------------------------
+message Error {
+  string code = 1;     // machine code, e.g. "forbidden", "not_found", "busy", "offline"
+  string message = 2;  // human readable (Korean ok)
+  string request_id = 3;
+}
+
+message MonitorInfo {
+  int32 index = 1;     // 0-based, stable ordering: primary first, then by x,y
+  string name = 2;     // e.g. \\.\DISPLAY1
+  int32 x = 3;
+  int32 y = 4;
+  int32 width = 5;
+  int32 height = 6;
+  bool primary = 7;
+}
+
+message MonitorList { repeated MonitorInfo monitors = 1; int32 current = 2; }
+
+// ---------------------------------------------------------------------------
+// Control
+// ---------------------------------------------------------------------------
+message DiskInfo {
+  string name = 1;          // "C:\"
+  uint64 total_bytes = 2;
+  uint64 free_bytes = 3;
+}
+
+message Heartbeat {
+  double cpu_percent = 1;
+  uint64 mem_total_bytes = 2;
+  uint64 mem_used_bytes = 3;
+  repeated DiskInfo disks = 4;
+  string logged_in_user = 5;    // "DOMAIN\\user" or empty when nobody logged on
+  repeated MonitorInfo monitors = 6;
+  repeated string ip_addresses = 7;
+  string os = 8;                // e.g. "Windows 10 Pro 22H2 (10.0.19045) x64"
+  string agent_version = 9;
+  string machine_name = 10;
+}
+
+message DeviceStatus {
+  string device_id = 1;
+  bool online = 2;
+  Heartbeat last_heartbeat = 3;   // absent when never seen since server start
+  int64 last_seen_unix_ms = 4;
+  repeated string active_sessions = 5; // "control:<login>" / "view:<login>" labels for the console list
+}
+
+enum SessionKind {
+  SESSION_KIND_UNSPECIFIED = 0;
+  SESSION_KIND_STREAM = 1;   // remote viewer (helper process on agent side)
+  SESSION_KIND_FILE = 2;     // file transfer (agent service side)
+}
+
+enum SessionMode {
+  SESSION_MODE_UNSPECIFIED = 0;
+  SESSION_MODE_CONTROL = 1;
+  SESSION_MODE_VIEW = 2;
+}
+
+message SessionRequest {
+  string request_id = 1;   // client-generated correlation id
+  string device_id = 2;
+  SessionKind kind = 3;
+  SessionMode mode = 4;    // FILE sessions: must be CONTROL (requires control permission)
+  int32 monitor = 5;
+}
+
+message SessionResponse {
+  string request_id = 1;
+  bool ok = 2;
+  Error error = 3;
+  string session_id = 4;   // console then opens /ws/relay?session_id=... with its bearer token
+}
+
+message SessionStart {
+  string session_id = 1;
+  SessionKind kind = 2;
+  SessionMode mode = 3;
+  int32 monitor = 4;
+  string agent_token = 5;   // one-time token, valid 60s; agent side authenticates relay with "Authorization: Session <token>"
+  string admin_login = 6;   // shown in the banner
+}
+
+message SessionEnd {
+  string session_id = 1;
+  string reason = 2;        // "closed", "peer_disconnected", "timeout", "reboot", "revoked"
+}
+
+enum PowerAction {
+  POWER_ACTION_UNSPECIFIED = 0;
+  POWER_ACTION_REBOOT = 1;
+  POWER_ACTION_LOGOFF = 2;
+}
+
+message PowerCommand {
+  string request_id = 1;
+  string device_id = 2;     // set by console; server strips/keeps when forwarding
+  PowerAction action = 3;
+}
+
+message SasRequest {
+  string request_id = 1;
+  string device_id = 2;
+}
+
+message ThumbnailRequest {
+  string request_id = 1;
+  string device_id = 2;
+  string upload_token = 3;  // set by server when forwarding to agent; helper POSTs result with "Authorization: Session <token>"
+  int32 max_width = 4;      // default 320
+}
+
+message MonitorThumbnail {
+  int32 index = 1;
+  int32 width = 2;          // original monitor resolution
+  int32 height = 3;
+  bytes jpeg = 4;           // scaled to max_width
+}
+
+message ThumbnailResult {
+  string request_id = 1;
+  string device_id = 2;
+  repeated MonitorThumbnail thumbnails = 3;
+  Error error = 4;
+}
+
+message CommandResult {
+  string request_id = 1;
+  bool ok = 2;
+  Error error = 3;
+}
+
+message UpdateAvailable {
+  string version = 1;
+  string download_path = 2;  // relative to server base url, GET with "Authorization: Device <token>"
+  string sha256_hex = 3;     // of the package bytes
+  string signature_b64 = 4;  // RSA PKCS#1 v1.5 SHA-256 signature over the package bytes
+}
+
+message AgentConfig {
+  string protection_password_hash = 1;  // PBKDF2 "pbkdf2-sha256$<iter>$<salt b64>$<hash b64>"; empty = no protection configured
+  int32 heartbeat_interval_sec = 2;     // default 10
+}
+
+// ---------------------------------------------------------------------------
+// Stream
+// ---------------------------------------------------------------------------
+message Tile {
+  int32 x = 1;       // relative to monitor origin
+  int32 y = 2;
+  int32 width = 3;
+  int32 height = 4;
+  bytes data = 5;    // encoded per Frame.codec
+}
+
+message Frame {
+  string codec = 1;        // "jpeg-tiles" (MVP). future: "h264"
+  int32 width = 2;         // full monitor resolution
+  int32 height = 3;
+  bool key_frame = 4;      // true: tiles cover the whole frame
+  repeated Tile tiles = 5; // empty = no change (still useful as keepalive)
+  uint64 frame_no = 6;
+  int32 quality = 7;       // jpeg quality actually used (stats display)
+}
+
+enum MouseAction {
+  MOUSE_ACTION_UNSPECIFIED = 0;
+  MOUSE_ACTION_MOVE = 1;
+  MOUSE_ACTION_DOWN = 2;
+  MOUSE_ACTION_UP = 3;
+  MOUSE_ACTION_WHEEL = 4;
+  MOUSE_ACTION_HWHEEL = 5;
+}
+
+enum MouseButton {
+  MOUSE_BUTTON_NONE = 0;
+  MOUSE_BUTTON_LEFT = 1;
+  MOUSE_BUTTON_RIGHT = 2;
+  MOUSE_BUTTON_MIDDLE = 3;
+  MOUSE_BUTTON_X1 = 4;
+  MOUSE_BUTTON_X2 = 5;
+}
+
+message MouseEvent {
+  MouseAction action = 1;
+  int32 x = 2;             // pixels relative to the streamed monitor's top-left
+  int32 y = 3;
+  MouseButton button = 4;
+  int32 delta = 5;         // wheel delta (120 = one notch)
+}
+
+message KeyEvent {
+  int32 virtual_key = 1;   // Win32 VK code
+  int32 scan_code = 2;
+  bool down = 3;
+  bool extended = 4;
+}
+
+message Clipboard { string text = 1; }
+
+enum StreamQuality {
+  STREAM_QUALITY_AUTO = 0;
+  STREAM_QUALITY_HIGH = 1;
+  STREAM_QUALITY_LOW = 2;   // low bandwidth
+}
+
+message StreamSettings {
+  int32 monitor = 1;
+  StreamQuality quality = 2;
+  int32 max_fps = 3;        // 0 = agent default
+  bool request_key_frame = 4;
+}
+
+message Ping { uint64 timestamp_ms = 1; }
+
+// ---------------------------------------------------------------------------
+// File
+// ---------------------------------------------------------------------------
+message FileEntry {
+  string name = 1;
+  string full_path = 2;
+  bool is_directory = 3;
+  uint64 size = 4;
+  int64 modified_unix_ms = 5;
+}
+
+message FileListRequest {
+  string request_id = 1;
+  string path = 2;          // empty = list drives
+  bool recursive = 3;       // used for folder download
+}
+
+message FileListResponse {
+  string request_id = 1;
+  string path = 2;
+  repeated FileEntry entries = 3;
+  Error error = 4;
+}
+
+message FileUploadBegin {
+  string transfer_id = 1;
+  string remote_path = 2;   // full destination path on agent
+  uint64 size = 3;
+  string sha256_hex = 4;
+  bool overwrite = 5;
+}
+
+message FileUploadReady {
+  string transfer_id = 1;
+  uint64 resume_offset = 2; // bytes already present in "<remote_path>.rhpart"
+  Error error = 3;
+}
+
+message FileChunk {
+  string transfer_id = 1;
+  uint64 offset = 2;
+  bytes data = 3;           // <= 1 MiB (ProtocolInfo.FileChunkSize)
+}
+
+message FileChunkAck {
+  string transfer_id = 1;
+  uint64 next_offset = 2;
+}
+
+message FileDownloadBegin {
+  string transfer_id = 1;
+  string remote_path = 2;
+  uint64 offset = 3;        // resume offset (size of local partial file)
+}
+
+message FileDownloadInfo {
+  string transfer_id = 1;
+  string remote_path = 2;
+  uint64 size = 3;
+  string sha256_hex = 4;
+  Error error = 5;
+}
+
+message FileComplete {
+  string transfer_id = 1;
+  bool ok = 2;
+  string sha256_hex = 3;    // hash computed by the receiver
+  Error error = 4;
+}
+
+enum FileOpKind {
+  FILE_OP_KIND_UNSPECIFIED = 0;
+  FILE_OP_KIND_RENAME = 1;
+  FILE_OP_KIND_DELETE = 2;
+  FILE_OP_KIND_MKDIR = 3;
+}
+
+message FileOp {
+  string request_id = 1;
+  FileOpKind kind = 2;
+  string path = 3;
+  string new_path = 4;      // rename target
+  bool recursive = 5;       // delete directory recursively
+}
+
+message FileOpResult {
+  string request_id = 1;
+  bool ok = 2;
+  Error error = 3;
+}
+
+message FileError {
+  string transfer_id = 1;
+  Error error = 2;
+}
