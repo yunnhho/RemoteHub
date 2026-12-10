@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.WebSockets;
 using Google.Protobuf;
 using RemoteHub.Protocol;
@@ -46,19 +47,30 @@ public sealed class WsConn(WebSocket ws)
     /// <summary>Next complete message; null when the peer closed (or sent a message over the size limit).</summary>
     public async Task<byte[]?> ReceiveAsync(CancellationToken ct)
     {
-        var buffer = new byte[16 * 1024];
-        using var ms = new MemoryStream();
-        while (true)
+        var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        try
         {
-            var r = await ws.ReceiveAsync(buffer.AsMemory(), ct);
-            if (r.MessageType == WebSocketMessageType.Close) return null;
-            if (ms.Length + r.Count > ProtocolInfo.MaxMessageSize)
+            using var ms = new MemoryStream();
+            while (true)
             {
-                await CloseAsync(WebSocketCloseStatus.MessageTooBig, "message too big");
-                return null;
+                var r = await ws.ReceiveAsync(buffer.AsMemory(), ct);
+                if (r.MessageType == WebSocketMessageType.Close)
+                {
+                    await CloseAsync(WebSocketCloseStatus.NormalClosure, ""); // complete the close handshake
+                    return null;
+                }
+                if (ms.Length + r.Count > ProtocolInfo.MaxMessageSize)
+                {
+                    await CloseAsync(WebSocketCloseStatus.MessageTooBig, "message too big");
+                    return null;
+                }
+                ms.Write(buffer, 0, r.Count);
+                if (r.EndOfMessage) return ms.ToArray();
             }
-            ms.Write(buffer, 0, r.Count);
-            if (r.EndOfMessage) return ms.ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

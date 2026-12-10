@@ -44,9 +44,10 @@ public sealed class SessionManager(
             {
                 TokenHash = console.TokenHash,
             };
+            // Label first: an EndAsync that finds the session in _active must also find its label to remove.
+            lock (state) state.ActiveSessions.Add(s.Label);
             _active[s.Id] = s;
         }
-        lock (state) state.ActiveSessions.Add(s.Label);
 
         if (!await InsertRowAsync(s))
         {
@@ -99,10 +100,11 @@ public sealed class SessionManager(
         var state = presence.Get(s.DeviceId);
         if (state is not null) lock (state) state.ActiveSessions.Remove(s.Label);
 
+        // Cancel first: a pump stalled in a send holds the peer's send lock, which CloseAsync would wait on for 5 s.
+        s.Ended.Cancel();
         await Task.WhenAll(
             s.ConsoleConn?.CloseAsync(WebSocketCloseStatus.NormalClosure, reason) ?? Task.CompletedTask,
             s.AgentConn?.CloseAsync(WebSocketCloseStatus.NormalClosure, reason) ?? Task.CompletedTask);
-        s.Ended.Cancel();
 
         await MarkRowEndedAsync(s, reason);
         await audit.WriteAsync(s.Login, "session.end", s.DeviceId, new { sessionId = s.Id, reason });

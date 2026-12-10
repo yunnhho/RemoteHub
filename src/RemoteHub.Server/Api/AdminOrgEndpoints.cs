@@ -177,6 +177,7 @@ public static class AdminOrgEndpoints
         {
             presence.Disconnect(id, agent);
             await agent.CloseAsync(WebSocketCloseStatus.PolicyViolation, "revoked");
+            agent.Abort(); // do not keep reading from an agent that ignores the close frame
         }
         await notifier.DeviceChangedAsync(id);
     }

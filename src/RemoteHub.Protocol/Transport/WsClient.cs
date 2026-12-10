@@ -64,6 +64,8 @@ namespace RemoteHub.Protocol.Transport
     {
         private const string WsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         private const int OpContinuation = 0, OpText = 1, OpBinary = 2, OpClose = 8, OpPing = 9, OpPong = 10;
+        // GetBytes on the default RandomNumberGenerator is thread-safe: one shared instance for keys and masks.
+        private static readonly RandomNumberGenerator Rng = RandomNumberGenerator.Create();
 
         private readonly TcpClient _tcp;
         private readonly Stream _stream;
@@ -127,7 +129,7 @@ namespace RemoteHub.Protocol.Transport
         private static async Task HandshakeAsync(Stream stream, Uri uri, IDictionary<string, string> headers)
         {
             var keyBytes = new byte[16];
-            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(keyBytes);
+            Rng.GetBytes(keyBytes);
             var key = Convert.ToBase64String(keyBytes);
 
             var sb = new StringBuilder();
@@ -207,7 +209,7 @@ namespace RemoteHub.Protocol.Transport
                 for (int i = 7; i >= 0; i--) header[h++] = (byte)((long)len >> (8 * i));
             }
             var mask = new byte[4];
-            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(mask);
+            Rng.GetBytes(mask);
             Buffer.BlockCopy(mask, 0, header, h, 4);
             h += 4;
 

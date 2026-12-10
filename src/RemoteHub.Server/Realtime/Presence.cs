@@ -26,7 +26,7 @@ public sealed class Presence(TimeProvider clock)
 
     public DeviceState? Get(Guid id) => _devices.GetValueOrDefault(id);
 
-    public IReadOnlyList<DeviceState> All => [.. _devices.Values];
+    public IEnumerable<DeviceState> All => _devices.Select(x => x.Value); // lock-free, no copy
 
     public int OnlineCount => _devices.Values.Count(d => d.Online);
 

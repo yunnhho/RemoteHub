@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using Google.Protobuf;
+using Microsoft.EntityFrameworkCore;
 using RemoteHub.Protocol;
 using RemoteHub.Server.Api;
 using RemoteHub.Server.Data;
@@ -29,12 +30,21 @@ public static class AgentSocket
         var id = device.Id;
         var old = presence.Connect(id, device.SiteId, device.Site!.CustomerId, conn);
         if (old is not null) await old.CloseAsync(WebSocketCloseStatus.PolicyViolation, "replaced");
+        // A revoke/delete between the token check and Connect would otherwise leave a revoked device online.
+        if (!await db.Devices.AnyAsync(d => d.Id == id && !d.Revoked))
+        {
+            presence.Disconnect(id, conn);
+            if (!await db.Devices.AnyAsync(d => d.Id == id)) presence.Forget(id);
+            await conn.CloseAsync(WebSocketCloseStatus.PolicyViolation, "revoked");
+            conn.Abort();
+            return;
+        }
         log.LogInformation("Agent connected {DeviceId} ({Name})", id, device.Name);
         try
         {
             await conn.SendAsync(Channel.Control, MsgType.AgentConfig, await push.BuildConfigAsync(), ct: ctx.RequestAborted);
             await notifier.DeviceChangedAsync(id);
-            await ReceiveLoopAsync(ctx, conn, id, presence, notifier, push, sessions);
+            await ReceiveLoopAsync(ctx, conn, id, presence, notifier, push, sessions, log);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
         {
@@ -48,7 +58,7 @@ public static class AgentSocket
     }
 
     private static async Task ReceiveLoopAsync(
-        HttpContext ctx, WsConn conn, Guid id, Presence presence, Notifier notifier, AgentPush push, SessionManager sessions)
+        HttpContext ctx, WsConn conn, Guid id, Presence presence, Notifier notifier, AgentPush push, SessionManager sessions, ILogger log)
     {
         var updateOffered = false;
         while (await conn.ReceiveAsync(ctx.RequestAborted) is { } bytes)
@@ -78,6 +88,11 @@ public static class AgentSocket
             catch (InvalidProtocolBufferException)
             {
                 // Malformed message from the agent: ignore it, keep the connection.
+            }
+            catch (Exception ex) when (ex is not (WebSocketException or OperationCanceledException))
+            {
+                // e.g. a DB blip while loading releases: one failed message must not drop the agent.
+                log.LogError(ex, "Agent {DeviceId}: message handling failed", id);
             }
         }
     }

@@ -45,7 +45,10 @@ public static class RelaySocket
             lf.CreateLogger("RemoteHub.Relay").LogDebug(ex, "Relay {Side} of {SessionId} dropped", agentSide ? "agent" : "console", sessionId);
             reason = "peer_disconnected";
         }
-        await sessions.EndAsync(session, reason);
+        finally
+        {
+            await sessions.EndAsync(session, reason);
+        }
     }
 
     private static async Task<(RelaySession? Session, bool AgentSide)> AuthenticateAsync(HttpContext ctx, SessionManager sessions, Guid sessionId)

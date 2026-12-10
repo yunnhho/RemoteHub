@@ -148,6 +148,43 @@ public class AgentTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task Revoke_AbortsAgentThatIgnoresTheCloseFrame()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+
+        (await f.Client(admin.Token).PostAsync($"/api/admin/devices/{deviceId}/revoke", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await agent.WaitClosedAsync()).Should().BeTrue();
+        // A misbehaving agent does not echo the close and keeps sending heartbeats: the server must not read them.
+        try
+        {
+            await agent.SendAsync(MsgType.Heartbeat, Beat("7.7.7"));
+        }
+        catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or IOException or InvalidOperationException or OperationCanceledException) { }
+        await Task.Delay(500);
+        f.Get<Presence>().Get(deviceId)?.LastHeartbeat?.AgentVersion.Should().NotBe("7.7.7");
+    }
+
+    [Theory]
+    [InlineData("/ws/agent")]
+    [InlineData("/ws/console")]
+    public async Task PeerClose_IsAnsweredWithACloseFrame(string path)
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (_, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var peer = await f.ConnectAsync(path, path == "/ws/agent" ? "Device " + token : "Bearer " + admin.Token);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await peer.Socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+        peer.Socket.State.Should().Be(System.Net.WebSockets.WebSocketState.Closed);
+        peer.Socket.CloseStatus.Should().Be(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure);
+        peer.Socket.Dispose();
+    }
+
+    [Fact]
     public async Task UpdateDevice_MovesItAndValidates()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
@@ -224,7 +261,7 @@ public class AgentTests(ServerFixture f)
 
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Updates:SpreadSeconds"] = "600" }).Build();
-        var push = new AgentPush(f.Get<IDbContextFactory<RemoteHub.Server.Data.AppDb>>(), f.Get<Presence>(), config, clock);
+        var push = new AgentPush(f.Get<IDbContextFactory<RemoteHub.Server.Data.AppDb>>(), f.Get<Presence>(), config, clock, f.Get<IHostApplicationLifetime>());
         await push.OfferToAllAsync(); // returns without sending
         await f.Get<AgentPush>().PushConfigToAllAsync();
         (await agent.ReceiveAsync())!.Type.Should().Be(MsgType.AgentConfig, "the offer must wait for its random delay");

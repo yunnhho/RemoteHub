@@ -26,7 +26,7 @@ public class WsClientRawTests
         (await ws.ReceiveAsync(default)).Should().Equal(1, 2, 3);
         await server.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         pong.Item1.Should().Be(OpPong);
-        Encoding.ASCII.GetString(pong.Item2).Should().Be("hb");
+        Encoding.ASCII.GetString(pong.Item2!).Should().Be("hb");
     }
 
     [Fact]

@@ -86,6 +86,12 @@ public sealed class ConsoleSocket(
         {
             await SendErrorAsync(client, "invalid_message", "메시지 형식 오류", "");
         }
+        catch (Exception ex) when (ex is not (WebSocketException or OperationCanceledException))
+        {
+            // e.g. a DB blip in ResolveAsync: one failed request must not drop the console.
+            log.LogError(ex, "Console {Login}: message handling failed", client.Login);
+            await SendErrorAsync(client, "internal", "요청을 처리할 수 없습니다.", "");
+        }
     }
 
     private static Task SendErrorAsync(ConsoleClient c, string code, string message, string requestId) =>

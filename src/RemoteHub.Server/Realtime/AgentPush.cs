@@ -35,7 +35,8 @@ public static class Rollout
 }
 
 /// <summary>Server → agent pushes: AgentConfig (on connect / settings change) and UpdateAvailable.</summary>
-public sealed class AgentPush(IDbContextFactory<AppDb> dbFactory, Presence presence, IConfiguration config, TimeProvider clock)
+public sealed class AgentPush(
+    IDbContextFactory<AppDb> dbFactory, Presence presence, IConfiguration config, TimeProvider clock, IHostApplicationLifetime lifetime)
 {
     public const string ProtectionHashKey = "AgentProtectionPasswordHash";
     public const int HeartbeatIntervalSec = 10;
@@ -51,9 +52,9 @@ public sealed class AgentPush(IDbContextFactory<AppDb> dbFactory, Presence prese
 
     public async Task PushConfigToAllAsync()
     {
-        var config = await BuildConfigAsync();
+        var agentConfig = await BuildConfigAsync();
         await Task.WhenAll(presence.All.Select(s => s.Agent).OfType<WsConn>()
-            .Select(a => a.TrySendAsync(Channel.Control, MsgType.AgentConfig, config)));
+            .Select(a => a.TrySendAsync(Channel.Control, MsgType.AgentConfig, agentConfig)));
     }
 
     public async Task<List<ReleaseInfo>> LoadReleasesAsync()
@@ -95,7 +96,14 @@ public sealed class AgentPush(IDbContextFactory<AppDb> dbFactory, Presence prese
 
     private async Task OfferLaterAsync(DeviceState state, List<ReleaseInfo> releases, TimeSpan delay)
     {
-        await Task.Delay(delay, clock);
+        try
+        {
+            await Task.Delay(delay, clock, lifetime.ApplicationStopping);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // shutting down
+        }
         await OfferAsync(state, releases); // re-reads the connection and version at send time
     }
 }
@@ -106,6 +114,8 @@ public sealed class PendingThumbnail(Guid deviceId)
     private readonly List<(string RequestId, ConsoleClient Console)> _waiters = [];
     private bool _done;
     public Guid DeviceId { get; } = deviceId;
+    /// <summary>Cancelled once answered: stops the answer-deadline timer.</summary>
+    public CancellationTokenSource Answered { get; } = new();
 
     /// <summary>Adds a waiter; returns its position (1 = first, it sends the agent request), 0 when already answered.</summary>
     public int Join(string requestId, ConsoleClient console)
@@ -164,7 +174,14 @@ public sealed class ThumbnailBroker(TimeProvider clock)
 
     private async Task TimeoutAsync(PendingThumbnail p)
     {
-        await Task.Delay(AnswerTimeout, clock);
+        try
+        {
+            await Task.Delay(AnswerTimeout, clock, p.Answered.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // answered in time
+        }
         await DeliverAsync(p, new ThumbnailResult { Error = new Error { Code = "timeout", Message = "썸네일 응답 시간 초과" } });
     }
 
@@ -175,6 +192,7 @@ public sealed class ThumbnailBroker(TimeProvider clock)
     {
         var waiters = p.Complete();
         if (waiters is null) return false;
+        p.Answered.Cancel();
         _byDevice.TryRemove(KeyValuePair.Create(p.DeviceId, p));
         _tokens.RemoveWhere(x => ReferenceEquals(x, p));
         await Task.WhenAll(waiters.Select(w =>

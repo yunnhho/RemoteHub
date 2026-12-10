@@ -317,6 +317,7 @@ public class ThumbnailBrokerTests
         broker.Join(Guid.NewGuid(), "other", Console(1)).UploadToken.Should().NotBeNull("other devices are independent");
         broker.Take(token).Should().BeSameAs(first);
         (await broker.DeliverAsync(first, new ThumbnailResult())).Should().BeTrue();
+        first.Answered.IsCancellationRequested.Should().BeTrue("the answer-deadline timer is stopped");
         (await broker.DeliverAsync(first, new ThumbnailResult())).Should().BeFalse();
     }
 }

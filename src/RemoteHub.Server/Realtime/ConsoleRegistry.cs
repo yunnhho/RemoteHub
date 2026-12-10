@@ -22,10 +22,10 @@ public sealed class ConsoleRegistry
     private readonly ConcurrentDictionary<ConsoleClient, byte> _clients = new();
 
     public int Count => _clients.Count;
-    public IReadOnlyList<ConsoleClient> All => [.. _clients.Keys];
+    public IEnumerable<ConsoleClient> All => _clients.Select(x => x.Key); // lock-free, no copy
     public void Add(ConsoleClient c) => _clients[c] = 0;
     public void Remove(ConsoleClient c) => _clients.TryRemove(c, out _);
-    public IReadOnlyList<ConsoleClient> ForUser(int userId) => [.. _clients.Keys.Where(c => c.UserId == userId)];
+    public IEnumerable<ConsoleClient> ForUser(int userId) => All.Where(c => c.UserId == userId);
 
     public Task PushAsync(DeviceStatus status, int siteId, int customerId) =>
         Task.WhenAll(_clients.Keys
