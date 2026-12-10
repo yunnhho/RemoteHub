@@ -96,7 +96,7 @@ public sealed class FileTransferService : IDisposable
     /// <summary>Downloads <paramref name="remoteDir"/> into <paramref name="localParent"/>\folderName using a recursive listing.</summary>
     public async Task DownloadFolderAsync(string remoteDir, string localParent, IProgress<TransferProgress>? p, CancellationToken ct)
     {
-        var localRoot = Path.Combine(localParent, RemotePath.FileName(remoteDir));
+        var localRoot = SafeLocal(localParent, RemotePath.FileName(remoteDir));
         Directory.CreateDirectory(localRoot);
         var entries = await ListAsync(remoteDir, true, ct);
         long total = entries.Where(e => !e.IsDirectory).Sum(e => (long)e.Size), done = 0;
@@ -116,10 +116,28 @@ public sealed class FileTransferService : IDisposable
         p?.Report(new TransferProgress(RemotePath.FileName(remoteDir), total, total));
     }
 
-    /// <summary>Resolves a remote-relative path under root, rejecting ".." escapes (a malicious agent must not write elsewhere).</summary>
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>Validates one path segment received from the (untrusted) agent. Throws a Korean FileTransferException if unsafe.</summary>
+    internal static string SafeSegment(string? name)
+    {
+        var bad = string.IsNullOrEmpty(name) || name == "." || name == ".."
+            || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.IndexOfAny(new[] { '/', '\\', ':' }) >= 0
+            || Path.IsPathRooted(name) || name[^1] == '.' || name[^1] == ' '
+            || ReservedDeviceNames.Contains(name.Split('.')[0].TrimEnd(' '));
+        if (bad) throw new FileTransferException("원격에서 받은 이름이 안전하지 않아 거부했습니다: '" + name + "'");
+        return name!;
+    }
+
+    /// <summary>Resolves a remote-relative path under root: every segment is validated and the result must stay under root (a malicious agent must not write elsewhere).</summary>
     internal static string SafeLocal(string root, string relative)
     {
-        var full = Path.GetFullPath(Path.Combine(root, relative.Replace('\\', Path.DirectorySeparatorChar)));
+        var full = Path.GetFullPath(Path.Combine(new[] { root }.Concat((relative ?? "").Split('\\').Select(SafeSegment)).ToArray()));
         var rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
             throw new FileTransferException("원격 경로가 대상 폴더를 벗어납니다: " + relative);

@@ -225,7 +225,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             var local = LocalPath;
             await RunTransferAsync(t, p => item.IsDirectory
                 ? _service.DownloadFolderAsync(item.FullPath, local, p, _cts.Token)
-                : _service.DownloadAsync(item.FullPath, Path.Combine(local, item.Name), p, _cts.Token));
+                : _service.DownloadAsync(item.FullPath, FileTransferService.SafeLocal(local, item.Name), p, _cts.Token));
         }
         RefreshLocal();
     }

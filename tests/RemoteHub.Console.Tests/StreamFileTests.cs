@@ -411,4 +411,43 @@ public class FileTransferTests : IDisposable
         Assert.Throws<FileTransferException>(() => FileTransferService.SafeLocal(_dir, @"..\..\evil.txt"));
         FileTransferService.SafeLocal(_dir, @"x\y.txt").Should().StartWith(_dir);
     }
+
+    public static IEnumerable<object[]> HostileNames() => new[]
+    {
+        @"C:\Users\x\Startup\x.bat", @"\\srv\share\x", "..", ".", "", "a/b", @"a\..\b".Replace(@"\", "/"), "a:b", "x:",
+        "a<b", "a|b", "a?b", "a*b", "a\"b", "a\0b", "trail.", "trail ", "CON", "con", "NUL.txt", "COM1", "lpt9.log", "AUX", "PRN",
+    }.Select(n => new object[] { n });
+
+    [Theory]
+    [MemberData(nameof(HostileNames))]
+    public void SafeLocal_RejectsHostileSegment(string name)
+    {
+        Assert.Throws<FileTransferException>(() => FileTransferService.SafeLocal(_dir, name));
+        Assert.Throws<FileTransferException>(() => FileTransferService.SafeLocal(_dir, @"ok\" + name));
+    }
+
+    [Fact]
+    public void SafeLocal_AcceptsNormalNames()
+    {
+        FileTransferService.SafeLocal(_dir, "보고서 1.txt").Should().Be(Path.Combine(_dir, "보고서 1.txt"));
+        FileTransferService.SafeLocal(_dir, @"a\.hidden").Should().Be(Path.Combine(_dir, "a", ".hidden"));
+        FileTransferService.SafeLocal(_dir, "console.txt").Should().StartWith(_dir);
+    }
+
+    [Fact]
+    public async Task Service_DownloadFolder_RejectsHostileRootAndChildren_WritesNothing()
+    {
+        var (s, agent, cts) = NewSession();
+        var svc = new FileTransferService(_ => Task.FromResult(s));
+        var target = Path.Combine(_dir, "target"); Directory.CreateDirectory(target);
+
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"x/../../..", target, null, cts.Token));
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"C:\a\..", target, null, cts.Token));
+
+        agent.Files[@"C:\r\..\evil.txt"] = Data(5);
+        agent.ListEntries.Add(new FileEntry { Name = "evil.txt", FullPath = @"C:\r\..\evil.txt", Size = 5 });
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"C:\r", target, null, cts.Token));
+        File.Exists(Path.Combine(_dir, "evil.txt")).Should().BeFalse();
+        File.Exists(Path.Combine(target, "evil.txt")).Should().BeFalse();
+    }
 }

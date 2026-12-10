@@ -420,6 +420,28 @@ public class FileTransferViewModelTests : IDisposable
         dialogs.Errors.Should().HaveCount(2);
     }
 
+    [Theory]
+    [InlineData(@"C:\evil\Startup\x.bat")]
+    [InlineData(@"..\..\x.txt")]
+    [InlineData("..")]
+    [InlineData("CON")]
+    [InlineData("a:b")]
+    [InlineData("")]
+    public async Task Download_HostileAgentFileName_IsRejectedWithKoreanError(string name)
+    {
+        var (vm, agent, _, h) = Make();
+        using var _ = h;
+        agent.Files[@"C:\d\f.bin"] = new byte[] { 1, 2, 3 };
+        var outside = Path.Combine(Path.GetDirectoryName(_local)!, "x.txt");
+
+        await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { new() { Name = name, FullPath = @"C:\d\f.bin" } });
+
+        vm.Transfers.Last().IsFailed.Should().BeTrue();
+        vm.Transfers.Last().Status.Should().StartWith("실패").And.Contain("원격");
+        File.Exists(outside).Should().BeFalse();
+        Directory.GetFileSystemEntries(_local).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task RemoteOps_Mkdir_Rename_Delete()
     {
