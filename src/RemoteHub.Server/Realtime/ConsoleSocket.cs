@@ -105,7 +105,7 @@ public sealed class ConsoleSocket(
         Code = code,
         Message = code switch
         {
-            "busy" => "다른 관리자가 이미 제어 중입니다.",
+            "busy" => "다른 관리자가 이미 제어 중이거나 동시 세션 수 제한에 도달했습니다.",
             "offline" => "장비가 오프라인입니다.",
             "forbidden" => "권한이 없습니다.",
             "not_found" => "장비를 찾을 수 없습니다.",
@@ -172,19 +172,22 @@ public sealed class ConsoleSocket(
     private async Task OnThumbnailAsync(ConsoleClient c, ThumbnailRequest req)
     {
         var (id, level) = await ResolveAsync(c, req.DeviceId);
-        var pending = new PendingThumbnail(req.RequestId, id, c);
+        var agent = presence.Get(id)?.Agent;
+        var error = level == AccessLevel.None ? "not_found" : agent is null ? "offline" : null;
+        if (error is not null)
+        {
+            await c.Conn.TrySendAsync(Channel.Control, MsgType.ThumbnailResult,
+                new ThumbnailResult { RequestId = req.RequestId, DeviceId = id.ToString(), Error = Err(error) });
+            return;
+        }
+        var (pending, uploadToken) = thumbnails.Join(id, req.RequestId, c);
+        if (uploadToken is null) return; // a request for this device is in flight: this one gets the same answer
         var forward = new ThumbnailRequest
         {
-            RequestId = req.RequestId, DeviceId = req.DeviceId,
+            RequestId = req.RequestId, DeviceId = req.DeviceId, UploadToken = uploadToken,
             MaxWidth = req.MaxWidth <= 0 ? 320 : Math.Clamp(req.MaxWidth, 64, 1920),
         };
-        var agent = presence.Get(id)?.Agent;
-        string? error = level == AccessLevel.None ? "not_found" : agent is null ? "offline" : null;
-        if (error is null)
-        {
-            forward.UploadToken = thumbnails.Register(pending);
-            if (!await agent!.TrySendAsync(Channel.Control, MsgType.ThumbnailRequest, forward)) error = "offline";
-        }
-        if (error is not null) await ThumbnailBroker.DeliverAsync(pending, new ThumbnailResult { Error = Err(error) });
+        if (!await agent!.TrySendAsync(Channel.Control, MsgType.ThumbnailRequest, forward))
+            await thumbnails.DeliverAsync(pending, new ThumbnailResult { Error = Err("offline") });
     }
 }

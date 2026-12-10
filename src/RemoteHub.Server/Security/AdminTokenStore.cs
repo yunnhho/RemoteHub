@@ -43,10 +43,11 @@ public sealed class AdminTokenStore(TimeProvider clock)
 
     public void Revoke(string token) => _entries.TryRemove(Tokens.Hash(token), out _);
 
-    public void RevokeUser(int userId)
+    /// <summary>Revokes every token of the user except <paramref name="exceptHash"/> (the caller's own, on password change).</summary>
+    public void RevokeUser(int userId, string? exceptHash = null)
     {
         foreach (var (hash, e) in _entries)
-            if (e.UserId == userId) _entries.TryRemove(hash, out _);
+            if (e.UserId == userId && hash != exceptHash) _entries.TryRemove(hash, out _);
     }
 
     public void Sweep()

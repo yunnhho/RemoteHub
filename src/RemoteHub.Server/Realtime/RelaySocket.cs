@@ -14,7 +14,7 @@ public static class RelaySocket
     private static long _bytesRelayed;
     public static long BytesRelayed => Interlocked.Read(ref _bytesRelayed);
 
-    public static async Task HandleAsync(HttpContext ctx, SessionManager sessions, Audit audit, ILoggerFactory lf)
+    public static async Task HandleAsync(HttpContext ctx, SessionManager sessions, AdminTokenStore tokens, Audit audit, ILoggerFactory lf)
     {
         if (!ctx.WebSockets.IsWebSocketRequest || !Guid.TryParse(ctx.Request.Query["session_id"], out var sessionId))
         {
@@ -38,7 +38,7 @@ public static class RelaySocket
         var reason = agentSide ? "peer_disconnected" : "closed";
         try
         {
-            await PumpAsync(ctx, session, agentSide, conn, audit);
+            await PumpAsync(ctx, session, agentSide, conn, tokens, audit);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
         {
@@ -58,17 +58,21 @@ public static class RelaySocket
             return (s?.Id == sessionId ? s : null, true);
         }
         var me = await CurrentAdmin.AuthenticateAsync(ctx);
-        var owned = me is not null && sessions.Get(sessionId) is { } session && session.UserId == me.Id ? sessions.Get(sessionId) : null;
+        // Only the token that started the session may attach: logout/expiry of that token ends the session.
+        var owned = me is not null && sessions.Get(sessionId) is { } session && session.UserId == me.Id
+            && session.TokenHash == Tokens.Hash(me.Token) ? session : null;
         return (owned, false);
     }
 
-    private static async Task PumpAsync(HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, Audit audit)
+    private static async Task PumpAsync(HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, AdminTokenStore tokens, Audit audit)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(s.Ended.Token, ctx.RequestAborted);
         await s.Paired.Task.WaitAsync(cts.Token);
         var peer = s.PeerOf(agentSide)!;
         while (await conn.ReceiveAsync(cts.Token) is { } message)
         {
+            // Console activity in a session keeps its admin token alive (idle timeout); expiry is enforced by Housekeeping.
+            if (!agentSide) tokens.ValidateHash(s.TokenHash, touch: true);
             var (forward, entry) = RelayFilter.Inspect(s, agentSide, message);
             if (entry is not null) await audit.WriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail);
             if (!forward) continue;

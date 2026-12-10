@@ -39,8 +39,11 @@ public sealed class SessionManager(
         RelaySession s;
         lock (_startLock)
         {
-            if (SessionPolicy.IsBusy(ForDevice(deviceId), kind, mode)) return (null, "busy");
-            s = new RelaySession(Guid.NewGuid(), deviceId, console.UserId, console.Login, kind, mode, monitor, clock.GetUtcNow());
+            if (SessionPolicy.IsBusy(ForDevice(deviceId), console.UserId, kind, mode)) return (null, "busy");
+            s = new RelaySession(Guid.NewGuid(), deviceId, console.UserId, console.Login, kind, mode, monitor, clock.GetUtcNow())
+            {
+                TokenHash = console.TokenHash,
+            };
             _active[s.Id] = s;
         }
         lock (state) state.ActiveSessions.Add(s.Label);
@@ -131,6 +134,36 @@ public sealed class SessionManager(
 
     public Task EndForUserAsync(int userId, string reason) =>
         Task.WhenAll(_active.Values.Where(s => s.UserId == userId).ToList().Select(s => EndAsync(s, reason)));
+
+    /// <summary>Ends sessions whose admin token is no longer valid (logout, revoke, idle/absolute expiry) with "revoked".</summary>
+    public Task EndWithInvalidTokenAsync(AdminTokenStore tokens) =>
+        Task.WhenAll(_active.Values.Where(s => tokens.ValidateHash(s.TokenHash, touch: false) is null).ToList()
+            .Select(s => EndAsync(s, "revoked")));
+
+    /// <summary>
+    /// Re-checks every active session against the DB (user disabled/role/grants, device revoked/placement) and ends
+    /// those the user may no longer hold with "revoked". Call after any permission, role or scope change.
+    /// </summary>
+    public async Task ReauthorizeAsync()
+    {
+        var active = _active.Values.ToList();
+        if (active.Count == 0) return;
+        var userIds = active.Select(s => s.UserId).Distinct().ToList();
+        var deviceIds = active.Select(s => s.DeviceId).Distinct().ToList();
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var users = await db.AdminUsers.AsNoTracking().Include(u => u.Permissions)
+            .Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id);
+        var devices = await db.Devices.AsNoTracking().Where(d => deviceIds.Contains(d.Id) && !d.Revoked)
+            .Select(d => new { d.Id, d.SiteId, d.Site!.CustomerId }).ToDictionaryAsync(d => d.Id);
+        var revoked = active.Where(s =>
+        {
+            if (!users.TryGetValue(s.UserId, out var u) || u.Disabled || !devices.TryGetValue(s.DeviceId, out var d)) return true;
+            var grants = u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level));
+            var level = Rbac.Resolve(u.Role == Roles.Admin, grants, d.SiteId, d.CustomerId);
+            return SessionPolicy.Check(s.Kind, s.Mode, level) is not null;
+        }).ToList();
+        await Task.WhenAll(revoked.Select(s => EndAsync(s, "revoked")));
+    }
 
     /// <summary>Ends sessions whose two sides did not both attach within 60 s.</summary>
     public Task SweepAsync()

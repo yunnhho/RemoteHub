@@ -79,6 +79,7 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("RemoteHub:BootstrapAdminPassword", BootstrapPassword);
         builder.UseSetting("RemoteHub:DataProtectionKeysPath", Path.Combine(_workDir, "keys"));
         builder.UseSetting("RemoteHub:LoginRateLimitPerMinute", "1000");
+        builder.UseSetting("Updates:SpreadSeconds", "0");
         builder.UseSetting("Kestrel:Endpoints:Https:Url", $"https://127.0.0.1:{Port}");
         builder.UseSetting("Kestrel:Endpoints:Https:Certificate:Path", _pfxPath);
         builder.UseSetting("Kestrel:Endpoints:Https:Certificate:Password", PfxPassword);

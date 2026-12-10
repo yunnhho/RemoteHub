@@ -12,7 +12,7 @@ namespace RemoteHub.Server;
 /// </summary>
 public sealed class Housekeeping(
     Presence presence, Notifier notifier, SessionManager sessions, ConsoleRegistry consoles, AdminTokenStore tokens,
-    ThumbnailBroker thumbnails, OneTimeTokens<PendingTotp> pendingTotp, IDbContextFactory<AppDb> dbFactory,
+    ThumbnailBroker thumbnails, UserKicker kicker, OneTimeTokens<PendingTotp> pendingTotp, IDbContextFactory<AppDb> dbFactory,
     Audit audit, IConfiguration config, ILogger<Housekeeping> log) : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(5);
@@ -51,8 +51,7 @@ public sealed class Housekeeping(
         tokens.Sweep();
         thumbnails.Sweep();
         pendingTotp.Sweep();
-        foreach (var c in consoles.All.Where(c => tokens.ValidateHash(c.TokenHash, touch: false) is null))
-            await c.Conn.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.PolicyViolation, "token_expired");
+        await kicker.DropInvalidTokensAsync(); // expired/revoked admin tokens: close consoles, end their relay sessions
     }
 
     private async Task MinuteAsync()

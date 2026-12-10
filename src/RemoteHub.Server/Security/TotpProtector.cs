@@ -26,15 +26,7 @@ public static class Lockout
 
     public static bool IsLocked(AdminUser u, DateTimeOffset now) => u.LockedUntil is { } until && until > now;
 
-    /// <summary>Counts a failure; returns true when this failure locked the account.</summary>
-    public static bool RegisterFailure(AdminUser u, DateTimeOffset now)
-    {
-        u.FailedCount++;
-        if (u.FailedCount < MaxFailures) return false;
-        u.FailedCount = 0;
-        u.LockedUntil = now + Duration;
-        return true;
-    }
+    // Failures are counted atomically in the DB by AuthEndpoints.FailAsync.
 
     public static void RegisterSuccess(AdminUser u)
     {

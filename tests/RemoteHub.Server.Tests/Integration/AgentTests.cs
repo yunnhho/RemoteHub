@@ -5,8 +5,10 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 using RemoteHub.Protocol;
 using RemoteHub.Server.Realtime;
 using RemoteHub.Server.Security;
@@ -192,7 +194,10 @@ public class AgentTests(ServerFixture f)
 
         var dl = f.Client();
         dl.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Device", token);
-        (await dl.GetByteArrayAsync(update.DownloadPath)).Should().Equal(package);
+        var download = await dl.GetAsync(update.DownloadPath);
+        download.Content.Headers.ContentLength.Should().Be(package.Length);
+        download.Content.Headers.ContentType!.MediaType.Should().Be("application/x-msi");
+        (await download.Content.ReadAsByteArrayAsync()).Should().Equal(package);
         (await dl.GetAsync("/api/agent/releases/0.0.0/package")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await f.Client().GetAsync(update.DownloadPath)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
@@ -200,6 +205,33 @@ public class AgentTests(ServerFixture f)
         (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 0 })).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = -1 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await http.PutAsJsonAsync("/api/admin/releases/999999", new { rolloutPercent = 5 })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task OfferToAll_IsSpreadOverUpdatesSpreadSeconds()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (_, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+        await agent.SendAsync(MsgType.Heartbeat, Beat("0.0.1"));
+        var version = $"8.{Random.Shared.Next(1000, 9999)}.0";
+        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], "c2ln", "100"));
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        await agent.ExpectAsync(MsgType.UpdateAvailable); // the test host runs with Updates:SpreadSeconds = 0
+
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Updates:SpreadSeconds"] = "600" }).Build();
+        var push = new AgentPush(f.Get<IDbContextFactory<RemoteHub.Server.Data.AppDb>>(), f.Get<Presence>(), config, clock);
+        await push.OfferToAllAsync(); // returns without sending
+        await f.Get<AgentPush>().PushConfigToAllAsync();
+        (await agent.ReceiveAsync())!.Type.Should().Be(MsgType.AgentConfig, "the offer must wait for its random delay");
+
+        clock.Advance(TimeSpan.FromSeconds(601));
+        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().StartWith("8.");
+        await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 0 });
     }
 
     [Fact]

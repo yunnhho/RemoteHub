@@ -70,7 +70,8 @@ public class AuthTests(ServerFixture f)
 
         var res = await client.PostAsJsonAsync("/api/auth/login",
             new { login = u.Login, password = u.Password, totp = Totp.Code(u.Secret, Totp.StepAt(DateTimeOffset.UtcNow) + 1) });
-        (await res.Content.ReadFromJsonAsync<ErrorBody>())!.Error.Should().Be("locked");
+        // L2: a locked account answers like a wrong password (no account enumeration); the lock is in the audit log.
+        (await res.Content.ReadFromJsonAsync<ErrorBody>())!.Error.Should().Be("invalid_credentials");
 
         await using var db = f.Db();
         (await db.AuditLogs.CountAsync(a => a.Actor == u.Login && a.Action == "auth.locked")).Should().Be(1);
@@ -79,6 +80,28 @@ public class AuthTests(ServerFixture f)
         var admin = await f.CreateUserAsync(Roles.Admin);
         (await f.Client(admin.Token).PostAsync($"/api/admin/users/{u.Id}/unlock", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
         await f.LoginAsync(u, stepOffset: 1);
+    }
+
+    [Fact]
+    public async Task ConcurrentLogins_WithSameTotpCode_OnlyOneSucceeds()
+    {
+        var u = await f.CreateUserAsync(Roles.User);
+        var code = Totp.Code(u.Secret, Totp.StepAt(DateTimeOffset.UtcNow) + 1);
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+            f.Client().PostAsJsonAsync("/api/auth/login", new { login = u.Login, password = u.Password, totp = code })));
+        results.Count(r => r.StatusCode == HttpStatusCode.OK).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ConcurrentFailures_AreAllCounted_AndLockExactlyOnce()
+    {
+        var u = await f.CreateUserAsync(Roles.User);
+        var client = f.Client();
+        await Task.WhenAll(Enumerable.Range(0, Lockout.MaxFailures).Select(_ =>
+            client.PostAsJsonAsync("/api/auth/login", new { login = u.Login, password = "wrong-password" })));
+        await using var db = f.Db();
+        (await db.AdminUsers.FindAsync(u.Id))!.LockedUntil.Should().NotBeNull();
+        (await db.AuditLogs.CountAsync(a => a.Actor == u.Login && a.Action == "auth.locked")).Should().Be(1);
     }
 
     [Fact]

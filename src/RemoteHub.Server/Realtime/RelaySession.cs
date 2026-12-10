@@ -17,6 +17,8 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
     public SessionMode Mode { get; } = mode;
     public int Monitor { get; set; } = monitor;
     public DateTimeOffset CreatedAt { get; } = createdAt;
+    /// <summary>Hash of the admin token that started the session; the session lives only as long as that token.</summary>
+    public string TokenHash { get; init; } = "";
     public WsConn? ConsoleConn { get; private set; }
     public WsConn? AgentConn { get; private set; }
     public TaskCompletionSource Paired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,10 +55,20 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
 
 public static class SessionPolicy
 {
-    /// <summary>One STREAM control session per device; view and file sessions are unlimited.</summary>
-    public static bool IsBusy(IEnumerable<RelaySession> activeOnDevice, SessionKind kind, SessionMode mode) =>
-        kind == SessionKind.Stream && mode == SessionMode.Control &&
-        activeOnDevice.Any(s => !s.IsEnded && s.Kind == SessionKind.Stream && s.Mode == SessionMode.Control);
+    public const int MaxViewSessionsPerDevice = 8;
+    public const int MaxViewSessionsPerUserPerDevice = 2;
+
+    /// <summary>
+    /// One STREAM control session per device; STREAM view sessions are capped per device and per user on the device
+    /// (each one is a helper process on the agent). File sessions need control rights and are not capped.
+    /// </summary>
+    public static bool IsBusy(IEnumerable<RelaySession> activeOnDevice, int userId, SessionKind kind, SessionMode mode)
+    {
+        if (kind != SessionKind.Stream) return false;
+        var same = activeOnDevice.Where(s => !s.IsEnded && s.Kind == SessionKind.Stream && s.Mode == mode).ToList();
+        if (mode == SessionMode.Control) return same.Count > 0;
+        return same.Count >= MaxViewSessionsPerDevice || same.Count(s => s.UserId == userId) >= MaxViewSessionsPerUserPerDevice;
+    }
 
     /// <summary>Null when the request is allowed for <paramref name="level"/>, else an error code.</summary>
     public static string? Check(SessionKind kind, SessionMode mode, Security.AccessLevel level)

@@ -95,7 +95,8 @@ public static class AdminOrgEndpoints
         return Results.Created($"/api/admin/sites/{s.Id}", new { s.Id, s.CustomerId, s.Name });
     }
 
-    private static async Task<IResult> UpdateSiteAsync(int id, SiteRequest req, CurrentAdmin me, AppDb db, Audit audit, Presence presence)
+    private static async Task<IResult> UpdateSiteAsync(
+        int id, SiteRequest req, CurrentAdmin me, AppDb db, Audit audit, Presence presence, SessionManager sessions)
     {
         if (!Api.IsValidName(req.Name)) return Api.BadRequest("invalid_name");
         var s = await db.Sites.FindAsync(id);
@@ -106,6 +107,7 @@ public static class AdminOrgEndpoints
         if (await SaveOrConflictAsync(db, "name_taken") is { } err) return err;
         foreach (var deviceId in await db.Devices.Where(d => d.SiteId == id).Select(d => d.Id).ToListAsync())
             presence.UpdatePlacement(deviceId, id, s.CustomerId);
+        await sessions.ReauthorizeAsync();
         await audit.WriteAsync(me.Login, "admin.site.update", detail: new { s.Id, s.CustomerId, s.Name });
         return Results.Ok(new { s.Id, s.CustomerId, s.Name });
     }
@@ -123,7 +125,7 @@ public static class AdminOrgEndpoints
     }
 
     private static async Task<IResult> UpdateDeviceAsync(
-        Guid id, DeviceUpdateRequest req, CurrentAdmin me, AppDb db, Audit audit, Presence presence, Notifier notifier)
+        Guid id, DeviceUpdateRequest req, CurrentAdmin me, AppDb db, Audit audit, Presence presence, Notifier notifier, SessionManager sessions)
     {
         if (!Api.IsValidName(req.Name) || (req.Line?.Length ?? 0) > 100) return Api.BadRequest("invalid_name");
         var d = await db.Devices.FindAsync(id);
@@ -135,6 +137,7 @@ public static class AdminOrgEndpoints
         d.Line = req.Line?.Trim() ?? "";
         await db.SaveChangesAsync();
         presence.UpdatePlacement(id, site.Id, site.CustomerId);
+        await sessions.ReauthorizeAsync();
         await notifier.DeviceChangedAsync(id);
         await audit.WriteAsync(me.Login, "admin.device.update", id, new { d.Name, d.SiteId, d.Line });
         return Results.Ok(new { d.Id, d.Name, d.SiteId, d.Line });

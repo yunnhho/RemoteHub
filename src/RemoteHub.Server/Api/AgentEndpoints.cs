@@ -1,3 +1,4 @@
+using System.Data;
 using Google.Protobuf;
 using Microsoft.EntityFrameworkCore;
 using RemoteHub.Protocol;
@@ -52,11 +53,35 @@ public static class AgentEndpoints
         return Results.Ok(new EnrollResponse(device.Id, token));
     }
 
+    /// <summary>Streams the MSI straight from the varbinary column (SequentialAccess) instead of loading it into memory.</summary>
     private static async Task<IResult> DownloadPackageAsync(string version, HttpContext ctx, AppDb db)
     {
         if (await DeviceAuth.FindAsync(db, ctx) is null) return Api.Error(401, "unauthorized");
-        var package = await db.AgentReleases.Where(r => r.Version == version).Select(r => r.Package).FirstOrDefaultAsync();
-        return package is null ? Api.NotFound() : Results.Bytes(package, "application/x-msi", $"RemoteHub.Agent-{version}.msi");
+        var release = await db.AgentReleases.Where(r => r.Version == version).Select(r => new { r.Id, r.Size }).FirstOrDefaultAsync();
+        if (release is null) return Api.NotFound();
+        ctx.Response.ContentLength = release.Size;
+        return Results.Stream(async body =>
+        {
+            var conn = db.Database.GetDbConnection();
+            await db.Database.OpenConnectionAsync(ctx.RequestAborted);
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT Package FROM AgentReleases WHERE Id = @id";
+                var p = cmd.CreateParameter();
+                p.ParameterName = "@id";
+                p.Value = release.Id;
+                cmd.Parameters.Add(p);
+                await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess | CommandBehavior.SingleRow, ctx.RequestAborted);
+                if (!await reader.ReadAsync(ctx.RequestAborted)) return;
+                await using var package = reader.GetStream(0);
+                await package.CopyToAsync(body, ctx.RequestAborted);
+            }
+            finally
+            {
+                await db.Database.CloseConnectionAsync();
+            }
+        }, "application/x-msi", $"RemoteHub.Agent-{version}.msi");
     }
 
     private static async Task<IResult> UploadThumbnailsAsync(HttpContext ctx, ThumbnailBroker broker)
@@ -80,10 +105,10 @@ public static class AgentEndpoints
         }
         catch (InvalidProtocolBufferException)
         {
-            await ThumbnailBroker.DeliverAsync(pending, new ThumbnailResult { Error = new Error { Code = "bad_upload", Message = "썸네일 형식 오류" } });
+            await broker.DeliverAsync(pending, new ThumbnailResult { Error = new Error { Code = "bad_upload", Message = "썸네일 형식 오류" } });
             return Api.BadRequest("invalid_payload");
         }
-        await ThumbnailBroker.DeliverAsync(pending, result);
+        await broker.DeliverAsync(pending, result);
         return Results.NoContent();
     }
 }

@@ -55,23 +55,36 @@ public class RolloutTests
 
 public class SessionPolicyTests
 {
-    private static RelaySession S(SessionKind kind, SessionMode mode) =>
-        new(Guid.NewGuid(), Guid.NewGuid(), 1, "kim", kind, mode, 0, DateTimeOffset.UtcNow);
+    private static RelaySession S(SessionKind kind, SessionMode mode, int userId = 1) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), userId, "kim", kind, mode, 0, DateTimeOffset.UtcNow);
 
     [Fact]
     public void SecondStreamControl_IsBusy()
     {
-        SessionPolicy.IsBusy([S(SessionKind.Stream, SessionMode.Control)], SessionKind.Stream, SessionMode.Control).Should().BeTrue();
+        SessionPolicy.IsBusy([S(SessionKind.Stream, SessionMode.Control)], 2, SessionKind.Stream, SessionMode.Control).Should().BeTrue();
     }
 
     [Fact]
-    public void ViewAndFileSessions_AreNeverBusy()
+    public void ViewAndFileSessions_AreNotBusy_BelowTheCaps()
     {
         var existing = new[] { S(SessionKind.Stream, SessionMode.Control) };
-        SessionPolicy.IsBusy(existing, SessionKind.Stream, SessionMode.View).Should().BeFalse();
-        SessionPolicy.IsBusy(existing, SessionKind.File, SessionMode.Control).Should().BeFalse();
+        SessionPolicy.IsBusy(existing, 1, SessionKind.Stream, SessionMode.View).Should().BeFalse();
+        SessionPolicy.IsBusy(existing, 1, SessionKind.File, SessionMode.Control).Should().BeFalse();
         SessionPolicy.IsBusy([S(SessionKind.Stream, SessionMode.View), S(SessionKind.File, SessionMode.Control)],
-            SessionKind.Stream, SessionMode.Control).Should().BeFalse();
+            1, SessionKind.Stream, SessionMode.Control).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ViewSessions_AreCappedPerUserAndPerDevice()
+    {
+        var mine = Enumerable.Range(0, SessionPolicy.MaxViewSessionsPerUserPerDevice).Select(_ => S(SessionKind.Stream, SessionMode.View, 1)).ToList();
+        SessionPolicy.IsBusy(mine, 1, SessionKind.Stream, SessionMode.View).Should().BeTrue();
+        SessionPolicy.IsBusy(mine, 2, SessionKind.Stream, SessionMode.View).Should().BeFalse();
+
+        var full = Enumerable.Range(0, SessionPolicy.MaxViewSessionsPerDevice).Select(i => S(SessionKind.Stream, SessionMode.View, 100 + i)).ToList();
+        SessionPolicy.IsBusy(full, 1, SessionKind.Stream, SessionMode.View).Should().BeTrue();
+        full[0].MarkEnded();
+        SessionPolicy.IsBusy(full, 1, SessionKind.Stream, SessionMode.View).Should().BeFalse();
     }
 
     [Fact]
@@ -80,7 +93,7 @@ public class SessionPolicyTests
         var ended = S(SessionKind.Stream, SessionMode.Control);
         ended.MarkEnded().Should().BeTrue();
         ended.MarkEnded().Should().BeFalse();
-        SessionPolicy.IsBusy([ended], SessionKind.Stream, SessionMode.Control).Should().BeFalse();
+        SessionPolicy.IsBusy([ended], 1, SessionKind.Stream, SessionMode.Control).Should().BeFalse();
     }
 
     [Theory]
@@ -248,12 +261,10 @@ public class PresenceTests
 public class LockoutAndCodeTests
 {
     [Fact]
-    public void FifthFailure_Locks_ForFifteenMinutes()
+    public void Lock_LastsFifteenMinutes()
     {
-        var u = new AdminUser();
         var now = DateTimeOffset.UtcNow;
-        for (var i = 0; i < 4; i++) Lockout.RegisterFailure(u, now).Should().BeFalse();
-        Lockout.RegisterFailure(u, now).Should().BeTrue();
+        var u = new AdminUser { LockedUntil = now + Lockout.Duration };
         Lockout.IsLocked(u, now.AddMinutes(14)).Should().BeTrue();
         Lockout.IsLocked(u, now.AddMinutes(15)).Should().BeFalse();
         Lockout.RegisterSuccess(u);
@@ -272,18 +283,40 @@ public class LockoutAndCodeTests
 
 public class ThumbnailBrokerTests
 {
+    private static ConsoleClient Console(int id) =>
+        new(id, "kim", false, [], "h", new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+
     [Fact]
     public async Task NoUpload_Within20s_YieldsTimeoutError_AndTokenIsDead()
     {
         var clock = new FakeTimeProvider();
         var broker = new ThumbnailBroker(clock);
-        var conn = new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true }));
-        var pending = new PendingThumbnail("r1", Guid.NewGuid(), new ConsoleClient(1, "kim", false, [], "h", conn));
-        var token = broker.Register(pending);
+        var device = Guid.NewGuid();
+        var (pending, token) = broker.Join(device, "r1", Console(1));
+        token.Should().NotBeNull();
         clock.Advance(TimeSpan.FromSeconds(21));
         await Task.Delay(100);
         broker.Take(token).Should().BeNull();
-        pending.Complete().Should().BeFalse("the timeout already answered the console");
+        pending.Complete().Should().BeNull("the timeout already answered the console");
+        broker.Join(device, "r2", Console(1)).UploadToken.Should().NotBeNull("a new request may go out after the answer");
         broker.Sweep();
+    }
+
+    [Fact]
+    public async Task ConcurrentRequests_ShareOneAgentRequest_AndAllGetTheAnswer()
+    {
+        var broker = new ThumbnailBroker(new FakeTimeProvider());
+        var device = Guid.NewGuid();
+        var (first, token) = broker.Join(device, "r1", Console(1));
+        for (var i = 0; i < 50; i++)
+        {
+            var (shared, again) = broker.Join(device, "x" + i, Console(2));
+            again.Should().BeNull();
+            shared.Should().BeSameAs(first);
+        }
+        broker.Join(Guid.NewGuid(), "other", Console(1)).UploadToken.Should().NotBeNull("other devices are independent");
+        broker.Take(token).Should().BeSameAs(first);
+        (await broker.DeliverAsync(first, new ThumbnailResult())).Should().BeTrue();
+        (await broker.DeliverAsync(first, new ThumbnailResult())).Should().BeFalse();
     }
 }

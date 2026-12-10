@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -34,10 +35,12 @@ public static class Rollout
 }
 
 /// <summary>Server → agent pushes: AgentConfig (on connect / settings change) and UpdateAvailable.</summary>
-public sealed class AgentPush(IDbContextFactory<AppDb> dbFactory, Presence presence)
+public sealed class AgentPush(IDbContextFactory<AppDb> dbFactory, Presence presence, IConfiguration config, TimeProvider clock)
 {
     public const string ProtectionHashKey = "AgentProtectionPasswordHash";
     public const int HeartbeatIntervalSec = 10;
+    /// <summary>Default for <c>Updates:SpreadSeconds</c>: release offers to all agents are spread over this window.</summary>
+    public const int DefaultUpdateSpreadSeconds = 600;
 
     public async Task<AgentConfig> BuildConfigAsync()
     {
@@ -73,50 +76,114 @@ public sealed class AgentPush(IDbContextFactory<AppDb> dbFactory, Presence prese
         });
     }
 
+    /// <summary>
+    /// Offers to every online agent, each after a random delay in 0..Updates:SpreadSeconds so the fleet does not
+    /// download the package at once. Returns without waiting for delayed offers (0 = send now).
+    /// </summary>
     public async Task OfferToAllAsync()
     {
         var releases = await LoadReleasesAsync();
-        await Task.WhenAll(presence.All.Where(s => s.Online).Select(s => OfferAsync(s, releases)));
+        var spread = config.GetValue("Updates:SpreadSeconds", DefaultUpdateSpreadSeconds);
+        var online = presence.All.Where(s => s.Online).ToList();
+        if (spread <= 0)
+        {
+            await Task.WhenAll(online.Select(s => OfferAsync(s, releases)));
+            return;
+        }
+        foreach (var s in online) _ = OfferLaterAsync(s, releases, TimeSpan.FromSeconds(Random.Shared.NextDouble() * spread));
+    }
+
+    private async Task OfferLaterAsync(DeviceState state, List<ReleaseInfo> releases, TimeSpan delay)
+    {
+        await Task.Delay(delay, clock);
+        await OfferAsync(state, releases); // re-reads the connection and version at send time
     }
 }
 
-public sealed class PendingThumbnail(string requestId, Guid deviceId, ConsoleClient console)
+/// <summary>The one in-flight thumbnail request of a device and every console request waiting for its answer.</summary>
+public sealed class PendingThumbnail(Guid deviceId)
 {
-    private int _done;
-    public string RequestId { get; } = requestId;
+    private readonly List<(string RequestId, ConsoleClient Console)> _waiters = [];
+    private bool _done;
     public Guid DeviceId { get; } = deviceId;
-    public ConsoleClient Console { get; } = console;
-    public bool Complete() => Interlocked.Exchange(ref _done, 1) == 0;
+
+    /// <summary>Adds a waiter; returns its position (1 = first, it sends the agent request), 0 when already answered.</summary>
+    public int Join(string requestId, ConsoleClient console)
+    {
+        lock (_waiters)
+        {
+            if (_done) return 0;
+            _waiters.Add((requestId, console));
+            return _waiters.Count;
+        }
+    }
+
+    /// <summary>The waiters to answer; null when already answered.</summary>
+    public IReadOnlyList<(string RequestId, ConsoleClient Console)>? Complete()
+    {
+        lock (_waiters)
+        {
+            if (_done) return null;
+            _done = true;
+            return [.. _waiters];
+        }
+    }
 }
 
-/// <summary>Thumbnail requests (CO-02): one-time upload token per request, 20 s answer deadline.</summary>
+/// <summary>
+/// Thumbnail requests (CO-02): at most one agent request (= one helper process) per device at a time; concurrent
+/// console requests share its answer. One-time upload token per agent request, 20 s answer deadline.
+/// </summary>
 public sealed class ThumbnailBroker(TimeProvider clock)
 {
     public static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(20);
     private readonly Security.OneTimeTokens<PendingThumbnail> _tokens = new(clock, TimeSpan.FromSeconds(60));
+    private readonly ConcurrentDictionary<Guid, PendingThumbnail> _byDevice = new();
 
-    public string Register(PendingThumbnail pending)
+    /// <summary>
+    /// Joins the device's in-flight request, or starts one. UploadToken is non-null only for a new request, which the
+    /// caller must forward to the agent.
+    /// </summary>
+    public (PendingThumbnail Pending, string? UploadToken) Join(Guid deviceId, string requestId, ConsoleClient console)
     {
-        var token = _tokens.Issue(pending);
-        _ = TimeoutAsync(pending);
-        return token;
+        while (true)
+        {
+            var p = _byDevice.GetOrAdd(deviceId, id => new PendingThumbnail(id));
+            var position = p.Join(requestId, console);
+            if (position == 0)
+            {
+                _byDevice.TryRemove(KeyValuePair.Create(deviceId, p)); // answered just now: start a fresh one
+                continue;
+            }
+            if (position > 1) return (p, null);
+            var token = _tokens.Issue(p);
+            _ = TimeoutAsync(p);
+            return (p, token);
+        }
     }
 
     private async Task TimeoutAsync(PendingThumbnail p)
     {
         await Task.Delay(AnswerTimeout, clock);
-        _tokens.RemoveWhere(x => ReferenceEquals(x, p));
         await DeliverAsync(p, new ThumbnailResult { Error = new Error { Code = "timeout", Message = "썸네일 응답 시간 초과" } });
     }
 
     public PendingThumbnail? Take(string? token) => _tokens.Take(token);
 
-    public static async Task<bool> DeliverAsync(PendingThumbnail p, ThumbnailResult result)
+    /// <summary>Answers every waiting console (each with its own request id). False when already answered.</summary>
+    public async Task<bool> DeliverAsync(PendingThumbnail p, ThumbnailResult result)
     {
-        if (!p.Complete()) return false;
-        result.RequestId = p.RequestId;
-        result.DeviceId = p.DeviceId.ToString();
-        await p.Console.Conn.TrySendAsync(Channel.Control, MsgType.ThumbnailResult, result);
+        var waiters = p.Complete();
+        if (waiters is null) return false;
+        _byDevice.TryRemove(KeyValuePair.Create(p.DeviceId, p));
+        _tokens.RemoveWhere(x => ReferenceEquals(x, p));
+        await Task.WhenAll(waiters.Select(w =>
+        {
+            var r = result.Clone();
+            r.RequestId = w.RequestId;
+            r.DeviceId = p.DeviceId.ToString();
+            return w.Console.Conn.TrySendAsync(Channel.Control, MsgType.ThumbnailResult, r);
+        }));
         return true;
     }
 

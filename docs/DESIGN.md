@@ -8,7 +8,7 @@ PRD: `RemoteHub PRD.md`. 이 문서는 Server / Agent / Console 구현이 서로
 | --- | --- |
 | DB | SQL Server (개발: `.\SQLEXPRESS`, Windows 인증), EF Core 10 마이그레이션 |
 | 코덱 | MVP는 `jpeg-tiles` (변경 블록만 JPEG). `Frame.codec`으로 H.264 확장 여지 |
-| 동시 접속 | 같은 PC에 제어 세션 1개만 (두 번째 제어 요청은 `busy`), 보기 세션은 여러 개 허용 |
+| 동시 접속 | 같은 PC에 제어 세션 1개만 (두 번째 제어 요청은 `busy`), 보기 세션은 PC당 최대 8개·사용자당 PC별 최대 2개 (넘으면 `busy`) |
 | 접속 배너 | 끌 수 없음 |
 | 업데이트 서명 | 코드서명 인증서 없음 → 자체 RSA 키. Agent에 공개키 내장, `tools/sign-package.ps1`로 서명 |
 | TLS | 개발용 자체서명 인증서(`tools/dev-cert.ps1`), 클라이언트는 인증서 SHA-256 지문(DER 전체, hex 대문자) pinning |
@@ -51,8 +51,8 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | --- | --- | --- |
 | POST | `/api/auth/login` | `{login,password,totp?}` → `{token?, totpSetupRequired, totpSetupUri?, pendingToken?, login, role, mustChangePassword}`. TOTP 미등록이면 `pendingToken`+`totpSetupUri` 반환, TOTP 필요한데 없으면 401 `totp_required` |
 | POST | `/api/auth/totp/confirm` | `{pendingToken, code}` → 로그인과 같은 형태 (`token`, `login`, `role`, `mustChangePassword` 포함) |
-| POST | `/api/auth/logout` | |
-| POST | `/api/auth/change-password` | `{currentPassword,newPassword}` |
+| POST | `/api/auth/logout` | 토큰 폐기 + 그 토큰으로 연 원격 세션 종료(`SessionEnd{reason:"revoked"}`) |
+| POST | `/api/auth/change-password` | `{currentPassword,newPassword}`. 성공 시 현재 토큰을 뺀 그 사용자의 다른 토큰 전부 폐기 + 그 토큰들의 원격 세션 종료(`revoked`) |
 | GET | `/api/tree` | `[{id,name,sites:[{id,name,lines:[string]}]}]` 권한 범위만 |
 | GET | `/api/devices` | `[DeviceDto]` 권한 범위만, 실시간 상태 포함 |
 | GET | `/api/devices/{id}` | `DeviceDto` |
@@ -86,7 +86,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 ### JSON 응답 형태 (관리 API, E2E 테스트로 확정)
 
-- 오류: 항상 `{ "error": "<code>", "message": "..." }`. 주요 code: 401 `unauthorized`·`invalid_credentials`·`invalid_totp`·`totp_required`·`locked`·`invalid_pending_token`, 403 `password_change_required`(허용: `/api/me`, `/api/auth/logout`, `/api/auth/change-password`)·`forbidden`, 400 `weak_password`(10자 미만)·`invalid_*`, 404 `not_found`, 409 `name_taken`·`login_taken`·`has_children`·`version_exists`.
+- 오류: 항상 `{ "error": "<code>", "message": "..." }`. 주요 code: 401 `unauthorized`·`invalid_credentials`·`invalid_totp`·`totp_required`·`invalid_pending_token` (잠긴 계정의 로그인도 `invalid_credentials`로 응답 — 계정 존재 여부 노출 방지. 잠금은 감사 `auth.locked`와 `GET /api/admin/users`의 `locked`로 확인. `locked`는 `/api/auth/totp/confirm`에서만 사용), 403 `password_change_required`(허용: `/api/me`, `/api/auth/logout`, `/api/auth/change-password`)·`forbidden`, 400 `weak_password`(10자 미만)·`invalid_*`, 404 `not_found`, 409 `name_taken`·`login_taken`·`has_children`·`version_exists`.
 - id 타입: customer·site·user·enrollCode·release·audit = 정수, device·session = GUID 문자열. (Console은 모두 문자열로 보관하고 숫자처럼 보이는 id는 요청 본문에 숫자로 보냄. 서버는 웹 기본값이라 `"5"`도 수용)
 - `GET /api/admin/customers` → `[{id,name}]`, POST(201)/PUT → `{id,name}`
 - `GET /api/admin/sites` → `[{id,customerId,name}]`, POST(201)/PUT → 같은 형태
@@ -132,12 +132,13 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 ### 원격 세션 (CO-02/03, SV-05)
 1. Console → `/ws/console` `SessionRequest{device_id, kind=STREAM, mode, monitor}`.
-2. 서버: 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
-3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --token <agent_token> --monitor <n> --mode control|view --admin <login>`. 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
-4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결. 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`.
+2. 서버: 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`)·보기 세션 상한(PC당 8, 사용자당 PC별 2 → `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
+3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --token <agent_token> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
+4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결 (Console은 세션을 요청한 것과 같은 Bearer 토큰이어야 함). 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`. Console 쪽 relay 메시지는 그 토큰의 idle 타이머를 연장함.
 5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입과 파일(3xx) 메시지 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
 6. 한쪽이 끊기면 다른 쪽도 닫고 Session.ended_at 기록, 감사 `session.end`, Control로 `SessionEnd` 통지.
 7. Helper: 시작 시 `MonitorList`, 이후 `Frame`. 커서는 프레임에 그려 넣음(별도 메시지 없음). 첫 프레임과 `request_key_frame`/모니터 전환 시 key frame.
+8. 권한 회수: 권한·역할 변경, 사용자 비활성화, 장비의 사이트 이동, 사이트의 고객사 이동 직후 서버가 진행 중인 세션을 다시 판정해 더 이상 허용되지 않는 세션(FILE 포함)을 `revoked`로 종료. 세션을 연 관리자 토큰이 로그아웃·비밀번호 변경·만료(idle 30분/절대 12시간)로 무효가 되면 5초 주기 정리에서 `revoked`로 종료(만료도 `timeout`이 아닌 `revoked`).
 
 ### 특수키·전원 (CO-04, CO-06)
 - Win, Alt+Tab 등은 Console이 `KeyEvent` 시퀀스로 보냄. Ctrl+Alt+Del은 Control `SasRequest` → 서버(control 권한 검사, 감사 `device.sas`) → Agent 서비스가 `SendSAS(FALSE)` (설치 시 `SoftwareSASGeneration=1` 정책 레지스트리 설정).
@@ -145,7 +146,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 - 재부팅 후 자동 재접속: Console 뷰어는 reboot 명령을 보낸 뒤 세션 종료를 받으면 "재접속 대기" 상태로 장비 online 전환(DeviceStatus push)을 기다렸다가 같은 mode/monitor로 SessionRequest 재전송 (최대 10분).
 
 ### 썸네일 (CO-02)
-Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급해 Agent에 전달 → 서비스가 Helper를 `--thumbnails --server --pin --token --request <id> --max-width <n>`로 실행 → Helper가 모니터별 JPEG를 `/api/agent/thumbnails`로 POST → 서버가 요청한 Console에 `ThumbnailResult` push. 20초 안에 안 오면 서버가 error로 응답.
+Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급해 Agent에 전달 → 서비스가 Helper를 `--thumbnails --server --pin --token --request <id> --max-width <n> --proxy <url|"">`로 실행(썸네일 Helper는 동시에 1개만: 실행 중이면 새 요청은 로그만 남기고 버림 → 서버 20초 timeout) → Helper가 모니터별 JPEG를 `/api/agent/thumbnails`로 POST → 서버가 요청한 Console에 `ThumbnailResult` push. 20초 안에 안 오면 서버가 error로 응답. 장비당 진행 중인 Agent 요청은 1개뿐: 그 사이 들어온 요청(다른 Console 포함)은 Agent로 보내지 않고 같은 결과를 각자의 `request_id`로 받음(`max_width`는 첫 요청 값).
 
 ### 파일 (FT-01, FT-02, SV-06)
 - `SessionRequest{kind=FILE, mode=CONTROL}` (control 권한 필요) → Agent 서비스가 직접 `/ws/relay`에 Session 토큰으로 연결 (서비스 = SYSTEM 권한으로 파일 처리).
@@ -156,11 +157,15 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path).
 
 ### 자동 업데이트 (AG-06)
-서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. Agent는 다운로드 → SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → `msiexec /i <msi> /qn /norestart` 실행(서비스가 MSI에 의해 재시작됨). 실패는 로그만, 다음 연결 때 재시도.
+서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. 릴리스 변경 시 전체 발송은 Agent마다 0~`Updates:SpreadSeconds`(기본 600, 0 = 즉시)초 무작위 지연으로 분산. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패는 로그만, 다음 연결 때 재시도. 서비스 시작 시 마커와 `updates\`를 정리.
 
 ### 종료·제거 보호 (AG-07)
 - 트레이 메뉴엔 종료 없음. 서비스는 SCM DACL로 Administrators의 stop 권한 제거(SYSTEM만 stop).
-- 제거: ARP의 제거 버튼 숨김(`ARPNOREMOVE`). `msiexec /x … UNINSTALL_PASSWORD=<pw>` 일 때만 custom action이 `RemoteHub.Agent.Service.exe --verify-password <pw>` 종료코드로 검증. 해시는 AgentConfig로 받은 값을 로컬 보관, 미설정이면 제거 허용.
+- 제거: ARP의 제거 버튼 숨김(`ARPNOREMOVE`). 모든 전체 제거(`REMOVE="ALL"`, 메이저 업그레이드의 구버전 제거 포함)에서 custom action이 `RemoteHub.Agent.Service.exe --verify-password "[UPGRADINGPRODUCTCODE]" "[UNINSTALL_PASSWORD]"` 종료코드로 검증.
+  - 비밀번호는 마지막 인자이고 exe가 argv가 아닌 원본 명령줄에서 마지막 따옴표까지 그대로 읽음 → 따옴표·끝 역슬래시 포함 비밀번호도 안전.
+  - `UPGRADINGPRODUCTCODE`는 public property라 `msiexec /x {PC} UPGRADINGPRODUCTCODE=…`로 누구나 넣을 수 있음 → 비밀번호 면제는 "GUID 형식 + 서비스가 직접 시작한 업데이트(`upgrade.pending`, 30분 이내)"일 때만. 관리자가 수동으로 새 MSI를 `msiexec /i` 하는 업그레이드는 보호된 장비에서 실패하므로, 먼저 `msiexec /x … UNINSTALL_PASSWORD=<pw>`로 제거 후 새로 설치(`%ProgramData%\RemoteHub`는 남으므로 재등록 불필요).
+  - `protect.dat`은 AgentConfig를 받을 때마다 항상 기록(해시 또는 보호 없음 표식 `none`). device.dat(등록됨)이 있는데 protect.dat이 없으면 변조로 보고 제거 거부(fail-closed). 미등록 장비는 제거 허용.
+  - 한계: 이 보호는 **로컬 관리자에 대해서는 best-effort**. 관리자는 데이터 폴더를 직접 고치거나(마커·protect.dat 위조), 같은 UpgradeCode의 MSI를 만들거나, 소유권을 가져와 서비스를 지울 수 있음. 목적은 실수·일반 사용자에 의한 제거 방지.
 
 ### 보안 (SV-01, SV-02)
 - 비밀번호: PBKDF2-SHA256 210,000회, 형식 `pbkdf2-sha256$<iter>$<salt>$<hash>` (Agent 보호 비밀번호도 동일 형식 → Agent에도 검증 코드 필요).
@@ -175,9 +180,15 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 `auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.monitor_switch`, `device.power`, `device.sas`, `file.upload`, `file.download`, `file.complete`, `file.op`, `admin.*`(관리 변경 전부: `admin.customer.create` 등), `device.enroll`, `device.revoke`.
 
 ## Agent 로컬 파일
+- `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.
+- 파일 쓰기는 같은 폴더의 예측 불가 임시 이름(`<name>.<guid>.tmp`, CreateNew) → `File.Replace`/`Move`.
+- `serverUrl`은 https만 허용(MSI `SERVER_URL`가 http면 설치 실패, Helper도 `--server` https만). 프록시 URL은 http 가능(TLS는 CONNECT 터널 안).
+- MSI public property 중 `CERT_PIN`, `ENROLL_CODE`, `UNINSTALL_PASSWORD`는 Hidden(로그에 값 미기록).
 - `%ProgramData%\RemoteHub\agent.json`: `{serverUrl, certPin, enrollCode?}`
 - `%ProgramData%\RemoteHub\device.dat`: DPAPI(LocalMachine) 암호화 `{deviceId, deviceToken}`
-- `%ProgramData%\RemoteHub\protect.dat`: 보호 비밀번호 해시
+- `%ProgramData%\RemoteHub\protect.dat`: 보호 비밀번호 해시 또는 `none`(보호 없음)
+- `%ProgramData%\RemoteHub\upgrade.pending`: 서비스가 시작한 업데이트 표식(제거 비밀번호 면제용, 30분 유효, 서비스 시작 시 삭제)
+- `%ProgramData%\RemoteHub\updates\<guid>\`: 업데이트 MSI 임시 폴더
 - `%ProgramData%\RemoteHub\logs\`: 일자별 로그, 7일 보관
 - 설치 경로 `%ProgramFiles%\RemoteHub Agent\` (x86 OS는 x86 MSI)
 - 서비스 이름 `RemoteHubAgent`, LocalSystem, 자동 시작, 실패 시 재시작

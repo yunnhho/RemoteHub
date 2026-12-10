@@ -185,6 +185,8 @@ public class SessionRelayTests(ServerFixture f)
         var forwarded = (await s.Agent.ExpectAsync(MsgType.ThumbnailRequest)).Unpack(ThumbnailRequest.Parser);
         forwarded.MaxWidth.Should().Be(320);
         forwarded.UploadToken.Should().NotBeEmpty();
+        // M2: a second request while one is in flight does not reach the agent; it shares the pending answer.
+        await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "th1b", DeviceId = s.DeviceId.ToString() });
 
         var http = f.Client();
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Session", forwarded.UploadToken);
@@ -198,6 +200,9 @@ public class SessionRelayTests(ServerFixture f)
         result.RequestId.Should().Be("th1");
         result.DeviceId.Should().Be(s.DeviceId.ToString());
         result.Thumbnails.Should().ContainSingle();
+        var shared = (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser);
+        shared.RequestId.Should().Be("th1b");
+        shared.Thumbnails.Should().ContainSingle();
 
         await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "th2", DeviceId = Guid.NewGuid().ToString() });
         (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser).Error.Code.Should().Be("not_found");

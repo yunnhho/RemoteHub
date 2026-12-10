@@ -181,8 +181,8 @@ public sealed class LoginAndAdminTests(E2EServer server)
         using (var anon = server.Api(token: ""))
         {
             var locked = await FluentActions.Awaiting(() => anon.LoginAsync(login, "operator-pass-1", null)).Should().ThrowAsync<ApiException>();
-            locked.Which.Code.Should().Be("locked");
-            locked.Which.Message.Should().Contain("잠겨");
+            // A locked account answers like a wrong password (no account enumeration); the list above shows the lock.
+            locked.Which.Code.Should().Be("invalid_credentials");
         }
         vm.SelectedUser = vm.Users.Single(u => u.Login == login);
         await TestUtil.Eventually(() => !vm.IsBusy, "permissions load");

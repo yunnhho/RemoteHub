@@ -69,7 +69,7 @@ public static partial class AdminUserEndpoints
         u.Disabled = req.Disabled;
         await db.SaveChangesAsync();
         if (u.Disabled) await kicker.KickAsync(u.Id);
-        else kicker.Refresh(u);
+        else await kicker.RefreshAsync(u);
         await audit.WriteAsync(me.Login, "admin.user.update", detail: new { u.Id, u.Login, u.Role, u.Disabled });
         return Results.Ok(new { u.Id, u.Login, u.Role, u.Disabled });
     }
@@ -127,7 +127,7 @@ public static partial class AdminUserEndpoints
         u.Permissions.Clear();
         u.Permissions.AddRange(grants.Select(g => new Permission { Scope = g.Scope, ScopeId = g.ScopeId, Level = g.Level }));
         await db.SaveChangesAsync();
-        kicker.Refresh(u);
+        await kicker.RefreshAsync(u);
         await audit.WriteAsync(me.Login, "admin.user.permissions", detail: new { u.Id, u.Login, permissions = grants });
         return Results.Ok(grants.Select(g => new PermissionDto(g.Scope, g.ScopeId, g.Level)));
     }
@@ -143,7 +143,8 @@ public sealed class UserKicker(AdminTokenStore tokens, ConsoleRegistry consoles,
         await Task.WhenAll(consoles.ForUser(userId).Select(c => c.Conn.CloseAsync(WebSocketCloseStatus.PolicyViolation, "revoked")));
     }
 
-    public void Refresh(AdminUser u)
+    /// <summary>Applies new role/grants to open consoles and ends relay sessions they no longer allow.</summary>
+    public async Task RefreshAsync(AdminUser u)
     {
         var grants = u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)).ToList();
         foreach (var c in consoles.ForUser(u.Id))
@@ -151,5 +152,14 @@ public sealed class UserKicker(AdminTokenStore tokens, ConsoleRegistry consoles,
             c.IsAdmin = u.Role == Roles.Admin;
             c.Grants = grants;
         }
+        await sessions.ReauthorizeAsync();
+    }
+
+    /// <summary>Ends relay sessions and closes consoles whose admin token is no longer valid (logout, password change, expiry).</summary>
+    public async Task DropInvalidTokensAsync()
+    {
+        await sessions.EndWithInvalidTokenAsync(tokens);
+        await Task.WhenAll(consoles.All.Where(c => tokens.ValidateHash(c.TokenHash, touch: false) is null)
+            .Select(c => c.Conn.CloseAsync(WebSocketCloseStatus.PolicyViolation, "token_expired")));
     }
 }
