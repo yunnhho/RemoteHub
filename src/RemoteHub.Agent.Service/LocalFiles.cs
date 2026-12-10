@@ -86,6 +86,14 @@ namespace RemoteHub.Agent.Service
             AtomicWrite(path, Encoding.UTF8.GetBytes(Json.Serialize(d)));
         }
 
+        /// <summary>MSI helper: writes agent.json from installer properties. Empty serverUrl keeps an existing file (upgrade). Returns false when nothing was written.</summary>
+        public static bool WriteConfig(string path, string serverUrl, string certPin, string enrollCode, string proxy)
+        {
+            if (string.IsNullOrWhiteSpace(serverUrl)) return false;
+            new AgentSettings { ServerUrl = serverUrl.Trim(), CertPin = certPin, EnrollCode = enrollCode, Proxy = proxy }.Save(path);
+            return true;
+        }
+
         /// <summary>https://host:port + "/ws/agent" → wss://host:port/ws/agent</summary>
         public Uri WsUri(string pathAndQuery)
         {

@@ -1,0 +1,27 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <Platforms>x64;x86</Platforms>
+    <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
+    <OutputName>RemoteHubAgent-$(Platform)</OutputName>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.0</ProductVersion>
+    <Culture>ko-KR</Culture>
+    <SuppressValidation>true</SuppressValidation>
+    <StageDir>$(MSBuildProjectDirectory)\obj\stage\</StageDir>
+    <DefineConstants>$(DefineConstants);ProductVersion=$(ProductVersion);StageDir=$(StageDir)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <!-- Build Service + Helper (Release/net48, AnyCPU) and merge their outputs into one staging dir (shared DLLs overlap). -->
+  <Target Name="StageAgentFiles" BeforeTargets="BeforeBuild;CoreCompile">
+    <MSBuild Projects="..\RemoteHub.Agent.Service\RemoteHub.Agent.Service.csproj;..\RemoteHub.Agent.Helper\RemoteHub.Agent.Helper.csproj"
+             Properties="Configuration=Release;Platform=AnyCPU" Targets="Build" BuildInParallel="false" />
+    <ItemGroup>
+      <_StageSrc Include="..\RemoteHub.Agent.Service\bin\Release\net48\*" Exclude="..\RemoteHub.Agent.Service\bin\Release\net48\*.pdb" />
+      <_StageSrc Include="..\RemoteHub.Agent.Helper\bin\Release\net48\*" Exclude="..\RemoteHub.Agent.Helper\bin\Release\net48\*.pdb" />
+    </ItemGroup>
+    <RemoveDir Directories="$(StageDir)" />
+    <Copy SourceFiles="@(_StageSrc)" DestinationFolder="$(StageDir)" />
+  </Target>
+</Project>

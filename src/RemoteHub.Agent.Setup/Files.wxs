@@ -1,0 +1,10 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <!-- Everything staged from Service + Helper Release/net48 output (DLLs, .config, Helper exe) except the service exe, which lives in Package.wxs. -->
+    <ComponentGroup Id="AgentFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(StageDir)**">
+        <Exclude Files="$(StageDir)RemoteHub.Agent.Service.exe" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

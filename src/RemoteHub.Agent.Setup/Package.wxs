@@ -1,0 +1,124 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="RemoteHub Agent" Manufacturer="RemoteHub" Version="$(ProductVersion)"
+           UpgradeCode="6D3E5F0B-8C4A-4B7E-9A21-3F5C7D9E1A42" Scope="perMachine" Language="1042" Codepage="949"
+           InstallerVersion="500">
+    <SummaryInformation Description="RemoteHub Agent" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MajorUpgrade DowngradeErrorMessage="더 최신 버전의 RemoteHub Agent가 이미 설치되어 있습니다." />
+
+    <!-- Public properties (silent install: msiexec /i X.msi /qn SERVER_URL=... CERT_PIN=... ENROLL_CODE=... [PROXY=...]) -->
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="CERT_PIN" Secure="yes" />
+    <Property Id="ENROLL_CODE" Secure="yes" />
+    <Property Id="PROXY" Secure="yes" />
+    <Property Id="UNINSTALL_PASSWORD" Secure="yes" Hidden="yes" />
+    <!-- AG-07: no Add/Remove Programs Uninstall/Change; removal only via msiexec /x -->
+    <Property Id="ARPNOREMOVE" Value="1" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- ===== Pre-checks ===== -->
+    <?if $(sys.BUILDARCH) = x64?>
+    <Launch Condition="Installed OR VersionNT64" Message="이 설치 파일(x64)은 64비트 Windows 전용입니다. 32비트 Windows에서는 RemoteHubAgent-x86.msi 를 사용하세요." />
+    <?else?>
+    <Launch Condition="Installed OR NOT VersionNT64" Message="이 설치 파일(x86)은 32비트 Windows 전용입니다. 64비트 Windows에서는 RemoteHubAgent-x64.msi 를 사용하세요." />
+    <?endif?>
+    <Launch Condition="Installed OR (VersionNT &gt;= 602) OR (VersionNT = 601 AND ServicePackLevel &gt;= 1)"
+            Message="RemoteHub Agent는 Windows 7 SP1 이상에서만 설치할 수 있습니다. Windows 7이면 Service Pack 1을 먼저 설치하세요." />
+    <Property Id="NETFX_RELEASE">
+      <RegistrySearch Id="NetFxRelease" Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" Name="Release" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="NETFX_RELEASE32">
+      <RegistrySearch Id="NetFxRelease32" Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" Name="Release" Type="raw" Bitness="always32" />
+    </Property>
+    <!-- raw DWORD search returns "#528040"; MSI compares "#n" strings as integers. -->
+    <Launch Condition="Installed OR (NETFX_RELEASE &gt;= &quot;#528040&quot;) OR (NETFX_RELEASE32 &gt;= &quot;#528040&quot;)"
+            Message=".NET Framework 4.8 이상이 필요합니다. 먼저 .NET Framework 4.8을 설치하세요. (Windows 7은 SHA-2 코드 서명 업데이트 KB4474419 및 KB4490628을 먼저 설치해야 .NET Framework 4.8 설치 프로그램이 동작합니다.)" />
+
+    <!-- Embedded write filter (FBWF/EWF): warn only; never blocks. -->
+    <Property Id="FBWF_START">
+      <RegistrySearch Id="FbwfStart" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\fbwf" Name="Start" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="EWF_START">
+      <RegistrySearch Id="EwfStart" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\ewf" Name="Start" Type="raw" Bitness="always64" />
+    </Property>
+    <!-- Start 0..2 = boot/system/auto (enabled); 3 = manual, 4 = disabled. Log only (no UI): MSI log shows the warning, install continues. -->
+    <InstallExecuteSequence>
+      <Custom Action="WriteFilterWarningCmd" After="AppSearch" Condition="NOT Installed AND (FBWF_START = &quot;#0&quot; OR FBWF_START = &quot;#1&quot; OR FBWF_START = &quot;#2&quot; OR EWF_START = &quot;#0&quot; OR EWF_START = &quot;#1&quot; OR EWF_START = &quot;#2&quot;)" />
+      <Custom Action="WriteFilterWarning" After="WriteFilterWarningCmd" Condition="NOT Installed AND (FBWF_START = &quot;#0&quot; OR FBWF_START = &quot;#1&quot; OR FBWF_START = &quot;#2&quot; OR EWF_START = &quot;#0&quot; OR EWF_START = &quot;#1&quot; OR EWF_START = &quot;#2&quot;)" />
+    </InstallExecuteSequence>
+
+    <Feature Id="Main" Title="RemoteHub Agent" Level="1">
+      <ComponentGroupRef Id="AgentFiles" />
+      <ComponentRef Id="DataDirComponent" />
+      <ComponentRef Id="RegistryComponent" />
+      <ComponentRef Id="ServiceComponent" />
+    </Feature>
+
+    <!-- ===== Directories ===== -->
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="RemoteHub Agent" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATADIR" Name="RemoteHub" />
+    </StandardDirectory>
+
+    <!-- %ProgramData%\RemoteHub: SYSTEM + Administrators only. Kept on uninstall (device.dat etc. survive re-install). -->
+    <Component Id="DataDirComponent" Directory="DATADIR" Permanent="yes" Guid="B2A4E6C8-1D3F-4A5B-8C7D-9E0F1A2B3C4D">
+      <CreateFolder />
+    </Component>
+
+    <!-- ===== Registry (permanent: never removed) ===== -->
+    <Component Id="RegistryComponent" Directory="INSTALLFOLDER" Permanent="yes" Guid="*">
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" Name="SoftwareSASGeneration" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" Name="Enabled" Type="integer" Value="1" />
+      <RegistryValue Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Client" Name="DisabledByDefault" Type="integer" Value="0" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\.NETFramework\v4.0.30319" Name="SchUseStrongCrypto" Type="integer" Value="1" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\.NETFramework\v4.0.30319" Name="SystemDefaultTlsVersions" Type="integer" Value="1" />
+      <?if $(sys.BUILDARCH) = x64?>
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" Name="SchUseStrongCrypto" Type="integer" Value="1" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Wow6432Node\Microsoft\.NETFramework\v4.0.30319" Name="SystemDefaultTlsVersions" Type="integer" Value="1" />
+      <?endif?>
+    </Component>
+
+    <!-- ===== Service ===== -->
+    <Component Id="ServiceComponent" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="ServiceExe" Source="$(StageDir)RemoteHub.Agent.Service.exe" KeyPath="yes" />
+      <ServiceInstall Id="AgentService" Name="RemoteHubAgent" DisplayName="RemoteHub Agent" Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem"
+                      Description="RemoteHub 원격 관리 에이전트. 서버와 연결을 유지하며 원격 화면 제어, 파일 전송, 전원 제어 요청을 처리합니다.">
+        <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                            RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
+      </ServiceInstall>
+      <!-- ServiceControl is deferred and runs as SYSTEM: required because the service strips Administrators' stop right from its own DACL. -->
+      <ServiceControl Id="AgentServiceControl" Name="RemoteHubAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+    </Component>
+
+    <!-- ===== agent.json from properties (deferred, SYSTEM). Empty SERVER_URL keeps the existing file (upgrade/repair). ===== -->
+    <CustomAction Id="WriteAgentConfig" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--write-config &quot;[SERVER_URL]&quot; &quot;[CERT_PIN]&quot; &quot;[ENROLL_CODE]&quot; &quot;[PROXY]&quot;" />
+
+    <!-- ===== AG-07: verify uninstall password (immediate, before anything is removed) ===== -->
+    <CustomAction Id="VerifyUninstallPassword" FileRef="ServiceExe" Execute="immediate" Return="check"
+                  ExeCommand="--verify-password &quot;[UNINSTALL_PASSWORD]&quot;" />
+
+    <!-- Protected DACL (inheritance removed): SYSTEM + Administrators only, by SID so it is locale independent. Deferred = SYSTEM. -->
+    <CustomAction Id="LockDataDir" Directory="DATADIR" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="&quot;[SystemFolder]icacls.exe&quot; &quot;[DATADIR].&quot; /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F" />
+
+    <InstallExecuteSequence>
+      <Custom Action="LockDataDir" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="WriteAgentConfig" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="VerifyUninstallPassword" Before="InstallValidate" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <!-- A failed custom action during removal is almost always a wrong/missing password; give it a clear message. -->
+    <UI>
+      <Error Id="1722" Message="작업이 실패했습니다. 제거 중이라면 제거 암호가 없거나 올바르지 않은 것입니다. msiexec /x 에 UNINSTALL_PASSWORD=암호 를 지정하세요. (관리자 권한 필요) 세부 정보: [2] [3]" />
+    </UI>
+  </Package>
+
+  <Fragment>
+    <CustomAction Id="WriteFilterWarningCmd" Property="WixQuietExecCmdLine" Execute="immediate" Return="check"
+                  Value="&quot;[SystemFolder]cmd.exe&quot; /c echo WARNING: write filter (FBWF/EWF) is enabled. Exclude the RemoteHub Agent install folder and %ProgramData%\RemoteHub from the filter." />
+    <CustomAction Id="WriteFilterWarning" BinaryRef="Wix4UtilCA_X86" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+  </Fragment>
+</Wix>

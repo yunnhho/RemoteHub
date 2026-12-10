@@ -6,6 +6,29 @@ using Xunit;
 
 namespace RemoteHub.Agent.Service.Tests
 {
+    public class WriteConfigTests
+    {
+        [Fact]
+        public void WriteConfig_WritesJson_AndEmptyUrlKeepsExisting()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            var file = Path.Combine(dir, "agent.json");
+            try
+            {
+                Assert.False(AgentSettings.WriteConfig(file, "", "", "", ""));
+                Assert.False(File.Exists(file));
+                Assert.True(AgentSettings.WriteConfig(file, "https://hub:443/", "AB", "123", ""));
+                Assert.False(AgentSettings.WriteConfig(file, "", "", "", ""));
+                var s = AgentSettings.Load(file);
+                Assert.Equal("https://hub:443", s.ServerUrl);
+                Assert.Equal("AB", s.CertPin);
+                Assert.Equal("123", s.EnrollCode);
+                Assert.Null(s.Proxy);
+            }
+            finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+        }
+    }
+
     public class BackoffTests
     {
         [Fact]
