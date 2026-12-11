@@ -23,9 +23,10 @@ public static class AuthEndpoints
         api.MapPost("/auth/totp/confirm", ConfirmTotpAsync).RequireRateLimiting(RateLimitPolicy);
 
         var authed = api.MapGroup("/auth").RequireAdminToken();
-        authed.MapPost("/logout", async (CurrentAdmin me, AdminTokenStore tokens, UserKicker kicker) =>
+        authed.MapPost("/logout", async (CurrentAdmin me, AdminTokenStore tokens, UserKicker kicker, Audit audit) =>
         {
             tokens.Revoke(me.Token);
+            await audit.WriteAsync(me.Login, "auth.logout");
             await kicker.DropInvalidTokensAsync(); // ends the relay sessions started with this token
             return Results.NoContent();
         }).WithMetadata(AllowPendingPasswordChange.Instance);

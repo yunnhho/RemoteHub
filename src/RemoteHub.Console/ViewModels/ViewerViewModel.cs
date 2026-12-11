@@ -37,6 +37,8 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Title)), NotifyPropertyChangedFor(nameof(ModeButtonText))]
     private bool _isControl;
     [ObservableProperty] private bool _isConnected;
+    /// <summary>The server switched this control session to view after 15 min without input: offer "제어 다시 얻기".</summary>
+    [ObservableProperty] private bool _canRegainControl;
     [ObservableProperty] private bool _fitToWindow = true;
     [ObservableProperty] private int _qualityIndex;
     [ObservableProperty] private MonitorInfo? _selectedMonitor;
@@ -128,9 +130,47 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
             if (apply != null) ApplyClipboardText?.Invoke(apply);
         });
         viewer.Closed += reason => _session.Post(() => OnViewerClosed(viewer, reason));
+        viewer.ModeChanged += m => _session.Post(() =>
+        {
+            if (_viewer == viewer) OnModeChanged(m);
+        });
         _viewer = viewer;
         _ = viewer.RunAsync(ct);
         _ = viewer.PingLoopAsync(TimeSpan.FromSeconds(2), ct);
+    }
+
+    public const string IdleDemotedText = "15분 동안 입력이 없어 보기 모드로 바뀌었습니다. '제어 다시 얻기'를 누르면 다시 제어합니다.";
+
+    private void OnModeChanged(SessionModeChanged m)
+    {
+        switch (m.Reason)
+        {
+            case "idle":
+                ReleaseAllInput();
+                IsControl = false;
+                CanRegainControl = true;
+                StatusText = IdleDemotedText;
+                break;
+            case "regained":
+                IsControl = true;
+                CanRegainControl = false;
+                StatusText = "제어를 다시 얻었습니다.";
+                break;
+            case "busy":
+                StatusText = (string.IsNullOrEmpty(m.Holder) ? "다른 관리자" : m.Holder + " 님") + "이 제어 중이라 제어를 다시 얻지 못했습니다.";
+                break;
+            case "forbidden":
+                CanRegainControl = false;
+                StatusText = "제어 권한이 없어 제어를 다시 얻을 수 없습니다.";
+                break;
+        }
+    }
+
+    [RelayCommand]
+    private async Task RegainControlAsync()
+    {
+        if (_viewer == null || !await _viewer.SendControlRequestAsync()) StatusText = "제어 요청을 보내지 못했습니다.";
+        else StatusText = "제어 요청 중…";
     }
 
     private void OnMonitors(MonitorList list)

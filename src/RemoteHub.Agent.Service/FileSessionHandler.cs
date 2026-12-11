@@ -56,11 +56,21 @@ namespace RemoteHub.Agent.Service
         private sealed class Upload { public string Path; public ulong Size; public string Sha; }
         private sealed class Download { public string Path; public ulong Size; }
 
-        public FileSessionHandler(EnvelopeConnection conn, int chunkSize = ProtocolInfo.FileChunkSize)
+        private readonly PartRegistry _parts;
+        private readonly Func<string, long> _freeBytes;
+
+        /// <param name="parts">records unfinished parts for cleanup; null = not recorded (tests)</param>
+        /// <param name="freeBytes">free bytes on the volume of a path; null = <see cref="FreeBytes"/></param>
+        public FileSessionHandler(EnvelopeConnection conn, int chunkSize = ProtocolInfo.FileChunkSize, PartRegistry parts = null,
+            Func<string, long> freeBytes = null)
         {
             _conn = conn;
             _chunkSize = chunkSize;
+            _parts = parts;
+            _freeBytes = freeBytes ?? FreeBytes;
         }
+
+        public static long FreeBytes(string path) { return new DriveInfo(Path.GetPathRoot(path)).AvailableFreeSpace; }
 
         public async Task RunAsync(CancellationToken ct)
         {
@@ -170,9 +180,23 @@ namespace RemoteHub.Agent.Service
                     ulong have = File.Exists(part) ? (ulong)new FileInfo(part).Length : 0;
                     // A part of another file at this path (e.g. an older installer version) would only fail the final hash check.
                     if (File.Exists(part) && (have > req.Size || !PartBelongsTo(path, expected))) { File.Delete(part); have = 0; }
-                    File.WriteAllText(path + PartShaSuffix, expected);
-                    _uploads[req.TransferId] = new Upload { Path = path, Size = req.Size, Sha = req.Sha256Hex ?? "" };
-                    ready.ResumeOffset = have;
+                    var needed = req.Size - have;
+                    var free = _freeBytes(path);
+                    if (needed > 0 && (ulong)Math.Max(free, 0) < needed)
+                    {
+                        ready.Error = new Error
+                        {
+                            Code = "disk_full",
+                            Message = "원격 PC의 디스크 공간이 부족합니다: " + FormatMb(needed) + " 필요, " + FormatMb((ulong)Math.Max(free, 0)) + " 남음",
+                        };
+                    }
+                    else
+                    {
+                        File.WriteAllText(path + PartShaSuffix, expected);
+                        if (_parts != null) _parts.Add(path);
+                        _uploads[req.TransferId] = new Upload { Path = path, Size = req.Size, Sha = req.Sha256Hex ?? "" };
+                        ready.ResumeOffset = have;
+                    }
                 }
             }
             catch (Exception ex) when (IsFileError(ex)) { ready.Error = ToError(ex); }
@@ -182,6 +206,8 @@ namespace RemoteHub.Agent.Service
             if (ready.Error == null && _uploads.TryGetValue(req.TransferId, out up) && ready.ResumeOffset == up.Size)
                 await FinishUploadAsync(req.TransferId, up, ct).ConfigureAwait(false);
         }
+
+        private static string FormatMb(ulong bytes) { return (bytes / (1024.0 * 1024)).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " MB"; }
 
         private static bool PartBelongsTo(string path, string sha256Hex)
         {
@@ -241,9 +267,11 @@ namespace RemoteHub.Agent.Service
                 }
                 else
                 {
-                    if (File.Exists(up.Path)) File.Delete(up.Path);
-                    File.Move(part, up.Path);
+                    // One step: a crash between deleting the old file and moving the part must not lose both.
+                    if (File.Exists(up.Path)) File.Replace(part, up.Path, null, true);
+                    else File.Move(part, up.Path);
                     File.Delete(up.Path + PartShaSuffix);
+                    if (_parts != null) _parts.Remove(up.Path);
                     done.Ok = true;
                 }
             }

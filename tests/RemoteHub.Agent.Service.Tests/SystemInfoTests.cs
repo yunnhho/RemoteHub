@@ -131,24 +131,43 @@ namespace RemoteHub.Agent.Service.Tests
         {
             var s = new SessionStart { SessionId = "sid", AgentToken = "tok", Monitor = 1, Mode = SessionMode.View, AdminLogin = "kim admin" };
             var line = HelperArgs.Relay("https://hub:8443", "ABCD", "http://proxy:3128", s);
-            Assert.Equal("--relay --server https://hub:8443 --pin ABCD --session sid --token tok --monitor 1 --mode view --admin \"kim admin\" --proxy http://proxy:3128", line);
-            Assert.Equal(new[] { "--relay", "--server", "https://hub:8443", "--pin", "ABCD", "--session", "sid", "--token", "tok", "--monitor", "1", "--mode", "view", "--admin", "kim admin", "--proxy", "http://proxy:3128" }, Parse(line));
+            // The one-time token travels in REMOTEHUB_TOKEN, never on the command line (process-creation logs).
+            Assert.Equal("--relay --server https://hub:8443 --pin ABCD --session sid --monitor 1 --mode view --admin \"kim admin\" --proxy http://proxy:3128", line);
+            Assert.Equal(new[] { "--relay", "--server", "https://hub:8443", "--pin", "ABCD", "--session", "sid", "--monitor", "1", "--mode", "view", "--admin", "kim admin", "--proxy", "http://proxy:3128" }, Parse(line));
+            Assert.DoesNotContain("tok", line);
         }
 
         [Fact]
         public void Relay_ControlMode_EmptyPin()
         {
             var line = HelperArgs.Relay("https://h", null, null, new SessionStart { SessionId = "s", AgentToken = "t", Mode = SessionMode.Control });
-            Assert.Equal("--relay --server https://h --pin \"\" --session s --token t --monitor 0 --mode control --admin \"\" --proxy \"\"", line);
+            Assert.Equal("--relay --server https://h --pin \"\" --session s --monitor 0 --mode control --admin \"\" --proxy \"\"", line);
         }
 
         [Fact]
         public void Thumbnails_ExactArgs_DefaultWidth320()
         {
             var r = new ThumbnailRequest { RequestId = "req", UploadToken = "up" };
-            Assert.Equal("--thumbnails --server https://h --pin P --token up --request req --max-width 320 --proxy \"\"", HelperArgs.Thumbnails("https://h", "P", null, r));
+            Assert.Equal("--thumbnails --server https://h --pin P --request req --max-width 320 --proxy \"\"", HelperArgs.Thumbnails("https://h", "P", null, r));
             r.MaxWidth = 640;
             Assert.EndsWith("--max-width 640 --proxy http://p:1", HelperArgs.Thumbnails("https://h", "P", "http://p:1", r));
+        }
+
+        [Fact]
+        public void EnvironmentBlock_AddsToken_ReplacingAnOldValue()
+        {
+            var block = EnvironmentBlock.With(new[] { "PATH=C:\\x", "remotehub_token=old", "TEMP=C:\\t" }, HelperArgs.TokenVariable, "new");
+            Assert.Equal("PATH=C:\\x\0TEMP=C:\\t\0REMOTEHUB_TOKEN=new\0\0", block);
+        }
+
+        [Fact]
+        public void EnvironmentBlock_Read_RoundTripsANativeBlock()
+        {
+            var text = EnvironmentBlock.With(new[] { "A=1", "B=two" }, "C", "3");
+            var ptr = System.Runtime.InteropServices.Marshal.StringToHGlobalUni(text);
+            try { Assert.Equal(new[] { "A=1", "B=two", "C=3" }, EnvironmentBlock.Read(ptr)); }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr); }
+            Assert.Empty(EnvironmentBlock.Read(IntPtr.Zero));
         }
 
         [Fact]

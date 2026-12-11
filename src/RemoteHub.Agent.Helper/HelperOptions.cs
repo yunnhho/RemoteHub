@@ -8,8 +8,10 @@ namespace RemoteHub.Agent.Helper
 
     /// <summary>
     /// Command line (set by the Agent service):
-    ///   --relay --server &lt;url&gt; --pin &lt;hex&gt; --session &lt;id&gt; --token &lt;t&gt; --monitor &lt;n&gt; --mode control|view --admin &lt;login&gt; [--proxy &lt;url&gt;]
-    ///   --thumbnails --server &lt;url&gt; --pin &lt;hex&gt; --token &lt;t&gt; --request &lt;id&gt; --max-width &lt;n&gt; [--proxy &lt;url&gt;]
+    ///   --relay --server &lt;url&gt; --pin &lt;hex&gt; --session &lt;id&gt; --monitor &lt;n&gt; --mode control|view --admin &lt;login&gt; [--proxy &lt;url&gt;]
+    ///   --thumbnails --server &lt;url&gt; --pin &lt;hex&gt; --request &lt;id&gt; --max-width &lt;n&gt; [--proxy &lt;url&gt;]
+    /// The one-time token comes in the REMOTEHUB_TOKEN environment variable (kept off the command line); --token &lt;t&gt;
+    /// is still accepted for manual runs.
     ///   --bench [--seconds &lt;n&gt;]
     /// </summary>
     public sealed class HelperOptions
@@ -31,7 +33,9 @@ namespace RemoteHub.Agent.Helper
 
         public Uri RelayUri { get { return BuildRelayUri(Server, SessionId); } }
         public Uri ThumbnailUri { get { return new Uri(Server, "api/agent/thumbnails"); } }
-        public string BannerText { get { return "원격 접속 중 – " + Admin + (Control ? " (제어)" : " (보기)"); } }
+        public string BannerText { get { return BannerFor(Admin, Control); } }
+
+        public static string BannerFor(string admin, bool control) { return "원격 접속 중 – " + admin + (control ? " (제어)" : " (보기)"); }
 
         public static Uri BuildRelayUri(Uri server, string sessionId)
         {
@@ -42,7 +46,11 @@ namespace RemoteHub.Agent.Helper
         }
 
         /// <exception cref="ArgumentException">missing/invalid arguments</exception>
-        public static HelperOptions Parse(string[] args)
+        public const string TokenVariable = "REMOTEHUB_TOKEN";
+
+        public static HelperOptions Parse(string[] args) { return Parse(args, Environment.GetEnvironmentVariable(TokenVariable)); }
+
+        public static HelperOptions Parse(string[] args, string tokenFromEnvironment)
         {
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var o = new HelperOptions { Pin = "", Admin = "", MaxWidth = DefaultMaxWidth, BenchSeconds = 5 };
@@ -67,7 +75,8 @@ namespace RemoteHub.Agent.Helper
 
             o.Server = HttpUri(Required(values, "--server"), "--server");
             if (o.Server.Scheme != Uri.UriSchemeHttps) throw new ArgumentException("--server must be https (tokens are sent to it)");
-            o.Token = Required(values, "--token");
+            o.Token = values.ContainsKey("--token") ? Required(values, "--token") : (tokenFromEnvironment ?? "").Trim();
+            if (o.Token.Length == 0) throw new ArgumentException("Missing token (" + TokenVariable + " or --token)");
             o.Pin = Optional(values, "--pin");
             string proxy = Optional(values, "--proxy");
             if (proxy.Length > 0) o.Proxy = HttpUri(proxy, "--proxy");

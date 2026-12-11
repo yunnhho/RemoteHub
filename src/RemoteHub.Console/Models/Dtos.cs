@@ -42,6 +42,7 @@ public sealed class DeviceDto
     public bool Revoked { get; set; }
     public string Permission { get; set; } = "view";
     public bool HardwareConflict { get; set; }
+    public bool HardwareIdMissing { get; set; }
 }
 
 public sealed class TreeSite

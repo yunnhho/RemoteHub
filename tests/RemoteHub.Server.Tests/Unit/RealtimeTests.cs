@@ -9,6 +9,25 @@ using RemoteHub.Server.Security;
 
 namespace RemoteHub.Server.Tests.Unit;
 
+public class ReleaseSignatureTests
+{
+    [Fact]
+    public void Verify_BindsVersionAndHash()
+    {
+        using var key = System.Security.Cryptography.RSA.Create(2048);
+        var pub = key.ToXmlString(false);
+        const string sha = "abc123";
+        var sig = Convert.ToBase64String(key.SignData(ReleaseSignature.Payload("2.0.0", "ABC123"),
+            System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+        ReleaseSignature.Verify("2.0.0", sha, sig, pub).Should().BeTrue("the hash is compared lower-case");
+        ReleaseSignature.Verify("3.0.0", sha, sig, pub).Should().BeFalse();
+        ReleaseSignature.Verify("2.0.0", "def456", sig, pub).Should().BeFalse();
+        ReleaseSignature.Verify("2.0.0", sha, "%%", pub).Should().BeFalse();
+        ReleaseSignature.Verify("2.0.0", sha, sig, "<bad/>").Should().BeFalse();
+        ReleaseSignature.Verify("2.0.0", sha, sig, ReleaseSignature.PublicKeyXml).Should().BeFalse("another key signed it");
+    }
+}
+
 public class RolloutTests
 {
     private static readonly Guid Device = Guid.Parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
@@ -259,6 +278,31 @@ public class RelayFilterTests
     }
 
     [Fact]
+    public void UploadAndFileOp_CarryARefusal_ForWhenTheAuditCannotBeWritten()
+    {
+        var s = S(SessionMode.Control);
+        var up = RelayFilter.Inspect(s, false, Env(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t1", RemotePath = @"C:\a" })).Audit!.Refusal!.Value;
+        up.Type.Should().Be(MsgType.FileUploadReady);
+        ((FileUploadReady)up.Message).Should().Match<FileUploadReady>(r => r.TransferId == "t1" && r.Error.Code == "audit_unavailable");
+        var op = RelayFilter.Inspect(s, false, Env(MsgType.FileOp, new FileOp { RequestId = "r1", Kind = FileOpKind.Delete, Path = @"C:\a" })).Audit!.Refusal!.Value;
+        ((FileOpResult)op.Message).Should().Match<FileOpResult>(r => r.RequestId == "r1" && r.Error.Code == "audit_unavailable");
+        // Records of what already happened are best-effort: no refusal.
+        RelayFilter.Inspect(s, false, Env(MsgType.FileComplete, new FileComplete { Ok = true })).Audit!.Refusal.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ModeMessages_AreNeverRelayed_TheServerOwnsTheMode(bool fromAgent)
+    {
+        var s = S(SessionMode.View);
+        RelayFilter.Inspect(s, fromAgent, Env(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.Control })).Forward.Should().BeFalse();
+        RelayFilter.Inspect(s, fromAgent, Env(MsgType.ControlRequest, new ControlRequest())).Forward.Should().BeFalse();
+        RelayFilter.IsControlRequest(Env(MsgType.ControlRequest, new ControlRequest())).Should().BeTrue();
+        RelayFilter.IsControlRequest(Env(MsgType.Ping, new Ping())).Should().BeFalse();
+    }
+
+    [Fact]
     public void MalformedPayload_IsForwardedWithoutAudit()
     {
         var env = new Envelope { Type = MsgType.FileUploadBegin, Payload = ByteString.CopyFrom(0xFF, 0xFF) }.ToByteArray();
@@ -288,6 +332,25 @@ public class PresenceTests
         p.SweepTimeouts().Select(s => s.Id).Should().Equal(id);
         p.Get(id)!.Online.Should().BeFalse();
         p.StatusOf(p.Get(id)!).Online.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Heartbeat_PushesOnlyOnChangeOrOncePerMinute()
+    {
+        var p = new Presence(_clock);
+        var id = Guid.NewGuid();
+        p.Connect(id, 1, 2, Conn());
+        Heartbeat Beat(string user) => new() { AgentVersion = "1.0.0", LoggedInUser = user, CpuPercent = 5 };
+
+        p.Heartbeat(id, Beat("kim")).Should().BeTrue("first heartbeat");
+        _clock.Advance(TimeSpan.FromSeconds(15));
+        p.Heartbeat(id, Beat("kim")).Should().BeFalse("only metrics may differ");
+        p.Heartbeat(id, Beat("lee")).Should().BeTrue("the logged-in user changed");
+        _clock.Advance(Presence.MetricsPushInterval - TimeSpan.FromSeconds(1));
+        p.Heartbeat(id, Beat("lee")).Should().BeFalse();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        p.Heartbeat(id, Beat("lee")).Should().BeTrue("metrics refresh every 60 s");
+        p.Heartbeat(Guid.NewGuid(), Beat("x")).Should().BeFalse("unknown device");
     }
 
     [Fact]

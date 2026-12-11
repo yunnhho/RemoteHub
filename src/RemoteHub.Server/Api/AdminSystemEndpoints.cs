@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
+using RemoteHub.Protocol;
 using RemoteHub.Server.Data;
 using RemoteHub.Server.Realtime;
 using RemoteHub.Server.Security;
@@ -47,7 +48,7 @@ public static class AdminSystemEndpoints
     }
 
     private static async Task<IResult> CreateReleaseAsync(
-        HttpContext ctx, CurrentAdmin me, AppDb db, Audit audit, AgentPush push, TimeProvider clock)
+        HttpContext ctx, CurrentAdmin me, AppDb db, Audit audit, AgentPush push, TimeProvider clock, IConfiguration config)
     {
         if (!ctx.Request.HasFormContentType) return Api.BadRequest("invalid_request", "multipart/form-data가 필요합니다.");
         var sizeFeature = ctx.Features.Get<IHttpMaxRequestBodySizeFeature>();
@@ -66,14 +67,20 @@ public static class AdminSystemEndpoints
         using var ms = new MemoryStream();
         await file.CopyToAsync(ms, ctx.RequestAborted);
         var bytes = ms.ToArray();
+        var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        // The signature covers "<version>|<sha256>": a signed package cannot be registered under another version label.
+        var publicKey = config["Updates:PublicKeyXml"] is { Length: > 0 } key ? key : ReleaseSignature.PublicKeyXml;
+        if (!ReleaseSignature.Verify(version, sha256, signature, publicKey))
+            return Api.BadRequest("invalid_signature", "서명이 이 버전·패키지와 맞지 않습니다. sign-package.ps1로 같은 버전을 다시 서명하세요.");
         var release = new AgentRelease
         {
-            Version = version, Package = bytes, Size = bytes.Length, Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            Version = version, Package = bytes, Size = bytes.Length, Sha256 = sha256,
             Signature = signature, RolloutPercent = percent, CreatedAt = clock.GetUtcNow(),
         };
         db.AgentReleases.Add(release);
-        if (await AdminOrgEndpoints.SaveOrConflictAsync(db, "version_exists") is { } err) return err;
-        await audit.WriteAsync(me.Login, "admin.release.create", detail: new { release.Id, release.Version, release.Sha256, release.RolloutPercent });
+        if (await AdminOrgEndpoints.SaveOrConflictAsync(db, "version_exists", audit, me.Login, "admin.release.create", null,
+                () => new { release.Id, release.Version, release.Sha256, release.RolloutPercent }) is { } err)
+            return err;
         await push.OfferToAllAsync();
         return Results.Created($"/api/admin/releases/{release.Id}",
             new { release.Id, release.Version, release.Size, release.Sha256, release.RolloutPercent, release.CreatedAt });
@@ -89,10 +96,9 @@ public static class AdminSystemEndpoints
     private static async Task<IResult> UpdateReleaseAsync(int id, RolloutRequest req, CurrentAdmin me, AppDb db, Audit audit, AgentPush push)
     {
         if (req.RolloutPercent is < 0 or > 100) return Api.BadRequest("invalid_rollout");
-        var updated = await db.AgentReleases.Where(r => r.Id == id)
-            .ExecuteUpdateAsync(u => u.SetProperty(r => r.RolloutPercent, req.RolloutPercent));
-        if (updated == 0) return Api.NotFound();
-        await audit.WriteAsync(me.Login, "admin.release.update", detail: new { id, req.RolloutPercent });
+        if (!await db.AgentReleases.AnyAsync(r => r.Id == id)) return Api.NotFound();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.release.update", null, () => new { id, req.RolloutPercent },
+            () => db.AgentReleases.Where(r => r.Id == id).ExecuteUpdateAsync(u => u.SetProperty(r => r.RolloutPercent, req.RolloutPercent)));
         await push.OfferToAllAsync();
         return Results.NoContent();
     }
@@ -106,8 +112,7 @@ public static class AdminSystemEndpoints
         var setting = await db.Settings.FindAsync(AgentPush.ProtectionHashKey);
         if (setting is null) db.Settings.Add(setting = new Setting { Key = AgentPush.ProtectionHashKey });
         setting.Value = clear ? "" : Passwords.Hash(req.AgentProtectionPassword);
-        await db.SaveChangesAsync();
-        await audit.WriteAsync(me.Login, "admin.settings.update", detail: new { agentProtectionPassword = clear ? "cleared" : "set" });
+        await audit.SaveAuditedAsync(db, me.Login, "admin.settings.update", null, () => new { agentProtectionPassword = clear ? "cleared" : "set" });
         await push.PushConfigToAllAsync();
         return Results.NoContent();
     }

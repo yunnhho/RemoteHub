@@ -119,12 +119,26 @@ namespace RemoteHub.Agent.Service.Tests
             using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(b)).Replace("-", "").ToLowerInvariant();
         }
 
-        private string Sign(byte[] b) { return Convert.ToBase64String(_key.SignData(b, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)); }
+        private const string V = "99.0.0";
+
+        /// <summary>Signature over "&lt;version&gt;|&lt;sha256&gt;" as tools\sign-package.ps1 makes it.</summary>
+        private string Sign(byte[] b, string version = V)
+        {
+            return Convert.ToBase64String(_key.SignData(ReleaseSignature.Payload(version, Sha(b)), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        }
 
         [Fact]
         public void Verify_ValidSignature()
         {
-            Assert.True(Updater.Verify(Package, Sha(Package), Sign(Package), _key.ToXmlString(false)));
+            Assert.True(Updater.Verify(Package, V, Sha(Package), Sign(Package), _key.ToXmlString(false)));
+        }
+
+        [Fact]
+        public void Verify_RejectsPackageOfferedUnderAnotherVersion()
+        {
+            // A signed 1.0.0 package relabelled 99.0.0 (downgrade disguised as an upgrade) must not verify.
+            Assert.False(Updater.Verify(Package, "99.0.0", Sha(Package), Sign(Package, "1.0.0"), _key.ToXmlString(false)));
+            Assert.True(Updater.Verify(Package, "1.0.0", Sha(Package), Sign(Package, "1.0.0"), _key.ToXmlString(false)));
         }
 
         [Fact]
@@ -133,12 +147,13 @@ namespace RemoteHub.Agent.Service.Tests
             var pub = _key.ToXmlString(false);
             var sig = Sign(Package);
             var tampered = Encoding.ASCII.GetBytes("fake msi bytez");
-            Assert.False(Updater.Verify(tampered, Sha(Package), sig, pub));
-            Assert.False(Updater.Verify(tampered, Sha(tampered), sig, pub));
-            Assert.False(Updater.Verify(Package, Sha(Package), "not-base64!", pub));
-            Assert.False(Updater.Verify(Package, Sha(Package), Convert.ToBase64String(new byte[256]), pub));
-            Assert.False(Updater.Verify(Package, Sha(Package), sig)); // embedded key did not sign this
-            Assert.False(Updater.Verify(null, "", "", pub));
+            Assert.False(Updater.Verify(tampered, V, Sha(Package), sig, pub));
+            Assert.False(Updater.Verify(tampered, V, Sha(tampered), sig, pub));
+            Assert.False(Updater.Verify(Package, V, Sha(Package), "not-base64!", pub));
+            Assert.False(Updater.Verify(Package, V, Sha(Package), Convert.ToBase64String(new byte[256]), pub));
+            Assert.False(Updater.Verify(Package, V, Sha(Package), sig)); // embedded key did not sign this
+            Assert.False(Updater.Verify(null, V, "", "", pub));
+            Assert.False(Updater.Verify(Package, "", Sha(Package), sig, pub));
         }
 
         [Fact]
@@ -160,8 +175,8 @@ namespace RemoteHub.Agent.Service.Tests
             using (var priv = new RSACng())
             {
                 priv.FromXmlString(File.ReadAllText(keyFile));
-                var sig = Convert.ToBase64String(priv.SignData(Package, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-                Assert.True(Updater.Verify(Package, Sha(Package), sig));
+                var sig = Convert.ToBase64String(priv.SignData(ReleaseSignature.Payload(V, Sha(Package)), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+                Assert.True(Updater.Verify(Package, V, Sha(Package), sig));
             }
         }
 

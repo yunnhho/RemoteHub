@@ -1,4 +1,6 @@
+using System.Net;
 using System.Security.Authentication;
+using Microsoft.AspNetCore.HttpOverrides;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
@@ -33,6 +35,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AdminTokenStore>();
 builder.Services.AddSingleton(sp => new OneTimeTokens<PendingTotp>(sp.GetRequiredService<TimeProvider>(), TimeSpan.FromMinutes(10)));
 builder.Services.AddSingleton<TotpProtector>();
+builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<Audit>();
 builder.Services.AddSingleton<Presence>();
 builder.Services.AddSingleton<ConsoleRegistry>();
@@ -57,9 +60,25 @@ var app = builder.Build();
 
 app.UseExceptionHandler(e => e.Run(ctx =>
 {
+    var error = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+    if (error is AuditUnavailableException)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        return ctx.Response.WriteAsJsonAsync(new { error = "audit_unavailable", message = "감사 기록을 남길 수 없어 변경하지 않았습니다." });
+    }
     ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
     return ctx.Response.WriteAsJsonAsync(new { error = "internal", message = "서버 오류가 발생했습니다." });
 }));
+// Behind a reverse proxy, list it in RemoteHub:KnownProxies: only its X-Forwarded-For is trusted (rate limit and
+// audit ip use the real client). Empty (default) = exposed directly, forwarded headers ignored.
+var knownProxies = config.GetSection("RemoteHub:KnownProxies").Get<string[]>() ?? [];
+if (knownProxies.Length > 0)
+{
+    var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
+    forwarded.KnownProxies.Clear();
+    foreach (var proxy in knownProxies) forwarded.KnownProxies.Add(IPAddress.Parse(proxy));
+    app.UseForwardedHeaders(forwarded);
+}
 app.UseRateLimiter();
 app.UseAdminAuth();
 // Ping every 30 s; no Pong within 15 s aborts the socket, so a half-open peer (sleeping laptop, dropped Wi-Fi) is

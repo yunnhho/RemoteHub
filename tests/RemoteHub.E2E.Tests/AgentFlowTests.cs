@@ -263,7 +263,7 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         var pkg = new byte[] { 7, 7, 7, 1 };
         form.Add(new StringContent(version), "version");
         form.Add(new ByteArrayContent(pkg), "package", "a.msi");
-        form.Add(new StringContent(Convert.ToBase64String(new byte[] { 1, 2 })), "signature");
+        form.Add(new StringContent(E2EServer.SignRelease(version, pkg)), "signature");
         form.Add(new StringContent("100"), "rolloutPercent");
         var rel = await _session.Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
         rel.Version.Should().Be(version);

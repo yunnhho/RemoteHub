@@ -218,7 +218,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         var version = "0.9." + Random.Shared.Next(1000, 9999);
         vm.ReleaseVersion = version;
         vm.ReleasePackagePath = pkg;
-        vm.ReleaseSignature = Convert.ToBase64String(new byte[] { 9, 9, 9 });
+        vm.ReleaseSignature = E2EServer.SignRelease(version, new byte[] { 1, 2, 3, 4, 5 });
         vm.ReleaseRollout = 0;
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         var rel = vm.Releases.Single(r => r.Version == version);

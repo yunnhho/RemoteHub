@@ -35,7 +35,7 @@ namespace RemoteHub.Agent.Helper
         public const int MaxClipboardChars = 1024 * 1024;
 
         private readonly EnvelopeConnection _conn;
-        private readonly bool _control;
+        private volatile bool _control;
         private readonly StreamPump _pump;
         private readonly IInputSink _input;
         private readonly Action<string> _applyClipboard;
@@ -55,6 +55,11 @@ namespace RemoteHub.Agent.Helper
             _input = input;
             _applyClipboard = applyClipboard;
         }
+
+        /// <summary>The server switched the session (idle control → view, or control regained). Raised on the receive thread.</summary>
+        public event Action<bool> ControlChanged;
+
+        public bool Control { get { return _control; } }
 
         /// <summary>Runs until the relay closes. Frames are produced on a dedicated capture thread.</summary>
         public async Task RunAsync(CancellationToken ct)
@@ -102,6 +107,11 @@ namespace RemoteHub.Agent.Helper
                     case MsgType.StreamSettings:
                         await ApplySettingsAsync(StreamSettings.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false);
                         break;
+                    case MsgType.SessionMode:
+                        // The relay forwards this only from the server (it drops console-sent ones); the server also
+                        // drops input in view mode, so this is defence in depth and keeps the banner truthful.
+                        SetControl(SessionModeChanged.Parser.ParseFrom(env.Payload).Mode == SessionMode.Control);
+                        break;
                     case MsgType.Ping:
                         await _conn.SendAsync(MsgType.Pong, Ping.Parser.ParseFrom(env.Payload), ct).ConfigureAwait(false);
                         break;
@@ -114,6 +124,15 @@ namespace RemoteHub.Agent.Helper
             {
                 Log.Warn("Bad " + env.Type + " payload ignored: " + ex.Message);
             }
+        }
+
+        private void SetControl(bool control)
+        {
+            if (_control == control) return;
+            _control = control;
+            Log.Info("session mode changed to " + (control ? "control" : "view"));
+            var handler = ControlChanged;
+            if (handler != null) handler(control);
         }
 
         /// <summary>Local clipboard changed (control mode only).</summary>

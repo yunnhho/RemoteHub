@@ -13,7 +13,7 @@ public sealed class SessionManager(
     ConsoleRegistry consoles, AgentPush push, TimeProvider clock, ILogger<SessionManager> log)
 {
     public static readonly TimeSpan PairTimeout = TimeSpan.FromSeconds(60);
-    /// <summary>A control session without console input for this long is ended ("idle") so others can take control.</summary>
+    /// <summary>A control session without console input for this long is switched to view ("idle") so others can take control.</summary>
     public static readonly TimeSpan ControlIdleTimeout = TimeSpan.FromMinutes(15);
 
     private readonly ConcurrentDictionary<Guid, RelaySession> _active = new();
@@ -38,11 +38,13 @@ public sealed class SessionManager(
         var state = presence.Get(deviceId);
         var agent = state?.Agent;
         if (state is null || agent is null || !state.Online) return (null, "offline");
-        if (takeover && kind == SessionKind.Stream && mode == SessionMode.Control) await TakeOverAsync(console, deviceId);
-
         RelaySession s;
+        List<RelaySession> takenOver = [];
         lock (_startLock)
         {
+            // Takeover is decided under the same lock as the busy check: the held sessions stop counting (Superseded)
+            // and the new session is reserved in one step, so no other request can slip in between.
+            if (takeover && kind == SessionKind.Stream && mode == SessionMode.Control) takenOver = SupersedeControl(deviceId);
             if (SessionPolicy.IsBusy(ForDevice(deviceId), console.UserId, kind, mode)) return (null, "busy");
             s = new RelaySession(Guid.NewGuid(), deviceId, console.UserId, console.Login, kind, mode, monitor, clock.GetUtcNow())
             {
@@ -52,14 +54,19 @@ public sealed class SessionManager(
             lock (state) state.ActiveSessions.Add(s.Label);
             _active[s.Id] = s;
         }
+        if (takenOver.Count > 0) await EndTakenOverAsync(console, deviceId, takenOver);
 
         if (!await InsertRowAsync(s))
         {
             await EndAsync(s, "error");
             return (null, "internal");
         }
-        await audit.WriteAsync(console.Login, "session.start", deviceId,
-            new { sessionId = s.Id, kind = kind.ToString(), mode = mode.ToString(), monitor });
+        if (!await audit.TryWriteAsync(console.Login, "session.start", deviceId,
+                new { sessionId = s.Id, kind = kind.ToString(), mode = mode.ToString(), monitor }))
+        {
+            await EndAsync(s, "audit_unavailable");
+            return (null, "audit_unavailable");
+        }
 
         var start = new SessionStart
         {
@@ -79,14 +86,26 @@ public sealed class SessionManager(
     public string? ControlHolder(Guid deviceId) =>
         ForDevice(deviceId).FirstOrDefault(s => !s.IsEnded && s.Kind == SessionKind.Stream && s.Mode == SessionMode.Control)?.Login;
 
-    private async Task TakeOverAsync(ConsoleClient console, Guid deviceId)
+    /// <summary>
+    /// Under <see cref="_startLock"/>: marks the device's control session(s) and the same users' file sessions on the
+    /// device superseded (they no longer count as busy). Control moves to the new holder whole: an old file transfer
+    /// does not keep writing on the PC (a partial upload resumes later from its .rhpart).
+    /// </summary>
+    private List<RelaySession> SupersedeControl(Guid deviceId)
     {
-        var held = ForDevice(deviceId).Where(s => s.Kind == SessionKind.Stream && s.Mode == SessionMode.Control).ToList();
-        foreach (var s in held)
-        {
+        var onDevice = ForDevice(deviceId).Where(s => !s.IsEnded && !s.Superseded).ToList();
+        var holders = onDevice.Where(s => s.Kind == SessionKind.Stream && s.Mode == SessionMode.Control).ToList();
+        var holderIds = holders.Select(s => s.UserId).ToHashSet();
+        var taken = holders.Concat(onDevice.Where(s => s.Kind == SessionKind.File && holderIds.Contains(s.UserId))).ToList();
+        foreach (var s in taken) s.Superseded = true;
+        return taken;
+    }
+
+    private async Task EndTakenOverAsync(ConsoleClient console, Guid deviceId, List<RelaySession> taken)
+    {
+        foreach (var s in taken.Where(s => s.Kind == SessionKind.Stream))
             await audit.WriteAsync(console.Login, "session.takeover", deviceId, new { sessionId = s.Id, from = s.Login });
-            await EndAsync(s, "taken_over");
-        }
+        await Task.WhenAll(taken.Select(s => EndAsync(s, "taken_over")));
     }
 
     private async Task<bool> InsertRowAsync(RelaySession s)
@@ -200,13 +219,105 @@ public sealed class SessionManager(
         await Task.WhenAll(revoked.Select(s => EndAsync(s, "revoked")));
     }
 
-    /// <summary>Ends sessions whose two sides did not both attach within 60 s, and idle control sessions.</summary>
+    /// <summary>
+    /// Ends sessions whose two sides did not both attach within 60 s and the sessions of devices offline for 30 s
+    /// (agent_offline); switches idle control sessions to view.
+    /// </summary>
     public Task SweepAsync()
     {
         var now = clock.GetUtcNow();
         _agentTokens.Sweep();
         var stale = _active.Values.Where(s => !s.Paired.Task.IsCompleted && now - s.CreatedAt >= PairTimeout).ToList();
-        var idle = _active.Values.Where(s => s.Paired.Task.IsCompleted && s.IsControlIdle(now)).ToList();
-        return Task.WhenAll(stale.Select(s => EndAsync(s, "timeout")).Concat(idle.Select(s => EndAsync(s, "idle"))));
+        var offline = _active.Values.Where(s => !stale.Contains(s) && IsDeviceGone(s.DeviceId, now)).ToList();
+        var idle = _active.Values.Where(s => s.Paired.Task.IsCompleted && s.IsControlIdle(now) && !offline.Contains(s)).ToList();
+        return Task.WhenAll(stale.Select(s => EndAsync(s, "timeout"))
+            .Concat(offline.Select(s => EndAsync(s, "agent_offline")))
+            .Concat(idle.Select(DemoteAsync)));
+    }
+
+    /// <summary>
+    /// The agent's control connection is gone and has not come back for <see cref="Presence.HeartbeatTimeout"/>
+    /// (a brief reconnect keeps the sessions; an agent that stopped answering is already 30 s past its last heartbeat).
+    /// </summary>
+    private bool IsDeviceGone(Guid deviceId, DateTimeOffset now)
+    {
+        var state = presence.Get(deviceId);
+        if (state is null) return true;
+        lock (state) return !state.Online && (state.LastSeen is not { } seen || now - seen >= Presence.HeartbeatTimeout);
+    }
+
+    /// <summary>Idle control session → view: input stops, the screen stays; the user can ask for control again.</summary>
+    public async Task DemoteAsync(RelaySession s)
+    {
+        lock (_startLock)
+        {
+            if (s.IsEnded || s.Mode != SessionMode.Control) return;
+            SetMode(s, SessionMode.View);
+        }
+        await audit.WriteAsync(s.Login, "session.mode_change", s.DeviceId, new { sessionId = s.Id, mode = "view", reason = "idle" });
+        await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "idle" }, toAgent: true);
+        notifier.DeviceChanged(s.DeviceId);
+    }
+
+    /// <summary>
+    /// "제어 다시 얻기" in a session switched to view: control again when the user still has control rights on the device
+    /// and nobody else took control meanwhile; otherwise the console is told why ("forbidden" / "busy").
+    /// </summary>
+    public async Task RegainControlAsync(RelaySession s)
+    {
+        if (s.IsEnded || s.Mode == SessionMode.Control) return;
+        if (await LevelAsync(s.UserId, s.DeviceId) != AccessLevel.Control)
+        {
+            await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "forbidden" }, toAgent: false);
+            return;
+        }
+        string? holder;
+        lock (_startLock)
+        {
+            if (s.IsEnded) return;
+            var others = ForDevice(s.DeviceId).Where(x => x != s);
+            holder = SessionPolicy.IsBusy(others, s.UserId, SessionKind.Stream, SessionMode.Control) ? ControlHolder(s.DeviceId) ?? "" : null;
+            if (holder is null)
+            {
+                SetMode(s, SessionMode.Control);
+                s.MarkInput();
+            }
+        }
+        if (holder is not null)
+        {
+            await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "busy", Holder = holder }, toAgent: false);
+            return;
+        }
+        await audit.WriteAsync(s.Login, "session.mode_change", s.DeviceId, new { sessionId = s.Id, mode = "control", reason = "regained" });
+        await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.Control, Reason = "regained" }, toAgent: true);
+        notifier.DeviceChanged(s.DeviceId);
+    }
+
+    /// <summary>Under <see cref="_startLock"/>: mode and the device's session label move together.</summary>
+    private void SetMode(RelaySession s, SessionMode mode)
+    {
+        var state = presence.Get(s.DeviceId);
+        var oldLabel = s.Label;
+        s.Mode = mode;
+        if (state is null) return;
+        lock (state)
+        {
+            if (state.ActiveSessions.Remove(oldLabel)) state.ActiveSessions.Add(s.Label);
+        }
+    }
+
+    private static Task SendModeAsync(RelaySession s, SessionModeChanged msg, bool toAgent) =>
+        Task.WhenAll(
+            s.ConsoleConn?.TrySendAsync(Channel.Stream, MsgType.SessionMode, msg, s.Id.ToString()) ?? Task.CompletedTask,
+            toAgent ? s.AgentConn?.TrySendAsync(Channel.Stream, MsgType.SessionMode, msg, s.Id.ToString()) ?? Task.CompletedTask : Task.CompletedTask);
+
+    private async Task<AccessLevel> LevelAsync(int userId, Guid deviceId)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var u = await db.AdminUsers.AsNoTracking().Include(x => x.Permissions).FirstOrDefaultAsync(x => x.Id == userId);
+        var d = await db.Devices.AsNoTracking().Where(x => x.Id == deviceId && !x.Revoked)
+            .Select(x => new { x.SiteId, x.Site!.CustomerId }).FirstOrDefaultAsync();
+        if (u is null || u.Disabled || d is null) return AccessLevel.None;
+        return Rbac.Resolve(u.Role == Roles.Admin, u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)), d.SiteId, d.CustomerId);
     }
 }

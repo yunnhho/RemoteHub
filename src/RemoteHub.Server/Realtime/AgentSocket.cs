@@ -46,6 +46,13 @@ public static class AgentSocket
             notifier.DeviceChanged(device.Id);
             return;
         }
+        // Pinned but no id sent: older agent or firmware not readable right now. Allowed (a WMI hiccup after boot must
+        // not lock out the real PC), but the console shows it and it is audited, since a clone could hide this way.
+        if (presence.SetHardwareIdMissing(device.Id, hardwareId is null && device.HardwareId is not null))
+        {
+            log.LogWarning("Agent {DeviceId} ({Name}) connected without a hardware id although one is pinned", device.Id, device.Name);
+            await audit.WriteAsync("agent:" + device.Name, "device.hwid_missing", device.Id, new { device.Name, pinned = device.HardwareId });
+        }
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         var conn = new WsConn(ws);
         var id = device.Id;
@@ -91,13 +98,13 @@ public static class AgentSocket
                 switch (env.Type)
                 {
                     case MsgType.Heartbeat:
-                        presence.Heartbeat(id, env.Unpack(Heartbeat.Parser));
+                        var pushNow = presence.Heartbeat(id, env.Unpack(Heartbeat.Parser));
                         if (!updateOffered && presence.Get(id) is { } state)
                         {
                             updateOffered = true;
-                            await AgentPush.OfferAsync(state, await push.LoadReleasesAsync());
+                            await push.OfferAfterConnectAsync(state);
                         }
-                        notifier.DeviceChanged(id);
+                        if (pushNow) notifier.DeviceChanged(id);
                         break;
                     case MsgType.SessionEnd:
                         var end = env.Unpack(SessionEnd.Parser);

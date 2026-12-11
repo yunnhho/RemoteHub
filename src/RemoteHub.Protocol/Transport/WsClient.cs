@@ -36,16 +36,37 @@ namespace RemoteHub.Protocol.Transport
                 return ToHex(sha.ComputeHash(cert.GetRawCertData()));
         }
 
-        public static bool Matches(X509Certificate cert, string pinHex)
+        /// <summary>
+        /// Pins in a pin string: several may be listed (comma, semicolon or whitespace separated) so a renewed server
+        /// certificate can be pinned before it goes live. Colons inside a pin are ignored; upper-case hex.
+        /// </summary>
+        public static string[] ParsePins(string pins)
         {
-            return cert != null && !string.IsNullOrEmpty(pinHex)
-                && string.Equals(Fingerprint(cert), pinHex.Trim().Replace(":", ""), StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(pins)) return new string[0];
+            var list = new List<string>();
+            foreach (var p in pins.Split(new[] { ',', ';', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pin = p.Replace(":", "").ToUpperInvariant();
+                if (pin.Length > 0 && !list.Contains(pin)) list.Add(pin);
+            }
+            return list.ToArray();
         }
 
-        /// <summary>Pin set: accept only the pinned cert. No pin: normal chain validation.</summary>
+        /// <summary>True when the certificate matches any pin in <paramref name="pinHex"/> (see <see cref="ParsePins"/>).</summary>
+        public static bool Matches(X509Certificate cert, string pinHex)
+        {
+            if (cert == null) return false;
+            var pins = ParsePins(pinHex);
+            if (pins.Length == 0) return false;
+            var fp = Fingerprint(cert);
+            foreach (var pin in pins) if (pin == fp) return true;
+            return false;
+        }
+
+        /// <summary>Pin(s) set: accept only a pinned cert (expiry and host name are not checked). No pin: normal chain validation.</summary>
         public static bool Validate(X509Certificate cert, SslPolicyErrors errors, string pinHex)
         {
-            return string.IsNullOrEmpty(pinHex) ? errors == SslPolicyErrors.None : Matches(cert, pinHex);
+            return ParsePins(pinHex).Length == 0 ? errors == SslPolicyErrors.None : Matches(cert, pinHex);
         }
 
         internal static string ToHex(byte[] bytes)
@@ -66,6 +87,9 @@ namespace RemoteHub.Protocol.Transport
         private const int OpContinuation = 0, OpText = 1, OpBinary = 2, OpClose = 8, OpPing = 9, OpPong = 10;
         // GetBytes on the default RandomNumberGenerator is thread-safe: one shared instance for keys and masks.
         private static readonly RandomNumberGenerator Rng = RandomNumberGenerator.Create();
+
+        /// <summary>SHA-256 of the server certificate seen in the TLS handshake (wss only), upper-case hex.</summary>
+        public string ServerCertFingerprint { get; private set; }
 
         private readonly TcpClient _tcp;
         private readonly Stream _stream;
@@ -91,6 +115,7 @@ namespace RemoteHub.Protocol.Transport
             bool secure = uri.Scheme == "wss" || uri.Scheme == "https";
             int port = uri.IsDefaultPort ? (secure ? 443 : 80) : uri.Port;
             var tcp = new TcpClient { NoDelay = true };
+            string fingerprint = null;
             try
             {
                 using (ct.Register(() => tcp.Close()))
@@ -101,12 +126,16 @@ namespace RemoteHub.Protocol.Transport
                     if (proxy != null) await ProxyConnectAsync(stream, uri.Host, port).ConfigureAwait(false);
                     if (secure)
                     {
-                        var ssl = new SslStream(stream, false, (s, cert, chain, errors) => CertPinning.Validate(cert, errors, certPinHex));
+                        var ssl = new SslStream(stream, false, (s, cert, chain, errors) =>
+                        {
+                            if (cert != null) fingerprint = CertPinning.Fingerprint(cert);
+                            return CertPinning.Validate(cert, errors, certPinHex);
+                        });
                         await ssl.AuthenticateAsClientAsync(uri.Host, null, SslProtocols.Tls12, false).ConfigureAwait(false);
                         stream = ssl;
                     }
                     await HandshakeAsync(stream, uri, headers).ConfigureAwait(false);
-                    return new WsClient(tcp, stream, maxMessageSize);
+                    return new WsClient(tcp, stream, maxMessageSize) { ServerCertFingerprint = fingerprint };
                 }
             }
             catch

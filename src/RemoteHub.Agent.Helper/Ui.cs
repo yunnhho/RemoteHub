@@ -26,14 +26,25 @@ namespace RemoteHub.Agent.Helper
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             BackColor = Color.FromArgb(200, 30, 30);
-            var font = new Font("Malgun Gothic", 10f, FontStyle.Bold);
-            var size = TextRenderer.MeasureText(text, font);
-            ClientSize = new Size(size.Width + 24, size.Height + 8);
-            Location = new Point(screen.Bounds.X + (screen.Bounds.Width - Width) / 2, screen.Bounds.Y);
-            Controls.Add(new Label { Text = text, Font = font, ForeColor = Color.White, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter });
+            _screen = screen;
+            _label = new Label { Font = new Font("Malgun Gothic", 10f, FontStyle.Bold), ForeColor = Color.White, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+            Controls.Add(_label);
+            SetText(text);
             // other topmost windows may cover us: re-assert periodically without stealing focus
             _topmost.Tick += (s, e) => SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             _topmost.Start();
+        }
+
+        private readonly Screen _screen;
+        private readonly Label _label;
+
+        /// <summary>UI thread only. Resizes and re-centres the banner on its screen.</summary>
+        public void SetText(string text)
+        {
+            var size = TextRenderer.MeasureText(text, _label.Font);
+            ClientSize = new Size(size.Width + 24, size.Height + 8);
+            Location = new Point(_screen.Bounds.X + (_screen.Bounds.Width - Width) / 2, _screen.Bounds.Y);
+            _label.Text = text;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -150,6 +161,7 @@ namespace RemoteHub.Agent.Helper
                     var pump = new StreamPump(conn, monitors[index], CapturerFactory.Create, DesktopSync.SwitchToInputDesktop);
                     _session = new RelaySession(conn, _options.Control, monitors, index, pump, _input,
                         text => _ui.Post(_ => ClipboardWatcher.SetText(text), null));
+                    _session.ControlChanged += control => _ui.Post(_ => ShowMode(control), null);
                     Log.Info("Relay connected: session " + _options.SessionId + ", mode " + (_options.Control ? "control" : "view"));
                     await _session.RunAsync(_cts.Token).ConfigureAwait(false);
                 }
@@ -165,6 +177,13 @@ namespace RemoteHub.Agent.Helper
                 ExitCode = 1;
                 Log.Error("Relay session ended with error", ex);
             }
+        }
+
+        private void ShowMode(bool control)
+        {
+            var text = HelperOptions.BannerFor(_options.Admin, control);
+            foreach (var b in _banners) b.SetText(text);
+            _tray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
         }
 
         private void OnLocalClipboard(string text)

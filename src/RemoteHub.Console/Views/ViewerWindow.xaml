@@ -3,10 +3,16 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="{Binding Title}" Width="1280" Height="800" WindowStartupLocation="CenterScreen"
         PreviewKeyDown="OnPreviewKeyDown" PreviewKeyUp="OnPreviewKeyUp">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="B2V"/>
+    </Window.Resources>
     <DockPanel>
         <ToolBarTray DockPanel.Dock="Top">
             <ToolBar>
                 <Button Content="{Binding ModeButtonText}" Command="{Binding ToggleModeCommand}"/>
+                <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" Margin="4,0,0,0" FontWeight="Bold"
+                        Visibility="{Binding CanRegainControl, Converter={StaticResource B2V}}"
+                        ToolTip="입력이 없어 보기 모드로 바뀐 세션의 제어를 다시 얻습니다."/>
                 <Separator/>
                 <ToggleButton Content="창에 맞춤" IsChecked="{Binding FitToWindow}" ToolTip="해제하면 1:1 크기로 표시"/>
                 <Separator/>

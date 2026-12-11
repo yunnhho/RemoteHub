@@ -40,6 +40,8 @@ enum MsgType {
   MSG_TYPE_STREAM_SETTINGS = 230;    // Console -> Agent (monitor switch audited) : StreamSettings
   MSG_TYPE_PING = 240;               // Console -> Agent           : Ping
   MSG_TYPE_PONG = 241;               // Agent -> Console           : Ping (echo)
+  MSG_TYPE_SESSION_MODE = 250;       // Server -> Console & Agent (relay, server-originated only) : SessionModeChanged
+  MSG_TYPE_CONTROL_REQUEST = 251;    // Console -> Server (relay, not forwarded) : ControlRequest
 
   // ---- File (3xx) ----
   MSG_TYPE_FILE_LIST_REQUEST = 300;    // Console -> Agent : FileListRequest
@@ -115,6 +117,7 @@ message DeviceStatus {
   int64 last_seen_unix_ms = 4;
   repeated string active_sessions = 5; // "control:<login>" / "view:<login>" labels for the console list
   bool hardware_conflict = 6;           // a PC with another hardware id tried to connect as this device (cloned image?)
+  bool hardware_id_missing = 7;         // the device has a pinned hardware id but connected without one (check not possible)
 }
 
 enum SessionKind {
@@ -156,7 +159,7 @@ message SessionStart {
 
 message SessionEnd {
   string session_id = 1;
-  string reason = 2;        // "closed", "peer_disconnected", "timeout", "reboot", "revoked"
+  string reason = 2;        // "closed", "peer_disconnected", "timeout", "reboot", "revoked", "taken_over", "agent_offline", "audit_unavailable"
 }
 
 enum PowerAction {
@@ -207,13 +210,24 @@ message UpdateAvailable {
   string version = 1;
   string download_path = 2;  // relative to server base url, GET with "Authorization: Device <token>"
   string sha256_hex = 3;     // of the package bytes
-  string signature_b64 = 4;  // RSA PKCS#1 v1.5 SHA-256 signature over the package bytes
+  string signature_b64 = 4;  // RSA PKCS#1 v1.5 SHA-256 signature over UTF-8 "<version>|<sha256_hex lower-case>" (ReleaseSignature)
 }
 
 message AgentConfig {
   string protection_password_hash = 1;  // PBKDF2 "pbkdf2-sha256$<iter>$<salt b64>$<hash b64>"; empty = no protection configured
   int32 heartbeat_interval_sec = 2;     // default 10
+  repeated string cert_pins = 3;        // accepted server certificate SHA-256 pins (current + next); empty = keep local pins
 }
+
+// A control session went idle (15 min without input) and was switched to view, or control was given back/refused.
+message SessionModeChanged {
+  SessionMode mode = 1;
+  string reason = 2;        // "idle" (demoted), "regained", "busy" (regain refused: someone else controls), "forbidden"
+  string holder = 3;        // reason "busy": login of the current control holder
+}
+
+// Console asks to get control back in a session that was switched to view.
+message ControlRequest {}
 
 // ---------------------------------------------------------------------------
 // Stream

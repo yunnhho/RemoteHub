@@ -15,7 +15,8 @@ public sealed class ViewerSession : IDisposable
     private readonly ITileDecoder _decoder;
     private readonly Func<long> _nowMs;
 
-    public bool IsControl { get; }
+    /// <summary>Switches when the server changes the session's mode (idle → view, control regained).</summary>
+    public bool IsControl { get; private set; }
     public FrameBuffer Buffer { get; } = new();
     public StreamStats Stats { get; } = new();
 
@@ -23,6 +24,7 @@ public sealed class ViewerSession : IDisposable
     public event Action<MonitorList>? MonitorsReceived;
     public event Action<string>? ClipboardReceived;
     public event Action<string>? Closed;                          // Korean reason text
+    public event Action<SessionModeChanged>? ModeChanged;
 
     public ViewerSession(EnvelopeConnection conn, bool isControl, ITileDecoder decoder, Func<long>? nowMs = null)
     {
@@ -62,7 +64,14 @@ public sealed class ViewerSession : IDisposable
             case MsgType.MonitorList: MonitorsReceived?.Invoke(env.Unpack(MonitorList.Parser)); break;
             case MsgType.Clipboard: ClipboardReceived?.Invoke(env.Unpack(RemoteHub.Protocol.Clipboard.Parser).Text); break;
             case MsgType.Pong: Stats.OnPong((long)env.Unpack(Ping.Parser).TimestampMs, _nowMs()); break;
+            case MsgType.SessionMode: OnMode(env.Unpack(SessionModeChanged.Parser)); break;
         }
+    }
+
+    private void OnMode(SessionModeChanged m)
+    {
+        IsControl = m.Mode == SessionMode.Control;
+        ModeChanged?.Invoke(m);
     }
 
     private void OnFrame(Envelope env)
@@ -109,6 +118,9 @@ public sealed class ViewerSession : IDisposable
 
     public Task<bool> SendSettingsAsync(int monitor, StreamQuality quality, bool requestKeyFrame) =>
         TrySend(MsgType.StreamSettings, new StreamSettings { Monitor = monitor, Quality = quality, RequestKeyFrame = requestKeyFrame }, false);
+
+    /// <summary>"제어 다시 얻기" after the server switched an idle session to view; the answer comes as <see cref="ModeChanged"/>.</summary>
+    public Task<bool> SendControlRequestAsync() => TrySend(MsgType.ControlRequest, new ControlRequest(), false);
 
     public Task<bool> SendPingAsync() =>
         TrySend(MsgType.Ping, new Ping { TimestampMs = (ulong)_nowMs() }, false);
