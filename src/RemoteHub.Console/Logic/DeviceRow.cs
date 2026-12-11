@@ -32,6 +32,11 @@ public sealed partial class DeviceRow : ObservableObject
     [ObservableProperty] private string _warningText;
 
     public const string CloneSuspectedText = "복제 의심";
+    public const string HardwareIdMissingText = "식별값 없음";
+
+    /// <summary>Clone suspicion wins: it is the actionable one.</summary>
+    public static string WarningFor(bool conflict, bool idMissing) =>
+        conflict ? CloneSuspectedText : idMissing ? HardwareIdMissingText : "";
 
     public DeviceRow(DeviceDto d)
     {
@@ -43,7 +48,7 @@ public sealed partial class DeviceRow : ObservableObject
         _loggedInUser = d.LoggedInUser ?? ""; _ipText = string.Join(", ", d.IpAddresses);
         _os = d.Os ?? ""; _agentVersion = d.AgentVersion ?? ""; _lastSeen = d.LastSeen;
         _sessionsText = string.Join(", ", d.ActiveSessions); _monitors = d.Monitors;
-        _warningText = d.HardwareConflict ? CloneSuspectedText : "";
+        _warningText = WarningFor(d.HardwareConflict, d.HardwareIdMissing);
     }
 
     public static double Percent(ulong used, ulong total) => total == 0 ? 0 : Math.Round(used * 100.0 / total, 1);
@@ -61,7 +66,7 @@ public sealed partial class DeviceRow : ObservableObject
         Online = s.Online;
         if (s.LastSeenUnixMs > 0) LastSeen = DateTimeOffset.FromUnixTimeMilliseconds(s.LastSeenUnixMs);
         SessionsText = string.Join(", ", s.ActiveSessions);
-        WarningText = s.HardwareConflict ? CloneSuspectedText : "";
+        WarningText = WarningFor(s.HardwareConflict, s.HardwareIdMissing);
         var hb = s.LastHeartbeat;
         if (hb == null) return;
         CpuPercent = Math.Round(hb.CpuPercent, 1);

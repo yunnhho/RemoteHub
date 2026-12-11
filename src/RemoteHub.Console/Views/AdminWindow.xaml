@@ -120,6 +120,8 @@
                                 <ComboBox Width="80" ItemsSource="{x:Static vm:AdminViewModel.Levels}" SelectedItem="{Binding PermLevel}"/>
                                 <Button Content="추가" Command="{Binding AddPermissionCommand}"/>
                             </WrapPanel>
+                            <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="2,4" Foreground="#B71C1C"
+                                       Text="주의: control은 그 범위의 모든 PC에 대한 관리자(SYSTEM) 권한과 같습니다. 화면 제어와 함께 파일 전송으로 모든 경로를 읽고 쓸 수 있습니다. view는 화면 보기만 가능합니다."/>
                             <WrapPanel DockPanel.Dock="Bottom">
                                 <Button Content="선택 제거" Command="{Binding RemovePermissionCommand}"/>
                                 <Button Content="권한 저장" Command="{Binding SavePermissionsCommand}"/>

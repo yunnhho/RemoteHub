@@ -293,6 +293,117 @@ public class SessionRelayTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task Takeover_AlsoEndsTheHoldersFileSessions()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var held = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        await s.Agent.ExpectAsync(MsgType.SessionStart);
+        var file = await RequestAsync(s.Console, s.DeviceId, SessionKind.File, SessionMode.Control);
+        file.Ok.Should().BeTrue();
+        await s.Agent.ExpectAsync(MsgType.SessionStart);
+
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        await using var adminConsole = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
+        (await RequestAsync(adminConsole, s.DeviceId, SessionKind.Stream, SessionMode.Control, takeover: true)).Ok.Should().BeTrue();
+
+        var ended = new HashSet<(string, string)>();
+        for (var i = 0; i < 2; i++)
+        {
+            var end = (await s.Console.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser);
+            ended.Add((end.SessionId, end.Reason));
+        }
+        ended.Should().BeEquivalentTo(new[] { (held.SessionId, "taken_over"), (file.SessionId, "taken_over") });
+    }
+
+    private static void BackdateInput(RelaySession session, TimeSpan by) =>
+        typeof(RelaySession).GetField("_lastInputTicks", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(session, DateTimeOffset.UtcNow.Subtract(by).UtcTicks);
+
+    [Fact]
+    public async Task IdleControl_SwitchesToView_AndCanBeRegained()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var helperRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+        var sessions = f.Get<SessionManager>();
+        var session = sessions.Get(Guid.Parse(resp.SessionId))!;
+        await session.Paired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        BackdateInput(session, SessionManager.ControlIdleTimeout);
+        await sessions.SweepAsync();
+
+        var toConsole = (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser);
+        (toConsole.Mode, toConsole.Reason).Should().Be((SessionMode.View, "idle"));
+        (await helperRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser).Mode.Should().Be(SessionMode.View);
+        session.IsEnded.Should().BeFalse("idle demotes to view instead of ending");
+
+        // Input is no longer relayed, and the control slot is free for someone else.
+        await consoleRelay.SendAsync(MsgType.KeyEvent, new KeyEvent { VirtualKey = 0x41, Down = true }, Channel.Stream, resp.SessionId);
+        await consoleRelay.SendAsync(MsgType.ControlRequest, new ControlRequest(), Channel.Stream, resp.SessionId);
+        var regained = (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser);
+        (regained.Mode, regained.Reason).Should().Be((SessionMode.Control, "regained"));
+        var next = await helperRelay.ExpectAsync(MsgType.SessionMode);
+        next.Unpack(SessionModeChanged.Parser).Mode.Should().Be(SessionMode.Control, "the key sent while in view never reached the helper");
+
+        await using var db = f.Db();
+        (await db.AuditLogs.CountAsync(a => a.DeviceId == s.DeviceId && a.Action == "session.mode_change")).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Regain_IsRefused_WhileSomeoneElseHoldsControl()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var helperRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+        var sessions = f.Get<SessionManager>();
+        var session = sessions.Get(Guid.Parse(resp.SessionId))!;
+        await session.Paired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        BackdateInput(session, SessionManager.ControlIdleTimeout);
+        await sessions.SweepAsync();
+        await consoleRelay.ExpectAsync(MsgType.SessionMode);
+
+        var other = await f.CreateUserAsync(Roles.User, new Grant("customer", s.CustomerId, "control"));
+        await using var otherConsole = await f.ConnectAsync("/ws/console", "Bearer " + other.Token);
+        (await RequestAsync(otherConsole, s.DeviceId, SessionKind.Stream, SessionMode.Control)).Ok.Should().BeTrue();
+
+        await consoleRelay.SendAsync(MsgType.ControlRequest, new ControlRequest(), Channel.Stream, resp.SessionId);
+        var busy = (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser);
+        (busy.Mode, busy.Reason, busy.Holder).Should().Be((SessionMode.View, "busy", other.Login));
+        session.Mode.Should().Be(SessionMode.View);
+    }
+
+    [Fact]
+    public async Task DeviceOfflineFor30s_EndsItsSessions()
+    {
+        var s = await SetupAsync();
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View);
+        await s.Agent.ExpectAsync(MsgType.SessionStart);
+        await s.Agent.DisposeAsync();
+        await AgentTests.ExpectStatusAsync(s.Console, s.DeviceId, st => !st.Online);
+
+        var sessions = f.Get<SessionManager>();
+        await sessions.SweepAsync();
+        sessions.Get(Guid.Parse(resp.SessionId))!.IsEnded.Should().BeFalse("a brief reconnect keeps the session");
+
+        var state = f.Get<Presence>().Get(s.DeviceId)!;
+        lock (state) state.LastSeen = DateTimeOffset.UtcNow - Presence.HeartbeatTimeout;
+        await sessions.SweepAsync();
+        var end = (await s.Console.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser);
+        (end.SessionId, end.Reason).Should().Be((resp.SessionId, "agent_offline"));
+    }
+
+    [Fact]
     public async Task Startup_ClosesSessionsLeftOpenByPreviousRun()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);

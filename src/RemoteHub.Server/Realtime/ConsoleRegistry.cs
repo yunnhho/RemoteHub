@@ -14,6 +14,43 @@ public sealed class ConsoleClient(int userId, string login, bool isAdmin, IReadO
     public WsConn Conn { get; } = conn;
 
     public AccessLevel LevelFor(int siteId, int customerId) => Rbac.Resolve(IsAdmin, Grants, siteId, customerId);
+
+    // Latest unsent status per device. One send loop per console: a slow console gets the newest status of each
+    // device when it catches up instead of a growing pile of send tasks (bounded by the number of devices).
+    private readonly Dictionary<string, DeviceStatus> _pending = [];
+    private bool _sending;
+
+    /// <summary>Queues <paramref name="status"/>, replacing an unsent older status of the same device. Never blocks.</summary>
+    public void Enqueue(DeviceStatus status)
+    {
+        lock (_pending)
+        {
+            _pending[status.DeviceId] = status;
+            if (_sending) return;
+            _sending = true;
+        }
+        _ = DrainAsync();
+    }
+
+    private async Task DrainAsync()
+    {
+        while (true)
+        {
+            DeviceStatus next;
+            lock (_pending)
+            {
+                if (_pending.Count == 0)
+                {
+                    _sending = false;
+                    return;
+                }
+                var first = _pending.First();
+                _pending.Remove(first.Key);
+                next = first.Value;
+            }
+            await Conn.TrySendAsync(Channel.Control, MsgType.DeviceStatus, next); // never throws
+        }
+    }
 }
 
 /// <summary>Live /ws/console connections; pushes DeviceStatus only to consoles allowed to see the device.</summary>
@@ -27,22 +64,22 @@ public sealed class ConsoleRegistry
     public void Remove(ConsoleClient c) => _clients.TryRemove(c, out _);
     public IEnumerable<ConsoleClient> ForUser(int userId) => All.Where(c => c.UserId == userId);
 
-    public Task PushAsync(DeviceStatus status, int siteId, int customerId) =>
-        Task.WhenAll(_clients.Keys
-            .Where(c => c.LevelFor(siteId, customerId) != AccessLevel.None)
-            .Select(c => c.Conn.TrySendAsync(Channel.Control, MsgType.DeviceStatus, status)));
+    public void Push(DeviceStatus status, int siteId, int customerId)
+    {
+        foreach (var c in _clients.Keys.Where(c => c.LevelFor(siteId, customerId) != AccessLevel.None)) c.Enqueue(status);
+    }
 }
 
 /// <summary>Publishes the current status of a device to authorized consoles.</summary>
 public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
 {
     /// <summary>
-    /// Fire-and-forget: a stalled console (half-open TCP) holds its send for up to 10 s, which must not delay session
-    /// starts, agent message handling or housekeeping. Sends never throw (TrySendAsync).
+    /// Never waits: a stalled console (half-open TCP) holds its send for up to 10 s, which must not delay session
+    /// starts, agent message handling or housekeeping. Each console coalesces queued statuses per device.
     /// </summary>
     public void DeviceChanged(Guid deviceId)
     {
         var s = presence.Get(deviceId);
-        if (s is not null) _ = consoles.PushAsync(presence.StatusOf(s), s.SiteId, s.CustomerId);
+        if (s is not null) consoles.Push(presence.StatusOf(s), s.SiteId, s.CustomerId);
     }
 }

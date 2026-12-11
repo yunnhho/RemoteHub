@@ -9,13 +9,19 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
     private bool _consoleClaimed, _agentClaimed;
     private int _ended;
     private long _lastInputTicks = createdAt.UtcTicks;
+    private int _mode = (int)mode;
 
     public Guid Id { get; } = id;
     public Guid DeviceId { get; } = deviceId;
     public int UserId { get; } = userId;
     public string Login { get; } = login;
     public SessionKind Kind { get; } = kind;
-    public SessionMode Mode { get; } = mode;
+    /// <summary>Changes only from control to view (idle) and back (regained), under the session manager's start lock.</summary>
+    public SessionMode Mode
+    {
+        get => (SessionMode)Volatile.Read(ref _mode);
+        set => Volatile.Write(ref _mode, (int)value);
+    }
     public int Monitor { get; set; } = monitor;
     public DateTimeOffset CreatedAt { get; } = createdAt;
     /// <summary>Hash of the admin token that started the session; the session lives only as long as that token.</summary>
@@ -26,6 +32,8 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
     public TaskCompletionSource Paired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public CancellationTokenSource Ended { get; } = new();
     public bool IsEnded => Volatile.Read(ref _ended) == 1;
+    /// <summary>Taken over and about to end: no longer counts for the busy check (set under the start lock).</summary>
+    public bool Superseded { get; set; }
 
     public string Label => (Mode == SessionMode.Control ? "control:" : "view:") + Login;
 
@@ -56,7 +64,7 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
 
     /// <summary>
     /// A STREAM control session without console input for <see cref="SessionManager.ControlIdleTimeout"/>: it only
-    /// blocks others from taking control. View and file sessions never go idle.
+    /// blocks others from taking control, so it is switched to view. View and file sessions never go idle.
     /// </summary>
     public bool IsControlIdle(DateTimeOffset now) =>
         Kind == SessionKind.Stream && Mode == SessionMode.Control
@@ -79,7 +87,7 @@ public static class SessionPolicy
     public static bool IsBusy(IEnumerable<RelaySession> activeOnDevice, int userId, SessionKind kind, SessionMode mode)
     {
         if (kind != SessionKind.Stream) return false;
-        var same = activeOnDevice.Where(s => !s.IsEnded && s.Kind == SessionKind.Stream && s.Mode == mode).ToList();
+        var same = activeOnDevice.Where(s => !s.IsEnded && !s.Superseded && s.Kind == SessionKind.Stream && s.Mode == mode).ToList();
         if (mode == SessionMode.Control) return same.Count > 0;
         return same.Count >= MaxViewSessionsPerDevice || same.Count(s => s.UserId == userId) >= MaxViewSessionsPerUserPerDevice;
     }

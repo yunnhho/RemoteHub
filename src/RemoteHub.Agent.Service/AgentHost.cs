@@ -25,8 +25,13 @@ namespace RemoteHub.Agent.Service
 
         public AgentHost(AgentPaths paths) { _paths = paths; }
 
+        /// <summary>Abandoned upload parts are checked at start and once a day.</summary>
+        public static readonly TimeSpan PartSweepInterval = TimeSpan.FromDays(1);
+
         public async Task RunAsync(CancellationToken ct)
         {
+            if (_runtime == null) _runtime = new AgentRuntime(_paths);
+            _ = Task.Run(() => SweepPartsAsync(ct));
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -46,6 +51,20 @@ namespace RemoteHub.Agent.Service
             {
                 if (_runtime != null) _runtime.StopAll();
             }
+        }
+
+        private async Task SweepPartsAsync(CancellationToken ct)
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    try { _runtime.SweepParts(); }
+                    catch (Exception ex) { Log.Error("upload part cleanup failed", ex); }
+                    await Task.Delay(PartSweepInterval, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
         }
 
         /// <summary>One connect attempt (incl. config load and enrollment). Returns the delay before the next attempt.</summary>
@@ -74,6 +93,7 @@ namespace RemoteHub.Agent.Service
                 using (var conn = new EnvelopeConnection(transport, Channel.Control))
                 using (ct.Register(conn.Dispose))
                 {
+                    _runtime.SetConnectedCertificate(transport.ServerCertFingerprint);
                     Log.Info("connected to " + settings.ServerUrl + " as device " + creds.DeviceId);
                     up = Stopwatch.StartNew();
                     await new ControlSession(conn, _runtime, _collector.Collect).RunAsync(ct).ConfigureAwait(false);
@@ -146,17 +166,30 @@ namespace RemoteHub.Agent.Service
         private volatile AgentSettings _settings;
         private volatile DeviceCredentials _creds;
 
+        private readonly PartRegistry _parts;
+
         public AgentRuntime(AgentPaths paths)
         {
             _paths = paths;
             _updater = new Updater(paths);
+            _parts = new PartRegistry(paths.PartsList);
         }
 
+        /// <summary>Deletes upload parts nobody resumed for 7 days (see <see cref="PartRegistry"/>).</summary>
+        public void SweepParts() { _parts.Sweep(DateTime.UtcNow); }
+
+        /// <summary>Per connection attempt: also gives updates that gave up (see <see cref="MaxInstallFailures"/>) a new chance.</summary>
         public void SetIdentity(AgentSettings settings, DeviceCredentials creds)
         {
             _settings = settings;
             _creds = creds;
+            lock (_installFailures) _installFailures.Clear();
         }
+
+        private volatile string _connectedCert;
+
+        /// <summary>Certificate of the current /ws/agent connection (it passed the pin check).</summary>
+        public void SetConnectedCertificate(string fingerprint) { _connectedCert = fingerprint; }
 
         public bool StartStream(SessionStart start) { return _helper.StartStream(_settings.ServerUrl, _settings.CertPin, _settings.Proxy, start); }
 
@@ -180,7 +213,7 @@ namespace RemoteHub.Agent.Service
                 using (cts.Token.Register(conn.Dispose))
                 {
                     Log.Info("file session " + start.SessionId + " connected");
-                    await new FileSessionHandler(conn).RunAsync(cts.Token).ConfigureAwait(false);
+                    await new FileSessionHandler(conn, parts: _parts).RunAsync(cts.Token).ConfigureAwait(false);
                 }
             }
             catch (Exception ex) when (!cts.IsCancellationRequested) { Log.Warn("file session " + start.SessionId + " failed", ex); }
@@ -218,15 +251,67 @@ namespace RemoteHub.Agent.Service
         public void ApplyConfig(AgentConfig config)
         {
             ProtectionStore.Save(_paths.ProtectDat, config.ProtectionPasswordHash);
+            ApplyCertPins(config);
+        }
+
+        /// <summary>
+        /// Server certificate renewal: the server lists the current and the next pin; storing them lets this agent
+        /// connect after the switch. A list without the certificate this connection uses is ignored, so a typo cannot
+        /// lock the agent out.
+        /// </summary>
+        private void ApplyCertPins(AgentConfig config)
+        {
+            var settings = _settings;
+            var pins = CertPinning.ParsePins(string.Join(",", config.CertPins));
+            var merged = MergePins(settings == null ? null : settings.CertPin, pins, _connectedCert);
+            if (merged == null) return;
+            try
+            {
+                settings.CertPin = merged;
+                settings.Save(_paths.AgentJson);
+                Log.Info("server certificate pins updated: " + merged);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Log.Error("saving certificate pins failed", ex);
+            }
+        }
+
+        /// <summary>New pin string to store, or null to keep the current one (no list, unchanged, or missing the live certificate).</summary>
+        public static string MergePins(string current, string[] offered, string connectedFingerprint)
+        {
+            if (offered == null || offered.Length == 0) return null;
+            if (string.IsNullOrEmpty(connectedFingerprint) || Array.IndexOf(offered, connectedFingerprint.ToUpperInvariant()) < 0)
+            {
+                Log.Warn("server certificate pin list ignored: it does not include the certificate of this connection");
+                return null;
+            }
+            var merged = string.Join(",", offered);
+            return string.Equals(merged, string.Join(",", CertPinning.ParsePins(current)), StringComparison.Ordinal) ? null : merged;
         }
 
         /// <summary>After a failed install or download the same offer is retried once this has passed (e.g. msiexec 1618).</summary>
         public static readonly TimeSpan UpdateRetryDelay = TimeSpan.FromHours(1);
+        /// <summary>
+        /// Failed installs of one version before giving up on it until the next connection or a newer release
+        /// (each retry downloads the whole package again).
+        /// </summary>
+        public const int MaxInstallFailures = 5;
 
         private volatile UpdateAvailable _lastOffer;
+        private readonly Dictionary<string, int> _installFailures = new Dictionary<string, int>();
 
         public void Update(UpdateAvailable update)
         {
+            lock (_installFailures)
+            {
+                int failures;
+                if (_installFailures.TryGetValue(update.Version, out failures) && failures >= MaxInstallFailures)
+                {
+                    Log.Warn("update " + update.Version + " ignored: failed " + failures + " times (retried after reconnect or for a newer release)");
+                    return;
+                }
+            }
             _lastOffer = update;
             var settings = _settings;
             var creds = _creds;
@@ -241,20 +326,39 @@ namespace RemoteHub.Agent.Service
                     // during the download.
                     if (HasActiveSessions())
                     {
+                        // Also offered again when the last session ends; the timer covers a session that outlives
+                        // this connection's offers.
                         Log.Info("update " + update.Version + " deferred: a remote session is active");
                         package.Dispose();
+                        RetryLater(update);
                         return;
                     }
                     _updater.Install(package, update.Version);
                     // Still running: a successful upgrade would have stopped this service.
-                    RetryLater(update);
+                    RetryAfterFailure(update);
                 }
                 catch (Exception ex)
                 {
                     Log.Error("update " + update.Version + " failed", ex);
-                    RetryLater(update);
+                    RetryAfterFailure(update);
                 }
             });
+        }
+
+        private void RetryAfterFailure(UpdateAvailable update)
+        {
+            int failures;
+            lock (_installFailures)
+            {
+                _installFailures.TryGetValue(update.Version, out failures);
+                _installFailures[update.Version] = ++failures;
+            }
+            if (failures >= MaxInstallFailures)
+            {
+                Log.Error("update " + update.Version + " failed " + failures + " times; giving up until the next connection or a newer release");
+                return;
+            }
+            RetryLater(update);
         }
 
         /// <summary>Retries the offer after <see cref="UpdateRetryDelay"/> unless a newer offer arrived meanwhile.</summary>

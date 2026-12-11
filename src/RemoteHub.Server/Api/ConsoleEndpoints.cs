@@ -13,7 +13,7 @@ public sealed record DeviceDto(
     Guid Id, string Name, int SiteId, string SiteName, int CustomerId, string CustomerName, string Line, string Os,
     string AgentVersion, bool Online, DateTimeOffset? LastSeen, double CpuPercent, ulong MemTotalBytes, ulong MemUsedBytes,
     IReadOnlyList<DiskDto> Disks, string LoggedInUser, IReadOnlyList<string> IpAddresses, IReadOnlyList<MonitorDto> Monitors,
-    IReadOnlyList<string> ActiveSessions, bool Revoked, string Permission, bool HardwareConflict = false);
+    IReadOnlyList<string> ActiveSessions, bool Revoked, string Permission, bool HardwareConflict = false, bool HardwareIdMissing = false);
 public sealed record SiteNode(int Id, string Name, IReadOnlyList<string> Lines);
 public sealed record CustomerNode(int Id, string Name, IReadOnlyList<SiteNode> Sites);
 
@@ -68,6 +68,7 @@ public static class ConsoleEndpoints
         DateTimeOffset? lastSeen = d.LastSeen;
         List<string> sessions = [];
         var conflict = false;
+        var idMissing = false;
         if (state is not null)
         {
             lock (state)
@@ -77,6 +78,7 @@ public static class ConsoleEndpoints
                 lastSeen = state.LastSeen ?? lastSeen;
                 sessions = [.. state.ActiveSessions];
                 conflict = state.HardwareConflict;
+                idMissing = state.HardwareIdMissing;
             }
         }
         var monitors = hb is { Monitors.Count: > 0 } ? hb.Monitors.Select(ToMonitor).ToList() : ParseMonitors(d.MonitorsJson);
@@ -86,7 +88,7 @@ public static class ConsoleEndpoints
             string.IsNullOrEmpty(hb?.AgentVersion) ? d.AgentVersion : hb.AgentVersion,
             online, lastSeen, hb?.CpuPercent ?? 0, hb?.MemTotalBytes ?? 0, hb?.MemUsedBytes ?? 0,
             hb?.Disks.Select(x => new DiskDto(x.Name, x.TotalBytes, x.FreeBytes)).ToList() ?? [],
-            hb?.LoggedInUser ?? "", hb?.IpAddresses.ToList() ?? [], monitors, sessions, d.Revoked, Rbac.ToWire(level), conflict);
+            hb?.LoggedInUser ?? "", hb?.IpAddresses.ToList() ?? [], monitors, sessions, d.Revoked, Rbac.ToWire(level), conflict, idMissing);
     }
 
     public static MonitorDto ToMonitor(MonitorInfo m) => new(m.Index, m.Name, m.X, m.Y, m.Width, m.Height, m.Primary);

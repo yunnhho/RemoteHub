@@ -19,6 +19,7 @@ namespace RemoteHub.Agent.Helper
                 Log.Warn("Bad arguments: " + ex.Message);
                 return 2;
             }
+            Environment.SetEnvironmentVariable(HelperOptions.TokenVariable, null); // read once; do not leave it in the process block
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("Unhandled exception", e.ExceptionObject as Exception);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);

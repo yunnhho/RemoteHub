@@ -99,9 +99,8 @@ namespace RemoteHub.Agent.Service
     /// <summary>AG-06: download → SHA-256 → RSA PKCS#1 v1.5 SHA-256 signature (embedded public key) → msiexec.</summary>
     public sealed class Updater
     {
-        /// <summary>Dev key (3072-bit). Private half: secrets\update-signing-key.xml, signed by tools\sign-package.ps1.</summary>
-        public const string PublicKeyXml =
-            "<RSAKeyValue><Modulus>vHMnfAvCCgja54fd3bVDSnSdGd7NcrDOTnQhhfPW9OG7eAyQf3ZKT7A0mgeTjGF5A3Am972Nyc4+IA//V/Yk9LmCshBp96fTX58VzlBMk2psXgPovvY2qj0aTOX1oXeDgLHbFGDId2AMz7sb+Rq8QfRzpjGwiYie3jCBf1TnxGRc882IeljhDuOs10HwzkOxU0zk7alAn++TfRM7YJxgxHIvnB6CL1S/i2s9fxU2/EV53DiR4BxuJeWFlavKBvU/zuOSLq61Jq7jZSfuVopVPfCMABF/51kQzxOJt27cZb7ryYWRxuZLZCAxJYATN+QXYxki31gEwO1qcEVg7EKO0BMOsMacfYIGdbxQ8KT+Mf5iSOA8SEIJltinA4KzlgBk5nTkNbpjsAEY+0nAwYoZGwWXW9iT9n4JlaO8l6a8xrGvMycSkD9u5k55SuK88cyF43dEb+WWSZGMqb0LsiyIfv/8HINIPaqucEZxs7GDvAROCP+CykrSIK3hvvAI5aLp</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        /// <summary>See <see cref="ReleaseSignature.PublicKeyXml"/>.</summary>
+        public const string PublicKeyXml = ReleaseSignature.PublicKeyXml;
 
         private readonly AgentPaths _paths;
         private readonly string _publicKeyXml;
@@ -119,26 +118,22 @@ namespace RemoteHub.Agent.Service
             return Version.TryParse(offered, out a) && Version.TryParse(current, out b) && a > b;
         }
 
-        /// <summary>Checks hash and signature of the package bytes. Never throws for bad input.</summary>
-        public static bool Verify(byte[] package, string sha256Hex, string signatureB64, string publicKeyXml = PublicKeyXml)
+        /// <summary>
+        /// Checks the package hash and the signature over "&lt;version&gt;|&lt;sha256&gt;" (<see cref="ReleaseSignature"/>):
+        /// the package must be the one signed for exactly this version. Never throws for bad input.
+        /// </summary>
+        public static bool Verify(byte[] package, string version, string sha256Hex, string signatureB64, string publicKeyXml = PublicKeyXml)
         {
             if (package == null) return false;
-            using (var sha = SHA256.Create()) return VerifyHash(sha.ComputeHash(package), sha256Hex, signatureB64, publicKeyXml);
+            using (var sha = SHA256.Create()) return VerifyHash(sha.ComputeHash(package), version, sha256Hex, signatureB64, publicKeyXml);
         }
 
-        private static bool VerifyHash(byte[] hash, string sha256Hex, string signatureB64, string publicKeyXml)
+        private static bool VerifyHash(byte[] hash, string version, string sha256Hex, string signatureB64, string publicKeyXml)
         {
-            if (string.IsNullOrEmpty(sha256Hex) || string.IsNullOrEmpty(signatureB64)) return false;
+            if (string.IsNullOrEmpty(sha256Hex)) return false;
             if (!string.Equals(BitConverter.ToString(hash).Replace("-", ""), sha256Hex.Trim(), StringComparison.OrdinalIgnoreCase))
                 return false;
-            byte[] sig;
-            try { sig = Convert.FromBase64String(signatureB64); }
-            catch (FormatException) { return false; }
-            using (var rsa = new RSACng())
-            {
-                rsa.FromXmlString(publicKeyXml);
-                return rsa.VerifyHash(hash, sig, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            }
+            return ReleaseSignature.Verify(version, sha256Hex, signatureB64, publicKeyXml);
         }
 
         /// <summary>
@@ -163,7 +158,7 @@ namespace RemoteHub.Agent.Service
                 held = new FileStream(msi, FileMode.Open, FileAccess.Read, FileShare.Read);
                 byte[] hash;
                 using (var sha = SHA256.Create()) hash = sha.ComputeHash(held);
-                if (!VerifyHash(hash, u.Sha256Hex, u.SignatureB64, _publicKeyXml))
+                if (!VerifyHash(hash, u.Version, u.Sha256Hex, u.SignatureB64, _publicKeyXml))
                 {
                     Log.Error("update " + u.Version + " rejected: hash or signature mismatch");
                     return null;

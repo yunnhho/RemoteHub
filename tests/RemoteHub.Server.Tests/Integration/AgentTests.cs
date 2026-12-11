@@ -219,15 +219,19 @@ public class AgentTests(ServerFixture f)
         (await http.PostAsync("/api/admin/releases", Form(version, package, "c2ln", "101"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await http.PostAsync("/api/admin/releases", Form(version, [], "c2ln", "100"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await http.PostAsJsonAsync("/api/admin/releases", new { version })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        var created = await http.PostAsync("/api/admin/releases", Form(version, package, "c2lnbmF0dXJl", "100"));
+        var signature = ServerFixture.SignRelease(version, package);
+        var relabelled = await http.PostAsync("/api/admin/releases", Form(version, package, ServerFixture.SignRelease("1.0.0", package), "100"));
+        relabelled.StatusCode.Should().Be(HttpStatusCode.BadRequest, "a package signed as 1.0.0 cannot be released under another version");
+        (await relabelled.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("invalid_signature");
+        var created = await http.PostAsync("/api/admin/releases", Form(version, package, signature, "100"));
         created.StatusCode.Should().Be(HttpStatusCode.Created);
-        (await http.PostAsync("/api/admin/releases", Form(version, package, "c2ln", "100"))).StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await http.PostAsync("/api/admin/releases", Form(version, package, signature, "100"))).StatusCode.Should().Be(HttpStatusCode.Conflict);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
 
         var update = (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser);
         update.Version.Should().Be(version);
         update.Sha256Hex.Should().Be(Convert.ToHexStringLower(SHA256.HashData(package)));
-        update.SignatureB64.Should().Be("c2lnbmF0dXJl");
+        update.SignatureB64.Should().Be(signature);
 
         var dl = f.Client();
         dl.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Device", token);
@@ -254,7 +258,7 @@ public class AgentTests(ServerFixture f)
         await agent.ExpectAsync(MsgType.AgentConfig);
         await agent.SendAsync(MsgType.Heartbeat, Beat("0.0.1"));
         var version = $"8.{Random.Shared.Next(1000, 9999)}.0";
-        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], "c2ln", "100"));
+        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], ServerFixture.SignRelease(version, [1, 2, 3]), "100"));
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
         await agent.ExpectAsync(MsgType.UpdateAvailable); // the test host runs with Updates:SpreadSeconds = 0
@@ -290,7 +294,7 @@ public class AgentTests(ServerFixture f)
         var start = (await agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
 
         var version = $"7.{Random.Shared.Next(1000, 9999)}.0";
-        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], "c2ln", "100"));
+        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], ServerFixture.SignRelease(version, [1, 2, 3]), "100"));
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
         await f.Get<AgentPush>().PushConfigToAllAsync();

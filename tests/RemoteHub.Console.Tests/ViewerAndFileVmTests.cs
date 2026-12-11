@@ -61,6 +61,36 @@ public class ViewerViewModelTests
     }
 
     [Fact]
+    public async Task IdleDemotion_StopsInput_AndRegainRestoresControl()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        var agent = h.Agents[0];
+
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.View, Reason = "idle" }, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.CanRegainControl);
+        vm.IsControl.Should().BeFalse();
+        vm.StatusText.Should().Be(ViewerViewModel.IdleDemotedText);
+        vm.Title.Should().Contain("보기");
+
+        vm.OnKey(0x41, true);                                   // dropped locally while in view
+        await vm.RegainControlCommand.ExecuteAsync(null);
+        (await NextAsync(agent, h.Cts.Token)).Type.Should().Be(MsgType.ControlRequest);
+
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.View, Reason = "busy", Holder = "lee" }, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.StatusText.Contains("lee"));
+        vm.CanRegainControl.Should().BeTrue();
+
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.Control, Reason = "regained" }, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.IsControl);
+        vm.CanRegainControl.Should().BeFalse();
+        vm.OnKey(0x42, true);
+        (await NextAsync(agent, h.Cts.Token)).Unpack(KeyEvent.Parser).VirtualKey.Should().Be(0x42);
+        vm.Dispose();
+    }
+
+    [Fact]
     public async Task Start_ServerRefuses_ShowsKoreanReason()
     {
         var (h, vm, _) = await MakeAsync();
@@ -358,7 +388,7 @@ public class ViewerViewModelTests
         await vm.StartAsync();
         await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "taken_over" });
         await Harness.WaitUntil(() => !vm.IsConnected && vm.StatusText.Contains("제어권"));
-        ErrorText.SessionEndReason("idle").Should().Contain("15분");
+        ErrorText.SessionEndReason("agent_offline").Should().Contain("30초");
         vm.Dispose();
     }
 

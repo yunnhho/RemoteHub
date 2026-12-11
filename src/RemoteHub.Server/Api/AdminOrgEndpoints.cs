@@ -39,11 +39,13 @@ public static class AdminOrgEndpoints
         admin.MapDelete("/enroll-codes/{id:int}", DeleteEnrollCodeAsync);
     }
 
-    internal static async Task<IResult?> SaveOrConflictAsync(AppDb db, string code)
+    /// <summary>Saves with its audit row in one transaction (fail-closed); a unique-key/FK violation → 409 <paramref name="code"/>.</summary>
+    internal static async Task<IResult?> SaveOrConflictAsync(
+        AppDb db, string code, Audit audit, string actor, string action, Guid? deviceId, Func<object?> detail, Func<Task>? alsoInTransaction = null)
     {
         try
         {
-            await db.SaveChangesAsync();
+            await audit.SaveAuditedAsync(db, actor, action, deviceId, detail, alsoInTransaction);
             return null;
         }
         catch (DbUpdateException)
@@ -57,8 +59,7 @@ public static class AdminOrgEndpoints
         if (!Api.IsValidName(req.Name)) return Api.BadRequest("invalid_name");
         var c = new Customer { Name = req.Name!.Trim() };
         db.Customers.Add(c);
-        if (await SaveOrConflictAsync(db, "name_taken") is { } err) return err;
-        await audit.WriteAsync(me.Login, "admin.customer.create", detail: new { c.Id, c.Name });
+        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.customer.create", null, () => new { c.Id, c.Name }) is { } err) return err;
         return Results.Created($"/api/admin/customers/{c.Id}", new { c.Id, c.Name });
     }
 
@@ -68,8 +69,7 @@ public static class AdminOrgEndpoints
         var c = await db.Customers.FindAsync(id);
         if (c is null) return Api.NotFound();
         c.Name = req.Name!.Trim();
-        if (await SaveOrConflictAsync(db, "name_taken") is { } err) return err;
-        await audit.WriteAsync(me.Login, "admin.customer.update", detail: new { c.Id, c.Name });
+        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.customer.update", null, () => new { c.Id, c.Name }) is { } err) return err;
         return Results.Ok(new { c.Id, c.Name });
     }
 
@@ -79,9 +79,9 @@ public static class AdminOrgEndpoints
         if (c is null) return Api.NotFound();
         if (await db.Sites.AnyAsync(s => s.CustomerId == id)) return Api.Conflict("has_children", "사이트가 남아 있어 삭제할 수 없습니다.");
         db.Customers.Remove(c);
-        if (await SaveOrConflictAsync(db, "has_children") is { } err) return err;
-        await db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync();
-        await audit.WriteAsync(me.Login, "admin.customer.delete", detail: new { c.Id, c.Name });
+        if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.customer.delete", null, () => new { c.Id, c.Name },
+                () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync()) is { } err)
+            return err;
         return Results.NoContent();
     }
 
@@ -91,8 +91,8 @@ public static class AdminOrgEndpoints
         if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
         var s = new Site { CustomerId = req.CustomerId, Name = req.Name!.Trim() };
         db.Sites.Add(s);
-        if (await SaveOrConflictAsync(db, "name_taken") is { } err) return err;
-        await audit.WriteAsync(me.Login, "admin.site.create", detail: new { s.Id, s.CustomerId, s.Name });
+        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.site.create", null, () => new { s.Id, s.CustomerId, s.Name }) is { } err)
+            return err;
         return Results.Created($"/api/admin/sites/{s.Id}", new { s.Id, s.CustomerId, s.Name });
     }
 
@@ -105,11 +105,11 @@ public static class AdminOrgEndpoints
         if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
         s.CustomerId = req.CustomerId;
         s.Name = req.Name!.Trim();
-        if (await SaveOrConflictAsync(db, "name_taken") is { } err) return err;
+        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.site.update", null, () => new { s.Id, s.CustomerId, s.Name }) is { } err)
+            return err;
         foreach (var deviceId in await db.Devices.Where(d => d.SiteId == id).Select(d => d.Id).ToListAsync())
             presence.UpdatePlacement(deviceId, id, s.CustomerId);
         await sessions.ReauthorizeAsync();
-        await audit.WriteAsync(me.Login, "admin.site.update", detail: new { s.Id, s.CustomerId, s.Name });
         return Results.Ok(new { s.Id, s.CustomerId, s.Name });
     }
 
@@ -119,9 +119,9 @@ public static class AdminOrgEndpoints
         if (s is null) return Api.NotFound();
         if (await db.Devices.AnyAsync(d => d.SiteId == id)) return Api.Conflict("has_children", "장비가 남아 있어 삭제할 수 없습니다.");
         db.Sites.Remove(s);
-        if (await SaveOrConflictAsync(db, "has_children") is { } err) return err;
-        await db.Permissions.Where(p => p.Scope == Rbac.ScopeSite && p.ScopeId == id).ExecuteDeleteAsync();
-        await audit.WriteAsync(me.Login, "admin.site.delete", detail: new { s.Id, s.Name });
+        if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.site.delete", null, () => new { s.Id, s.Name },
+                () => db.Permissions.Where(p => p.Scope == Rbac.ScopeSite && p.ScopeId == id).ExecuteDeleteAsync()) is { } err)
+            return err;
         return Results.NoContent();
     }
 
@@ -136,11 +136,10 @@ public static class AdminOrgEndpoints
         d.Name = req.Name!.Trim();
         d.SiteId = site.Id;
         d.Line = req.Line?.Trim() ?? "";
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.device.update", id, () => new { d.Name, d.SiteId, d.Line });
         presence.UpdatePlacement(id, site.Id, site.CustomerId);
         await sessions.ReauthorizeAsync();
         notifier.DeviceChanged(id);
-        await audit.WriteAsync(me.Login, "admin.device.update", id, new { d.Name, d.SiteId, d.Line });
         return Results.Ok(new { d.Id, d.Name, d.SiteId, d.Line });
     }
 
@@ -151,9 +150,8 @@ public static class AdminOrgEndpoints
         if (d is null) return Api.NotFound();
         d.Revoked = true;
         d.TokenHash = "";
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "device.revoke", id, () => new { d.Name });
         await DisconnectAsync(id, presence, sessions, notifier);
-        await audit.WriteAsync(me.Login, "device.revoke", id, new { d.Name });
         return Results.NoContent();
     }
 
@@ -168,10 +166,9 @@ public static class AdminOrgEndpoints
         if (d is null) return Api.NotFound();
         var previous = d.HardwareId;
         d.HardwareId = null;
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.device.reset_hardware", id, () => new { d.Name, previous });
         presence.ClearHardwareConflict(id);
         notifier.DeviceChanged(id);
-        await audit.WriteAsync(me.Login, "admin.device.reset_hardware", id, new { d.Name, previous });
         return Results.NoContent();
     }
 
@@ -181,10 +178,9 @@ public static class AdminOrgEndpoints
         var d = await db.Devices.FindAsync(id);
         if (d is null) return Api.NotFound();
         db.Devices.Remove(d);
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.device.delete", id, () => new { d.Name });
         await DisconnectAsync(id, presence, sessions, notifier);
         presence.Forget(id);
-        await audit.WriteAsync(me.Login, "admin.device.delete", id, new { d.Name });
         return Results.NoContent();
     }
 
@@ -221,16 +217,16 @@ public static class AdminOrgEndpoints
             CreatedAt = now, CreatedBy = me.Login, ExpiresAt = now.AddHours(hours),
         };
         db.EnrollCodes.Add(entity);
-        await db.SaveChangesAsync();
-        await audit.WriteAsync(me.Login, "admin.enroll_code.create", detail: new { entity.Id, entity.SiteId, entity.ExpiresAt });
+        await audit.SaveAuditedAsync(db, me.Login, "admin.enroll_code.create", null, () => new { entity.Id, entity.SiteId, entity.ExpiresAt });
         return Results.Ok(new { entity.Id, code, entity.ExpiresAt });
     }
 
     private static async Task<IResult> DeleteEnrollCodeAsync(int id, CurrentAdmin me, AppDb db, Audit audit)
     {
-        var deleted = await db.EnrollCodes.Where(e => e.Id == id).ExecuteDeleteAsync();
-        if (deleted == 0) return Api.NotFound();
-        await audit.WriteAsync(me.Login, "admin.enroll_code.delete", detail: new { id });
+        var code = await db.EnrollCodes.FindAsync(id);
+        if (code is null) return Api.NotFound();
+        db.EnrollCodes.Remove(code);
+        await audit.SaveAuditedAsync(db, me.Login, "admin.enroll_code.delete", null, () => new { id });
         return Results.NoContent();
     }
 }

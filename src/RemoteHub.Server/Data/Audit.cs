@@ -1,33 +1,85 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 
 namespace RemoteHub.Server.Data;
 
+/// <summary>The audit row of an action that must be audited could not be written: the action was not performed.</summary>
+public sealed class AuditUnavailableException(string action, Exception inner)
+    : Exception("Audit write failed for " + action, inner);
+
 /// <summary>Append-only audit trail. The DB trigger rejects UPDATE, and DELETE unless issued by <see cref="PurgeAsync"/>.</summary>
-public sealed class Audit(IDbContextFactory<AppDb> dbFactory, TimeProvider clock, ILogger<Audit> log)
+/// <remarks>Rows written while handling a request also record the caller's address as <c>ip</c> in Detail.</remarks>
+public sealed class Audit(IDbContextFactory<AppDb> dbFactory, TimeProvider clock, ILogger<Audit> log, IHttpContextAccessor http)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public async Task WriteAsync(string actor, string action, Guid? deviceId = null, object? detail = null)
+    /// <summary>Best-effort: a failure is logged and the caller carries on (logins, session ends, telemetry-like rows).</summary>
+    public async Task WriteAsync(string actor, string action, Guid? deviceId = null, object? detail = null) =>
+        await TryWriteAsync(actor, action, deviceId, detail);
+
+    /// <summary>
+    /// For actions that must not happen unaudited (session start, power, SAS, file writes): false when the row could
+    /// not be written, and the caller refuses the action ("audit_unavailable").
+    /// </summary>
+    public async Task<bool> TryWriteAsync(string actor, string action, Guid? deviceId = null, object? detail = null)
     {
         try
         {
             await using var db = await dbFactory.CreateDbContextAsync();
-            db.AuditLogs.Add(new AuditLog
-            {
-                At = clock.GetUtcNow(),
-                Actor = actor.Length <= 100 ? actor : actor[..100],
-                Action = action,
-                DeviceId = deviceId,
-                Detail = detail is null ? "{}" : JsonSerializer.Serialize(detail, Json),
-            });
+            db.AuditLogs.Add(Entry(actor, action, deviceId, detail));
+            await db.SaveChangesAsync();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log.LogError(ex, "Audit write failed: {Action} by {Actor} device {DeviceId}", action, actor, deviceId);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Admin changes: saves <paramref name="db"/>'s pending changes, runs <paramref name="alsoInTransaction"/> (bulk
+    /// updates/deletes) and writes the audit row in one transaction, so a change never commits without its audit row.
+    /// <paramref name="detail"/> is evaluated after the save (generated ids are set).
+    /// A failing save throws as usual (callers map unique-key conflicts); a failing audit write rolls everything back
+    /// and throws <see cref="AuditUnavailableException"/> (HTTP 503 "audit_unavailable").
+    /// </summary>
+    public async Task SaveAuditedAsync(
+        AppDb db, string actor, string action, Guid? deviceId, Func<object?> detail, Func<Task>? alsoInTransaction = null)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await db.SaveChangesAsync();
+        if (alsoInTransaction is not null) await alsoInTransaction();
+        try
+        {
+            db.AuditLogs.Add(Entry(actor, action, deviceId, detail()));
             await db.SaveChangesAsync();
         }
         catch (Exception ex)
         {
-            // Never break the user-facing flow, but make the gap visible.
-            log.LogError(ex, "Audit write failed: {Action} by {Actor} device {DeviceId}", action, actor, deviceId);
+            log.LogError(ex, "Audit write failed, change rolled back: {Action} by {Actor} device {DeviceId}", action, actor, deviceId);
+            throw new AuditUnavailableException(action, ex);
         }
+        await tx.CommitAsync();
+    }
+
+    private AuditLog Entry(string actor, string action, Guid? deviceId, object? detail) => new()
+    {
+        At = clock.GetUtcNow(),
+        Actor = actor.Length <= 100 ? actor : actor[..100],
+        Action = action,
+        DeviceId = deviceId,
+        Detail = DetailJson(detail),
+    };
+
+    private string DetailJson(object? detail)
+    {
+        var ip = http.HttpContext?.Connection.RemoteIpAddress;
+        if (ip is null) return detail is null ? "{}" : JsonSerializer.Serialize(detail, Json);
+        var node = detail is null ? new JsonObject() : JsonSerializer.SerializeToNode(detail, Json) as JsonObject ?? new JsonObject { ["value"] = JsonSerializer.SerializeToNode(detail, Json) };
+        node["ip"] = (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString();
+        return node.ToJsonString(Json);
     }
 
     /// <summary>Deletes rows older than <paramref name="retentionDays"/> (0 = keep forever). Returns deleted rows.</summary>

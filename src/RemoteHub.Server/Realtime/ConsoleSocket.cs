@@ -115,6 +115,7 @@ public sealed class ConsoleSocket(
             "offline" => "장비가 오프라인입니다.",
             "forbidden" => "권한이 없습니다.",
             "not_found" => "장비를 찾을 수 없습니다.",
+            "audit_unavailable" => "감사 기록을 남길 수 없어 실행하지 않았습니다.",
             _ => "요청을 처리할 수 없습니다.",
         },
     };
@@ -152,7 +153,7 @@ public sealed class ConsoleSocket(
         if (level < required) return "forbidden";
         var agent = presence.Get(id)?.Agent;
         if (agent is null) return "offline";
-        if (action.Length > 0) await audit.WriteAsync(c.Login, action, id, detail);
+        if (action.Length > 0 && !await audit.TryWriteAsync(c.Login, action, id, detail)) return "audit_unavailable";
         return await agent.TrySendAsync(Channel.Control, type, msg) ? null : "offline";
     }
 

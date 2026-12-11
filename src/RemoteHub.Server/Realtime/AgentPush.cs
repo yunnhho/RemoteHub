@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
 using RemoteHub.Server.Data;
 
 namespace RemoteHub.Server.Realtime;
@@ -47,7 +48,11 @@ public sealed class AgentPush(
     {
         await using var db = await dbFactory.CreateDbContextAsync();
         var hash = await db.Settings.Where(s => s.Key == ProtectionHashKey).Select(s => s.Value).FirstOrDefaultAsync();
-        return new AgentConfig { ProtectionPasswordHash = hash ?? "", HeartbeatIntervalSec = HeartbeatIntervalSec };
+        var agentConfig = new AgentConfig { ProtectionPasswordHash = hash ?? "", HeartbeatIntervalSec = HeartbeatIntervalSec };
+        // Certificate renewal: list the current and the next server certificate pins here before switching; agents
+        // store the list and keep connecting after the switch. Empty = agents keep their installed pins.
+        agentConfig.CertPins.AddRange(CertPinning.ParsePins(config["RemoteHub:AgentCertPins"]));
+        return agentConfig;
     }
 
     public async Task PushConfigToAllAsync()
@@ -102,7 +107,23 @@ public sealed class AgentPush(
         foreach (var s in online) _ = OfferLaterAsync(s, releases, TimeSpan.FromSeconds(Random.Shared.NextDouble() * spread));
     }
 
-    private async Task OfferLaterAsync(DeviceState state, List<ReleaseInfo> releases, TimeSpan delay)
+    /// <summary>
+    /// First heartbeat of a connection: offer after a random delay in 0..Updates:SpreadSeconds, like
+    /// <see cref="OfferToAllAsync"/>. After a server restart every agent reconnects within seconds; without the spread
+    /// they would all download the package at once. Releases are read when the delay is over.
+    /// </summary>
+    public async Task OfferAfterConnectAsync(DeviceState state)
+    {
+        var spread = config.GetValue("Updates:SpreadSeconds", DefaultUpdateSpreadSeconds);
+        if (spread <= 0)
+        {
+            await OfferAsync(state, await LoadReleasesAsync());
+            return;
+        }
+        _ = OfferLaterAsync(state, null, TimeSpan.FromSeconds(Random.Shared.NextDouble() * spread));
+    }
+
+    private async Task OfferLaterAsync(DeviceState state, List<ReleaseInfo>? releases, TimeSpan delay)
     {
         try
         {
@@ -112,7 +133,14 @@ public sealed class AgentPush(
         {
             return; // shutting down
         }
-        await OfferAsync(state, releases); // re-reads the connection and version at send time
+        try
+        {
+            await OfferAsync(state, releases ?? await LoadReleasesAsync()); // re-reads the connection and version at send time
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Detached task: a DB blip must not become an unobserved exception; the next connect or release change retries.
+        }
     }
 }
 

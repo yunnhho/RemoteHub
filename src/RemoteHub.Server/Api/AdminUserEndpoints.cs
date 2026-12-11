@@ -54,8 +54,9 @@ public static partial class AdminUserEndpoints
             MustChangePassword = true, CreatedAt = clock.GetUtcNow(),
         };
         db.AdminUsers.Add(u);
-        if (await AdminOrgEndpoints.SaveOrConflictAsync(db, "login_taken") is { } conflict) return conflict;
-        await audit.WriteAsync(me.Login, "admin.user.create", detail: new { u.Id, u.Login, u.Role });
+        if (await AdminOrgEndpoints.SaveOrConflictAsync(db, "login_taken", audit, me.Login, "admin.user.create", null,
+                () => new { u.Id, u.Login, u.Role }) is { } conflict)
+            return conflict;
         return Results.Created($"/api/admin/users/{u.Id}", new { u.Id, u.Login, u.Role });
     }
 
@@ -67,10 +68,9 @@ public static partial class AdminUserEndpoints
         if (u is null) return Api.NotFound();
         u.Role = req.Role!;
         u.Disabled = req.Disabled;
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.user.update", null, () => new { u.Id, u.Login, u.Role, u.Disabled });
         if (u.Disabled) await kicker.KickAsync(u.Id);
         else await kicker.RefreshAsync(u);
-        await audit.WriteAsync(me.Login, "admin.user.update", detail: new { u.Id, u.Login, u.Role, u.Disabled });
         return Results.Ok(new { u.Id, u.Login, u.Role, u.Disabled });
     }
 
@@ -82,9 +82,8 @@ public static partial class AdminUserEndpoints
         u.PasswordHash = Passwords.Hash(req.NewPassword!);
         u.MustChangePassword = true;
         Lockout.RegisterSuccess(u);
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.user.reset_password", null, () => new { u.Id, u.Login });
         await kicker.KickAsync(u.Id);
-        await audit.WriteAsync(me.Login, "admin.user.reset_password", detail: new { u.Id, u.Login });
         return Results.NoContent();
     }
 
@@ -94,9 +93,8 @@ public static partial class AdminUserEndpoints
         if (u is null) return Api.NotFound();
         u.TotpSecretProtected = null;
         u.TotpLastStep = 0;
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.user.reset_totp", null, () => new { u.Id, u.Login });
         await kicker.KickAsync(u.Id);
-        await audit.WriteAsync(me.Login, "admin.user.reset_totp", detail: new { u.Id, u.Login });
         return Results.NoContent();
     }
 
@@ -105,8 +103,7 @@ public static partial class AdminUserEndpoints
         var u = await db.AdminUsers.FindAsync(id);
         if (u is null) return Api.NotFound();
         Lockout.RegisterSuccess(u);
-        await db.SaveChangesAsync();
-        await audit.WriteAsync(me.Login, "admin.user.unlock", detail: new { u.Id, u.Login });
+        await audit.SaveAuditedAsync(db, me.Login, "admin.user.unlock", null, () => new { u.Id, u.Login });
         return Results.NoContent();
     }
 
@@ -126,9 +123,8 @@ public static partial class AdminUserEndpoints
 
         u.Permissions.Clear();
         u.Permissions.AddRange(grants.Select(g => new Permission { Scope = g.Scope, ScopeId = g.ScopeId, Level = g.Level }));
-        await db.SaveChangesAsync();
+        await audit.SaveAuditedAsync(db, me.Login, "admin.user.permissions", null, () => new { u.Id, u.Login, permissions = grants });
         await kicker.RefreshAsync(u);
-        await audit.WriteAsync(me.Login, "admin.user.permissions", detail: new { u.Id, u.Login, permissions = grants });
         return Results.Ok(grants.Select(g => new PermissionDto(g.Scope, g.ScopeId, g.Level)));
     }
 }

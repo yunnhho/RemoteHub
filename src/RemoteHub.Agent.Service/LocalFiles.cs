@@ -1,4 +1,5 @@
 using System;
+using RemoteHub.Protocol.Transport;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -24,6 +25,8 @@ namespace RemoteHub.Agent.Service
         public string ProtectDat { get { return Path.Combine(BaseDir, "protect.dat"); } }
         public string LogDir { get { return Path.Combine(BaseDir, "logs"); } }
         public string UpdateDir { get { return Path.Combine(BaseDir, "updates"); } }
+        /// <summary>Unfinished upload parts, see <see cref="PartRegistry"/>.</summary>
+        public string PartsList { get { return Path.Combine(BaseDir, "parts.txt"); } }
         /// <summary>Written by <see cref="Updater.Install"/> right before msiexec; lets the old package's uninstall password check pass during a service-initiated upgrade.</summary>
         public string UpgradeMarker { get { return Path.Combine(BaseDir, "upgrade.pending"); } }
     }
@@ -98,11 +101,13 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>MSI helper: writes agent.json from installer properties. Empty serverUrl keeps an existing file (upgrade). Returns false when nothing was written.</summary>
-        /// <exception cref="InvalidDataException">serverUrl is not https</exception>
+        /// <exception cref="InvalidDataException">serverUrl is not https, or no certificate pin (fresh install)</exception>
         public static bool WriteConfig(string path, string serverUrl, string certPin, string enrollCode, string proxy)
         {
             if (string.IsNullOrWhiteSpace(serverUrl)) return false;
             if (!IsAllowedServerUrl(serverUrl.Trim(), false)) throw new InvalidDataException("SERVER_URL must be an absolute https URL");
+            // Windows 7 PCs often lack current root CAs, so system validation is not a fallback to rely on.
+            if (CertPinning.ParsePins(certPin).Length == 0) throw new InvalidDataException("CERT_PIN is required (SHA-256 of the server certificate)");
             new AgentSettings { ServerUrl = serverUrl.Trim(), CertPin = certPin, EnrollCode = enrollCode, Proxy = proxy }.Save(path);
             return true;
         }

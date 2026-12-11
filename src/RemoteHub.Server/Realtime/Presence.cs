@@ -12,11 +12,16 @@ public sealed class DeviceState(Guid id)
     public bool Online { get; set; }
     public Heartbeat? LastHeartbeat { get; set; }
     public DateTimeOffset? LastSeen { get; set; }
+    /// <summary>When a heartbeat last went out to consoles (see <see cref="Presence.Heartbeat"/>).</summary>
+    public DateTimeOffset? LastHeartbeatPush { get; set; }
     /// <summary>Set when a heartbeat arrived since the last DB flush.</summary>
     public bool Dirty { get; set; }
     /// <summary>A PC with another hardware id was refused as this device (cloned image?), until an admin resets it.</summary>
     public bool HardwareConflict { get; set; }
     public DateTimeOffset? LastConflictAudit { get; set; }
+    /// <summary>Its current connection carried no hardware id although one is pinned: the clone check was skipped.</summary>
+    public bool HardwareIdMissing { get; set; }
+    public DateTimeOffset? LastMissingAudit { get; set; }
     /// <summary>"control:&lt;login&gt;" / "view:&lt;login&gt;" labels, maintained by <see cref="SessionManager"/>.</summary>
     public List<string> ActiveSessions { get; } = [];
 }
@@ -25,6 +30,8 @@ public sealed class DeviceState(Guid id)
 public sealed class Presence(TimeProvider clock)
 {
     public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>A heartbeat that only moves CPU/memory/disk figures reaches consoles at most this often.</summary>
+    public static readonly TimeSpan MetricsPushInterval = TimeSpan.FromSeconds(60);
     private readonly ConcurrentDictionary<Guid, DeviceState> _devices = new();
 
     public DeviceState? Get(Guid id) => _devices.GetValueOrDefault(id);
@@ -70,17 +77,30 @@ public sealed class Presence(TimeProvider clock)
         }
     }
 
-    public void Heartbeat(Guid id, Heartbeat hb)
+    /// <summary>
+    /// Records a heartbeat. True when consoles should get it now: the first one, a change they act on (logged-in user,
+    /// monitors, addresses, OS, version, name) or <see cref="MetricsPushInterval"/> since the last push.
+    /// </summary>
+    public bool Heartbeat(Guid id, Heartbeat hb)
     {
-        if (!_devices.TryGetValue(id, out var s)) return;
+        if (!_devices.TryGetValue(id, out var s)) return false;
         lock (s)
         {
+            var now = clock.GetUtcNow();
+            var due = s.LastHeartbeat is not { } old || !SameFacts(old, hb)
+                || s.LastHeartbeatPush is not { } pushed || now - pushed >= MetricsPushInterval;
             s.LastHeartbeat = hb;
-            s.LastSeen = clock.GetUtcNow();
+            s.LastSeen = now;
             s.Online = s.Agent is not null;
             s.Dirty = true;
+            if (due) s.LastHeartbeatPush = now;
+            return due;
         }
     }
+
+    private static bool SameFacts(Heartbeat a, Heartbeat b) =>
+        a.LoggedInUser == b.LoggedInUser && a.Os == b.Os && a.AgentVersion == b.AgentVersion && a.MachineName == b.MachineName
+        && a.Monitors.Equals(b.Monitors) && a.IpAddresses.Equals(b.IpAddresses);
 
     public void UpdatePlacement(Guid id, int siteId, int customerId)
     {
@@ -147,6 +167,24 @@ public sealed class Presence(TimeProvider clock)
         }
     }
 
+    /// <summary>
+    /// Records whether the connecting agent sent a hardware id although one is pinned. True when a missing id should
+    /// be audited (at most once per hour per device).
+    /// </summary>
+    public bool SetHardwareIdMissing(Guid id, bool missing)
+    {
+        var s = _devices.GetOrAdd(id, i => new DeviceState(i));
+        lock (s)
+        {
+            s.HardwareIdMissing = missing;
+            if (!missing) return false;
+            var now = clock.GetUtcNow();
+            if (s.LastMissingAudit is { } last && now - last < TimeSpan.FromHours(1)) return false;
+            s.LastMissingAudit = now;
+            return true;
+        }
+    }
+
     public void ClearHardwareConflict(Guid id)
     {
         if (!_devices.TryGetValue(id, out var s)) return;
@@ -161,7 +199,10 @@ public sealed class Presence(TimeProvider clock)
     {
         lock (s)
         {
-            var status = new DeviceStatus { DeviceId = s.Id.ToString(), Online = s.Online, HardwareConflict = s.HardwareConflict };
+            var status = new DeviceStatus
+            {
+                DeviceId = s.Id.ToString(), Online = s.Online, HardwareConflict = s.HardwareConflict, HardwareIdMissing = s.HardwareIdMissing,
+            };
             if (s.LastHeartbeat is not null) status.LastHeartbeat = s.LastHeartbeat;
             var seen = s.LastSeen ?? dbLastSeen;
             if (seen is not null) status.LastSeenUnixMs = seen.Value.ToUnixTimeMilliseconds();

@@ -12,17 +12,22 @@ using RemoteHub.Protocol;
 
 namespace RemoteHub.Agent.Service
 {
-    /// <summary>Command lines for RemoteHub.Agent.Helper.exe (DESIGN "원격 세션" step 3 and "썸네일").</summary>
+    /// <summary>
+    /// Command lines for RemoteHub.Agent.Helper.exe (DESIGN "원격 세션" step 3 and "썸네일"). The one-time token is not on
+    /// the command line (process-creation auditing and EDR tools log command lines): it goes in <see cref="TokenVariable"/>.
+    /// </summary>
     public static class HelperArgs
     {
         public const string ExeName = "RemoteHub.Agent.Helper.exe";
+        /// <summary>Environment variable of the Helper process carrying the one-time relay/upload token.</summary>
+        public const string TokenVariable = "REMOTEHUB_TOKEN";
 
         /// <param name="proxy">agent.json proxy; empty = direct (Helper treats "" as none)</param>
         public static string Relay(string serverUrl, string pin, string proxy, SessionStart s)
         {
             return CommandLine.Join(new[]
             {
-                "--relay", "--server", serverUrl, "--pin", pin ?? "", "--session", s.SessionId, "--token", s.AgentToken,
+                "--relay", "--server", serverUrl, "--pin", pin ?? "", "--session", s.SessionId,
                 "--monitor", s.Monitor.ToString(CultureInfo.InvariantCulture),
                 "--mode", s.Mode == SessionMode.View ? "view" : "control", "--admin", s.AdminLogin ?? "", "--proxy", proxy ?? "",
             });
@@ -33,7 +38,7 @@ namespace RemoteHub.Agent.Service
             int maxWidth = r.MaxWidth > 0 ? r.MaxWidth : 320;
             return CommandLine.Join(new[]
             {
-                "--thumbnails", "--server", serverUrl, "--pin", pin ?? "", "--token", r.UploadToken, "--request", r.RequestId,
+                "--thumbnails", "--server", serverUrl, "--pin", pin ?? "", "--request", r.RequestId,
                 "--max-width", maxWidth.ToString(CultureInfo.InvariantCulture), "--proxy", proxy ?? "",
             });
         }
@@ -82,7 +87,7 @@ namespace RemoteHub.Agent.Service
         {
             var session = Sessions.ActiveConsoleSessionId();
             if (session == null || Sessions.ActiveConsoleUser() == null) return false;
-            var p = Launch(session.Value, HelperArgs.Relay(serverUrl, pin, proxy, s));
+            var p = Launch(session.Value, HelperArgs.Relay(serverUrl, pin, proxy, s), s.AgentToken);
             lock (_bySession)
             {
                 Stop(s.SessionId);
@@ -107,7 +112,7 @@ namespace RemoteHub.Agent.Service
                 }
                 var session = Sessions.ActiveConsoleSessionId();
                 if (session == null) { Log.Warn("thumbnail " + r.RequestId + ": no console session"); return; }
-                _thumbnails = Launch(session.Value, HelperArgs.Thumbnails(serverUrl, pin, proxy, r));
+                _thumbnails = Launch(session.Value, HelperArgs.Thumbnails(serverUrl, pin, proxy, r), r.UploadToken);
             }
         }
 
@@ -169,12 +174,16 @@ namespace RemoteHub.Agent.Service
         /// Below-normal priority: capture/encode must yield the CPU to the PC's production software (MES, equipment control).
         /// </summary>
         [ExcludeFromCodeCoverage]
-        private Process Launch(uint sessionId, string args)
+        private Process Launch(uint sessionId, string args, string token)
         {
             // Debug path (`--console` as a normal user): no SYSTEM token to retarget, so start in our own session.
             if (!System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem)
-                return Process.Start(new ProcessStartInfo(_exePath, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(_exePath) });
-            IntPtr self = IntPtr.Zero, dup = IntPtr.Zero, env = IntPtr.Zero;
+            {
+                var psi = new ProcessStartInfo(_exePath, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(_exePath) };
+                psi.EnvironmentVariables[HelperArgs.TokenVariable] = token ?? "";
+                return Process.Start(psi);
+            }
+            IntPtr self = IntPtr.Zero, dup = IntPtr.Zero, env = IntPtr.Zero, block = IntPtr.Zero;
             try
             {
                 if (!NativeMethods.OpenProcessToken(NativeMethods.GetCurrentProcess(), NativeMethods.TOKEN_ALL_ACCESS, out self)) throw new Win32Exception();
@@ -182,11 +191,12 @@ namespace RemoteHub.Agent.Service
                     throw new Win32Exception();
                 if (!NativeMethods.SetTokenInformation(dup, NativeMethods.TokenSessionId, ref sessionId, sizeof(uint))) throw new Win32Exception();
                 NativeMethods.CreateEnvironmentBlock(out env, dup, false);
+                block = Marshal.StringToHGlobalUni(EnvironmentBlock.With(EnvironmentBlock.Read(env), HelperArgs.TokenVariable, token ?? ""));
                 var si = new NativeMethods.STARTUPINFO { cb = Marshal.SizeOf(typeof(NativeMethods.STARTUPINFO)), lpDesktop = @"winsta0\default" };
                 NativeMethods.PROCESS_INFORMATION pi;
                 var cmd = CommandLine.Quote(_exePath) + " " + args;
                 if (!NativeMethods.CreateProcessAsUser(dup, _exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, NativeMethods.CREATE_UNICODE_ENVIRONMENT | NativeMethods.BELOW_NORMAL_PRIORITY_CLASS,
-                        env, Path.GetDirectoryName(_exePath), ref si, out pi))
+                        block, Path.GetDirectoryName(_exePath), ref si, out pi))
                     throw new Win32Exception();
                 try
                 {
@@ -202,10 +212,41 @@ namespace RemoteHub.Agent.Service
             }
             finally
             {
+                if (block != IntPtr.Zero) Marshal.FreeHGlobal(block);
                 if (env != IntPtr.Zero) NativeMethods.DestroyEnvironmentBlock(env);
                 if (dup != IntPtr.Zero) NativeMethods.CloseHandle(dup);
                 if (self != IntPtr.Zero) NativeMethods.CloseHandle(self);
             }
+        }
+    }
+
+    /// <summary>Unicode environment blocks for CreateProcessAsUser: "NAME=value\0...\0\0".</summary>
+    public static class EnvironmentBlock
+    {
+        /// <summary>Entries of a native block (as made by CreateEnvironmentBlock); empty for IntPtr.Zero.</summary>
+        public static List<string> Read(IntPtr block)
+        {
+            var entries = new List<string>();
+            if (block == IntPtr.Zero) return entries;
+            var offset = 0;
+            while (true)
+            {
+                var entry = Marshal.PtrToStringUni(IntPtr.Add(block, offset));
+                if (string.IsNullOrEmpty(entry)) return entries;
+                entries.Add(entry);
+                offset += (entry.Length + 1) * 2;
+            }
+        }
+
+        /// <summary>Block text with <paramref name="name"/> set to <paramref name="value"/> (replacing an existing entry).</summary>
+        public static string With(IEnumerable<string> entries, string name, string value)
+        {
+            var prefix = name + "=";
+            var sb = new StringBuilder();
+            foreach (var e in entries)
+                if (!e.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) sb.Append(e).Append('\0');
+            sb.Append(prefix).Append(value).Append('\0').Append('\0');
+            return sb.ToString();
         }
     }
 }

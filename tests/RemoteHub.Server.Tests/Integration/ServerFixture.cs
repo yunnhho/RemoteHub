@@ -23,6 +23,14 @@ public sealed class ServerCollection : ICollectionFixture<ServerFixture>
 /// <summary>Real SQL Server (.\SQLEXPRESS) database per test run, dropped at the end.</summary>
 public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    /// <summary>Release signing key of the test host (Updates:PublicKeyXml), standing in for secrets\update-signing-key.xml.</summary>
+    public static readonly System.Security.Cryptography.RSA ReleaseKey = System.Security.Cryptography.RSA.Create(2048);
+
+    /// <summary>What tools\sign-package.ps1 prints for <paramref name="package"/> released as <paramref name="version"/>.</summary>
+    public static string SignRelease(string version, byte[] package) => Convert.ToBase64String(ReleaseKey.SignData(
+        RemoteHub.Protocol.ReleaseSignature.Payload(version, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(package))),
+        System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+
     public const string BootstrapLogin = "root";
     public const string BootstrapPassword = "bootstrap-password-1";
     public const string TestIpHeader = "X-Test-Ip";
@@ -41,6 +49,7 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         builder.UseSetting("RemoteHub:BootstrapAdminPassword", BootstrapPassword);
         builder.UseSetting("RemoteHub:DataProtectionKeysPath", _keysDir);
         builder.UseSetting("Updates:SpreadSeconds", "0"); // offer updates immediately; staggering has its own test
+        builder.UseSetting("Updates:PublicKeyXml", ReleaseKey.ToXmlString(false));
         builder.ConfigureServices(s => s.AddTransient<IStartupFilter, TestIpStartupFilter>());
     }
 

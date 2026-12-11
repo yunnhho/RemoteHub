@@ -24,6 +24,14 @@ public sealed class E2ECollection : ICollectionFixture<E2EServer>
 /// </summary>
 public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    /// <summary>Release signing key of the test host (Updates:PublicKeyXml), standing in for secrets\update-signing-key.xml.</summary>
+    public static readonly System.Security.Cryptography.RSA ReleaseKey = System.Security.Cryptography.RSA.Create(2048);
+
+    /// <summary>What tools\sign-package.ps1 prints for <paramref name="package"/> released as <paramref name="version"/>.</summary>
+    public static string SignRelease(string version, byte[] package) => Convert.ToBase64String(ReleaseKey.SignData(
+        RemoteHub.Protocol.ReleaseSignature.Payload(version, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(package))),
+        System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+
     public const string BootstrapLogin = "root";
     public const string BootstrapPassword = "bootstrap-password-1";
     public const string NewPassword = "changed-password-22";
@@ -80,6 +88,7 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("RemoteHub:DataProtectionKeysPath", Path.Combine(_workDir, "keys"));
         builder.UseSetting("RemoteHub:LoginRateLimitPerMinute", "1000");
         builder.UseSetting("Updates:SpreadSeconds", "0");
+        builder.UseSetting("Updates:PublicKeyXml", ReleaseKey.ToXmlString(false));
         builder.UseSetting("Kestrel:Endpoints:Https:Url", $"https://127.0.0.1:{Port}");
         builder.UseSetting("Kestrel:Endpoints:Https:Certificate:Path", _pfxPath);
         builder.UseSetting("Kestrel:Endpoints:Https:Certificate:Password", PfxPassword);

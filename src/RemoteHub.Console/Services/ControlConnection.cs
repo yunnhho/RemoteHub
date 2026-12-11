@@ -29,7 +29,8 @@ public static class ErrorText
         "reboot" => "장비가 재부팅되어 세션이 종료되었습니다.",
         "revoked" => "장비 인증이 폐기되어 세션이 종료되었습니다.",
         "taken_over" => "다른 관리자가 제어권을 가져가 세션이 종료되었습니다.",
-        "idle" => "15분 동안 입력이 없어 제어 세션이 종료되었습니다.",
+        "agent_offline" => "장비가 30초 넘게 응답하지 않아 세션이 종료되었습니다.",
+        "audit_unavailable" => "서버가 감사 기록을 남길 수 없어 세션을 열지 않았습니다.",
         "closed" => "세션이 종료되었습니다.",
         _ => "세션이 종료되었습니다. (" + reason + ")",
     };
@@ -58,6 +59,8 @@ public static class ErrorText
             "bad_offset" => "전송 위치가 일치하지 않습니다. 다시 시도하세요.",
             "unknown_transfer" => "알 수 없는 전송입니다. 다시 시도하세요.",
             "too_large" => "파일이 너무 큽니다.",
+            "audit_unavailable" => "서버가 감사 기록을 남길 수 없어 실행하지 않았습니다. 잠시 후 다시 시도하세요.",
+            "disk_full" => string.IsNullOrWhiteSpace(e.Message) ? "원격 PC의 디스크 공간이 부족합니다." : e.Message,
             _ => string.IsNullOrWhiteSpace(e.Message) ? "오류: " + e.Code : e.Message,
         };
     }

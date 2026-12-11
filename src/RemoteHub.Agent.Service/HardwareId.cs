@@ -13,10 +13,53 @@ namespace RemoteHub.Agent.Service
     {
         public const string Header = "X-RemoteHub-Hardware-Id";
 
-        private static readonly Lazy<string> Current = new Lazy<string>(Read);
+        /// <summary>WMI can fail right after boot (service not ready): a few tries before connecting without the header.</summary>
+        internal const int ReadAttempts = 3;
+        internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
 
-        /// <summary>The fingerprint, or null when firmware gives nothing usable (the server then skips the check).</summary>
-        public static string Value { get { return Current.Value; } }
+        private static readonly object Gate = new object();
+        private static bool _known;
+        private static string _value;
+
+        /// <summary>
+        /// The fingerprint, or null when firmware gives nothing usable (the server then skips the check and flags the
+        /// device). A WMI error is not remembered: the next connection attempt reads again.
+        /// </summary>
+        public static string Value
+        {
+            get
+            {
+                lock (Gate)
+                {
+                    if (_known) return _value;
+                    string value;
+                    if (!TryRead(Read, ReadAttempts, RetryDelay, out value)) return null;
+                    _value = value;
+                    _known = true;
+                    return _value;
+                }
+            }
+        }
+
+        /// <summary>False when every attempt threw; true with the value (null = firmware has no usable id) otherwise.</summary>
+        internal static bool TryRead(Func<string> read, int attempts, TimeSpan delay, out string value)
+        {
+            for (var i = 1; i <= attempts; i++)
+            {
+                try
+                {
+                    value = read();
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("hardware id unavailable (attempt " + i + "/" + attempts + ")", ex);
+                    if (i < attempts) System.Threading.Thread.Sleep(delay);
+                }
+            }
+            value = null;
+            return false;
+        }
 
         /// <summary>Null when both inputs are missing or placeholders.</summary>
         public static string Compute(string uuid, string serial)
@@ -49,16 +92,8 @@ namespace RemoteHub.Agent.Service
 
         private static string Read()
         {
-            try
-            {
-                return Compute(Wmi("SELECT UUID FROM Win32_ComputerSystemProduct", "UUID"),
-                               Wmi("SELECT SerialNumber FROM Win32_BIOS", "SerialNumber"));
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("hardware id unavailable", ex);
-                return null;
-            }
+            return Compute(Wmi("SELECT UUID FROM Win32_ComputerSystemProduct", "UUID"),
+                           Wmi("SELECT SerialNumber FROM Win32_BIOS", "SerialNumber"));
         }
 
         private static string Wmi(string query, string property)

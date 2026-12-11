@@ -1,4 +1,5 @@
 using System.Net.WebSockets;
+using RemoteHub.Protocol;
 using RemoteHub.Server.Api;
 using RemoteHub.Server.Data;
 using RemoteHub.Server.Security;
@@ -38,7 +39,7 @@ public static class RelaySocket
         var reason = agentSide ? "peer_disconnected" : "closed";
         try
         {
-            await PumpAsync(ctx, session, agentSide, conn, tokens, audit);
+            await PumpAsync(ctx, session, agentSide, conn, tokens, audit, sessions);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
         {
@@ -67,7 +68,8 @@ public static class RelaySocket
         return (owned, false);
     }
 
-    private static async Task PumpAsync(HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, AdminTokenStore tokens, Audit audit)
+    private static async Task PumpAsync(
+        HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, AdminTokenStore tokens, Audit audit, SessionManager sessions)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(s.Ended.Token, ctx.RequestAborted);
         await s.Paired.Task.WaitAsync(cts.Token);
@@ -77,7 +79,20 @@ public static class RelaySocket
             // Console activity in a session keeps its admin token alive (idle timeout); expiry is enforced by Housekeeping.
             if (!agentSide) tokens.ValidateHash(s.TokenHash, touch: true);
             var (forward, entry) = RelayFilter.Inspect(s, agentSide, message);
-            if (entry is not null) await audit.WriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail);
+            if (!forward && !agentSide && s.Kind == SessionKind.Stream && RelayFilter.IsControlRequest(message))
+            {
+                await sessions.RegainControlAsync(s);
+                continue;
+            }
+            if (entry is { Refusal: { } refusal })
+            {
+                if (!await audit.TryWriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail))
+                {
+                    await conn.SendAsync(Channel.File, refusal.Type, refusal.Message, s.Id.ToString(), cts.Token);
+                    continue;
+                }
+            }
+            else if (entry is not null) await audit.WriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail);
             if (!forward) continue;
             await peer.SendRawAsync(message, cts.Token);
             Interlocked.Add(ref _bytesRelayed, message.Length);

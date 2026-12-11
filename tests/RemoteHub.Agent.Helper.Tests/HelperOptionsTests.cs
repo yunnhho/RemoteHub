@@ -27,6 +27,15 @@ namespace RemoteHub.Agent.Helper.Tests
         }
 
         [Fact]
+        public void Token_ComesFromTheEnvironment_WhenNotOnTheCommandLine()
+        {
+            var args = new[] { "--relay", "--server", "https://h", "--session", "s", "--mode", "view" };
+            Assert.Equal("envtok", HelperOptions.Parse(args, " envtok ").Token);
+            Assert.Throws<ArgumentException>(() => HelperOptions.Parse(args, null));
+            Assert.Equal("tok", HelperOptions.Parse(Relay, "envtok").Token); // explicit --token (debugging) wins
+        }
+
+        [Fact]
         public void RelayUriUsesWssAndEscapesSessionId()
         {
             var o = HelperOptions.Parse(Relay);
