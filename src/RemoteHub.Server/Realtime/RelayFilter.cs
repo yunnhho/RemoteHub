@@ -24,6 +24,7 @@ public static class RelayFilter
         }
         if (fromAgent) return (true, FromAgent(s, env));
         if (s.Mode == SessionMode.View && (Envelopes.IsInput(env.Type) || IsFileType(env.Type))) return (false, null);
+        if (Envelopes.IsInput(env.Type)) s.MarkInput();
         return (true, FromConsole(s, env));
     }
 

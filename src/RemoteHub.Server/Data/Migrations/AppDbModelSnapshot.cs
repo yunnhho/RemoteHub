@@ -194,6 +194,10 @@ namespace RemoteHub.Server.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("HardwareId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<DateTimeOffset?>("LastSeen")
                         .HasColumnType("datetimeoffset");
 

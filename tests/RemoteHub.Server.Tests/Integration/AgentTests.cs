@@ -272,6 +272,91 @@ public class AgentTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task UpdateOffer_WaitsWhileSessionActive_SentWhenLastSessionEnds()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+        await agent.SendAsync(MsgType.Heartbeat, Beat("0.0.1"));
+        await using var console = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
+        await ExpectStatusAsync(console, deviceId, s => s.Online);
+        await console.SendAsync(MsgType.SessionRequest, new SessionRequest
+        {
+            RequestId = "r", DeviceId = deviceId.ToString(), Kind = SessionKind.Stream, Mode = SessionMode.Control,
+        });
+        (await console.ExpectAsync(MsgType.SessionResponse)).Unpack(SessionResponse.Parser).Ok.Should().BeTrue();
+        var start = (await agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+
+        var version = $"7.{Random.Shared.Next(1000, 9999)}.0";
+        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], "c2ln", "100"));
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        await f.Get<AgentPush>().PushConfigToAllAsync();
+        (await agent.ReceiveAsync())!.Type.Should().Be(MsgType.AgentConfig, "no update offer while a remote session is active");
+
+        await agent.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = start.SessionId, Reason = "helper_failed" });
+        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
+        await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 0 });
+    }
+
+    [Fact]
+    public async Task FlushLastSeen_SurvivesDeviceDeletedSinceHeartbeat()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+        await agent.SendAsync(MsgType.Heartbeat, Beat("2.5.0"));
+        var presence = f.Get<Presence>();
+        var ghost = Guid.NewGuid(); // in memory, but its row is gone (deleted between heartbeat and flush)
+        presence.Connect(ghost, siteId, 0, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+        presence.Heartbeat(ghost, Beat("9.9.9"));
+        for (var i = 0; i < 50 && presence.Get(deviceId)?.LastHeartbeat?.AgentVersion != "2.5.0"; i++) await Task.Delay(20);
+
+        await f.Services.GetServices<IHostedService>().OfType<Housekeeping>().Single().FlushLastSeenAsync();
+        presence.Forget(ghost);
+
+        await using var db = f.Db();
+        (await db.Devices.AsNoTracking().SingleAsync(d => d.Id == deviceId)).AgentVersion.Should().Be("2.5.0");
+    }
+
+    [Fact]
+    public async Task ClonedPc_WithOtherHardwareId_IsRefused_UntilAdminReset()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var original = new string('A', 64);
+        var clone = new string('B', 64);
+        await using var console = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
+
+        await using (var first = await f.ConnectAsync("/ws/agent", "Device " + token, original)) // pins A
+        {
+            await first.ExpectAsync(MsgType.AgentConfig);
+            (await f.ConnectFailureAsync("/ws/agent", "Device " + token, clone)).Should().Be(409);
+            (await f.ConnectFailureAsync("/ws/agent", "Device " + token, clone)).Should().Be(409);
+            await first.SendAsync(MsgType.Heartbeat, Beat());
+            (await ExpectStatusAsync(console, deviceId, s => s.HardwareConflict && s.Online)).Online.Should().BeTrue("the pinned PC keeps its connection");
+        }
+        await using (var db = f.Db())
+        {
+            (await db.Devices.AsNoTracking().SingleAsync(d => d.Id == deviceId)).HardwareId.Should().Be(original);
+            (await db.AuditLogs.CountAsync(a => a.DeviceId == deviceId && a.Action == "device.conflict")).Should().Be(1, "audited once per hour");
+        }
+        (await f.ConnectFailureAsync("/ws/agent", "Device " + token, "not-a-fingerprint")).Should().Be(101, "malformed or missing = no check (older agents)");
+
+        (await f.Client(admin.Token).PostAsync($"/api/admin/devices/{deviceId}/reset-hardware", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        await ExpectStatusAsync(console, deviceId, s => !s.HardwareConflict);
+        await using (var replaced = await f.ConnectAsync("/ws/agent", "Device " + token, clone)) // e.g. new mainboard: pins B
+            await replaced.ExpectAsync(MsgType.AgentConfig);
+        (await f.ConnectFailureAsync("/ws/agent", "Device " + token, original)).Should().Be(409);
+        (await f.Client(admin.Token).PostAsync($"/api/admin/devices/{Guid.NewGuid()}/reset-hardware", null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
     public async Task SettingsChange_PushesAgentConfig()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);

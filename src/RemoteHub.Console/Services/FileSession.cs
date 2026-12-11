@@ -26,6 +26,8 @@ public readonly record struct TransferProgress(string Name, long Done, long Tota
 public sealed class FileSession : IDisposable
 {
     public const string PartialSuffix = ".rhpart";
+    /// <summary>Next to a download's .rhpart: SHA-256 of the remote file it belongs to. Resume only when it still matches.</summary>
+    public const string PartialShaSuffix = ".rhpart.sha256";
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
     private readonly EnvelopeConnection _conn;
     private readonly TimeSpan _timeout;
@@ -218,9 +220,20 @@ public sealed class FileSession : IDisposable
 
     public async Task DownloadAsync(string remotePath, string localPath, IProgress<TransferProgress>? progress, CancellationToken ct)
     {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(localPath))!);
+        // A stale .rhpart (other version of the remote file) is only detected once the agent reports the hash:
+        // that attempt is cancelled and the second one starts from 0.
+        if (!await TryDownloadAsync(remotePath, localPath, progress, ct)
+            && !await TryDownloadAsync(remotePath, localPath, progress, ct))
+            throw new FileTransferException("임시 파일을 정리하지 못해 다운로드를 시작할 수 없습니다. 다시 시도하세요.");
+    }
+
+    /// <summary>False when the local .rhpart belonged to another file (it is deleted; retry from 0).</summary>
+    private async Task<bool> TryDownloadAsync(string remotePath, string localPath, IProgress<TransferProgress>? progress, CancellationToken ct)
+    {
         var name = RemotePath.FileName(remotePath);
         var partial = localPath + PartialSuffix;
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(localPath))!);
+        var record = localPath + PartialShaSuffix;
         long offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;
         var id = NewId();
         var q = Open(id);
@@ -228,13 +241,22 @@ public sealed class FileSession : IDisposable
         {
             await SendAsync(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = id, RemotePath = remotePath, Offset = (ulong)offset }, ct);
             var info = (await NextAsync(q, MsgType.FileDownloadInfo, ct)).Unpack(FileDownloadInfo.Parser);
-            if (info.Error != null && info.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(info.Error));
-            long size = (long)info.Size;
-            if (offset > size)
+            if (offset > 0 && info.Error?.Code == "bad_offset") // remote file shrank: the partial is from another version
             {
                 File.Delete(partial);
-                throw new FileTransferException("로컬 임시 파일이 원본보다 커서 삭제했습니다. 다시 시도하세요.");
+                File.Delete(record);
+                return false; // the agent registered no download: nothing to cancel
             }
+            if (info.Error != null && info.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(info.Error));
+            long size = (long)info.Size;
+            if (offset > 0 && (offset > size || !PartialBelongsTo(record, info.Sha256Hex)))
+            {
+                await SendAsync(MsgType.FileError, new FileError { TransferId = id, Error = new Error { Code = "cancelled", Message = "stale partial" } }, ct);
+                File.Delete(partial);
+                File.Delete(record);
+                return false;
+            }
+            await File.WriteAllTextAsync(record, info.Sha256Hex, ct);
 
             progress?.Report(new TransferProgress(name, offset, size));
             await using (var fs = new FileStream(partial, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 81920, true))
@@ -258,12 +280,19 @@ public sealed class FileSession : IDisposable
             if (!ok)
             {
                 File.Delete(partial);
+                File.Delete(record);
                 throw new FileTransferException("무결성 검증 실패: 다운로드한 파일의 SHA-256이 원본과 다릅니다. 임시 파일을 삭제했습니다.");
             }
             File.Move(partial, localPath, true);
+            File.Delete(record);
+            return true;
         }
         finally { _transfers.TryRemove(id, out _); }
     }
+
+    private static bool PartialBelongsTo(string record, string sha256Hex) =>
+        sha256Hex.Length > 0 && File.Exists(record)
+        && string.Equals(File.ReadAllText(record).Trim(), sha256Hex.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public void Dispose()
     {

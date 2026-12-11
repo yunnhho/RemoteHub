@@ -118,6 +118,8 @@ public class AdminViewModelTests
 
         await vm.RevokeDeviceCommand.ExecuteAsync(null);
         h.Http.Requests.Should().Contain(r => r.RequestUri!.AbsolutePath == "/api/admin/devices/d1/revoke");
+        await vm.ResetHardwareCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Post && r.RequestUri!.AbsolutePath == "/api/admin/devices/d1/reset-hardware");
         await vm.DeleteDeviceCommand.ExecuteAsync(null);
         h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/devices/d1");
         vm.RefreshDevicesCommand.Execute(null);

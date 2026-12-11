@@ -4,7 +4,10 @@ using System.IO;
 
 namespace RemoteHub.Agent.Service
 {
-    /// <summary>Tiny daily-file logger: &lt;dir&gt;\yyyy-MM-dd.log, files older than <see cref="KeepDays"/> are deleted (also the Helper's helper-yyyyMMdd.log).</summary>
+    /// <summary>
+    /// Tiny daily-file logger: &lt;dir&gt;\yyyy-MM-dd.log, files older than <see cref="KeepDays"/> are deleted (also the
+    /// Helper's helper-yyyyMMdd.log and the verbose msiexec logs update-&lt;version&gt;.msi.txt, by last write time).
+    /// </summary>
     public static class Log
     {
         public const int KeepDays = 7;
@@ -52,9 +55,14 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        /// <summary>Deletes yyyy-MM-dd.log / helper-yyyyMMdd.log files whose date is older than KeepDays before <paramref name="now"/>.</summary>
+        /// <summary>Deletes yyyy-MM-dd.log / helper-yyyyMMdd.log / update-*.msi.txt files older than KeepDays before <paramref name="now"/>.</summary>
         public static void DeleteOld(string dir, DateTime now)
         {
+            foreach (var file in Directory.GetFiles(dir, "update-*.msi.txt"))
+            {
+                if (File.GetLastWriteTime(file) >= now.Date.AddDays(-KeepDays + 1)) continue;
+                try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
             foreach (var file in Directory.GetFiles(dir, "*.log"))
             {
                 DateTime day;

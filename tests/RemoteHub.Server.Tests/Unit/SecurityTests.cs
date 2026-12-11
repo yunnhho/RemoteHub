@@ -122,16 +122,16 @@ public class TokenTests
 public class AdminTokenStoreTests
 {
     [Fact]
-    public void IdleTimeout_SlidesOnUse()
+    public void UnusedTimeout_SlidesOnUse()
     {
         var clock = new FakeTimeProvider();
         var store = new AdminTokenStore(clock);
         var t = store.Issue(7);
-        clock.Advance(TimeSpan.FromMinutes(29));
+        clock.Advance(TimeSpan.FromMinutes(9));
         store.Validate(t).Should().Be(7);
-        clock.Advance(TimeSpan.FromMinutes(29));
+        clock.Advance(TimeSpan.FromMinutes(9));
         store.Validate(t).Should().Be(7);
-        clock.Advance(TimeSpan.FromMinutes(30));
+        clock.Advance(TimeSpan.FromMinutes(10));
         store.Validate(t).Should().BeNull();
     }
 
@@ -141,24 +141,24 @@ public class AdminTokenStoreTests
         var clock = new FakeTimeProvider();
         var store = new AdminTokenStore(clock);
         var t = store.Issue(1);
-        clock.Advance(TimeSpan.FromMinutes(20));
+        clock.Advance(TimeSpan.FromMinutes(6));
         store.Validate(t, touch: false).Should().Be(1);
-        clock.Advance(TimeSpan.FromMinutes(11));
+        clock.Advance(TimeSpan.FromMinutes(5));
         store.Validate(t).Should().BeNull();
     }
 
     [Fact]
-    public void AbsoluteTimeout_EndsEvenActiveTokens()
+    public void TokenInUse_NeverExpires()
     {
+        // Logged in until logout or the console stops using the token (no absolute lifetime).
         var clock = new FakeTimeProvider();
         var store = new AdminTokenStore(clock);
         var t = store.Issue(1);
-        for (var i = 0; i < 25; i++)
+        for (var i = 0; i < 24 * 7; i++)
         {
-            clock.Advance(TimeSpan.FromMinutes(29));
-            store.Validate(t);
+            clock.Advance(TimeSpan.FromMinutes(9));
+            store.Validate(t).Should().Be(1);
         }
-        store.Validate(t).Should().BeNull();
     }
 
     [Fact]

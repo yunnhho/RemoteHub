@@ -35,14 +35,14 @@ public sealed class KestrelServer : IAsyncDisposable
 
     public Uri Uri(string path) => new($"wss://localhost:{Port}{path}");
 
-    public static async Task<KestrelServer> StartAsync()
+    public static async Task<KestrelServer> StartAsync(WebSocketOptions? webSockets = null)
     {
         var cert = CreateCertificate();
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.IPv6Any, 0, o => o.UseHttps(cert))); // dual-stack: "localhost" resolves to ::1 first
         var app = builder.Build();
-        app.UseWebSockets();
+        app.UseWebSockets(webSockets ?? new WebSocketOptions());
         KestrelServer? self = null;
         app.Map("/echo", async ctx =>
         {

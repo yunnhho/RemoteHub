@@ -11,7 +11,7 @@ namespace RemoteHub.Server.Realtime;
 public static class AgentSocket
 {
     public static async Task HandleAsync(
-        HttpContext ctx, AppDb db, Presence presence, Notifier notifier, AgentPush push, SessionManager sessions, ILoggerFactory lf)
+        HttpContext ctx, AppDb db, Presence presence, Notifier notifier, AgentPush push, SessionManager sessions, Audit audit, ILoggerFactory lf)
     {
         if (!ctx.WebSockets.IsWebSocketRequest)
         {
@@ -25,6 +25,27 @@ public static class AgentSocket
             return;
         }
         var log = lf.CreateLogger("RemoteHub.AgentSocket");
+        var hardwareId = HardwareIds.FromHeader(ctx);
+        if (hardwareId is not null && !await HardwareIds.PinOrMatchAsync(db, device, hardwareId))
+        {
+            // Refused before Connect: the pinned PC keeps its connection; the clone gets 409 and retries slowly.
+            log.LogWarning("Agent {DeviceId} ({Name}): hardware id mismatch, connection refused (cloned PC?)", device.Id, device.Name);
+            ctx.Response.StatusCode = StatusCodes.Status409Conflict;
+            if (presence.MarkHardwareConflict(device.Id, device.SiteId, device.Site!.CustomerId))
+            {
+                try
+                {
+                    await audit.WriteAsync("agent:" + device.Name, "device.conflict", device.Id,
+                        new { device.Name, pinned = device.HardwareId, offered = hardwareId });
+                }
+                catch (Exception ex) when (ex is DbUpdateException or InvalidOperationException)
+                {
+                    log.LogError(ex, "Audit device.conflict failed for {DeviceId}", device.Id);
+                }
+            }
+            notifier.DeviceChanged(device.Id);
+            return;
+        }
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         var conn = new WsConn(ws);
         var id = device.Id;
@@ -43,7 +64,7 @@ public static class AgentSocket
         try
         {
             await conn.SendAsync(Channel.Control, MsgType.AgentConfig, await push.BuildConfigAsync(), ct: ctx.RequestAborted);
-            await notifier.DeviceChangedAsync(id);
+            notifier.DeviceChanged(id);
             await ReceiveLoopAsync(ctx, conn, id, presence, notifier, push, sessions, log);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
@@ -52,7 +73,7 @@ public static class AgentSocket
         }
         finally
         {
-            if (presence.Disconnect(id, conn)) await notifier.DeviceChangedAsync(id);
+            if (presence.Disconnect(id, conn)) notifier.DeviceChanged(id);
             log.LogInformation("Agent disconnected {DeviceId}", id);
         }
     }
@@ -76,7 +97,7 @@ public static class AgentSocket
                             updateOffered = true;
                             await AgentPush.OfferAsync(state, await push.LoadReleasesAsync());
                         }
-                        await notifier.DeviceChangedAsync(id);
+                        notifier.DeviceChanged(id);
                         break;
                     case MsgType.SessionEnd:
                         var end = env.Unpack(SessionEnd.Parser);

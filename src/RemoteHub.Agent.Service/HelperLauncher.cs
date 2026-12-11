@@ -111,6 +111,12 @@ namespace RemoteHub.Agent.Service
             }
         }
 
+        /// <summary>True while a stream Helper (remote session) is running.</summary>
+        public bool HasRunningStreams
+        {
+            get { lock (_bySession) return _bySession.Values.Any(IsRunning); }
+        }
+
         private static bool IsRunning(Process p)
         {
             try { return !p.HasExited; }
@@ -158,7 +164,10 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        /// <summary>SYSTEM token copy with TokenSessionId = console session → CreateProcessAsUser on winsta0\default.</summary>
+        /// <summary>
+        /// SYSTEM token copy with TokenSessionId = console session → CreateProcessAsUser on winsta0\default.
+        /// Below-normal priority: capture/encode must yield the CPU to the PC's production software (MES, equipment control).
+        /// </summary>
         [ExcludeFromCodeCoverage]
         private Process Launch(uint sessionId, string args)
         {
@@ -176,7 +185,7 @@ namespace RemoteHub.Agent.Service
                 var si = new NativeMethods.STARTUPINFO { cb = Marshal.SizeOf(typeof(NativeMethods.STARTUPINFO)), lpDesktop = @"winsta0\default" };
                 NativeMethods.PROCESS_INFORMATION pi;
                 var cmd = CommandLine.Quote(_exePath) + " " + args;
-                if (!NativeMethods.CreateProcessAsUser(dup, _exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, NativeMethods.CREATE_UNICODE_ENVIRONMENT,
+                if (!NativeMethods.CreateProcessAsUser(dup, _exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, NativeMethods.CREATE_UNICODE_ENVIRONMENT | NativeMethods.BELOW_NORMAL_PRIORITY_CLASS,
                         env, Path.GetDirectoryName(_exePath), ref si, out pi))
                     throw new Win32Exception();
                 try

@@ -142,19 +142,27 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         return (body.DeviceId, body.DeviceToken);
     }
 
-    public async Task<WsPeer> ConnectAsync(string path, string authorization)
+    public async Task<WsPeer> ConnectAsync(string path, string authorization, string? hardwareId = null)
     {
         var client = Server.CreateWebSocketClient();
-        client.ConfigureRequest = r => r.Headers.Authorization = authorization;
+        client.ConfigureRequest = r =>
+        {
+            r.Headers.Authorization = authorization;
+            if (hardwareId is not null) r.Headers[RemoteHub.Server.Api.HardwareIds.Header] = hardwareId;
+        };
         var ws = await client.ConnectAsync(new Uri(Server.BaseAddress, path), CancellationToken.None);
         return new WsPeer(ws);
     }
 
     /// <summary>Expected handshake failure status code.</summary>
-    public async Task<int> ConnectFailureAsync(string path, string authorization)
+    public async Task<int> ConnectFailureAsync(string path, string authorization, string? hardwareId = null)
     {
         var client = Server.CreateWebSocketClient();
-        client.ConfigureRequest = r => r.Headers.Authorization = authorization;
+        client.ConfigureRequest = r =>
+        {
+            r.Headers.Authorization = authorization;
+            if (hardwareId is not null) r.Headers[RemoteHub.Server.Api.HardwareIds.Header] = hardwareId;
+        };
         try
         {
             await client.ConnectAsync(new Uri(Server.BaseAddress, path), CancellationToken.None);

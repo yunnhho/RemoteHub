@@ -8,6 +8,7 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
     private readonly Lock _lock = new();
     private bool _consoleClaimed, _agentClaimed;
     private int _ended;
+    private long _lastInputTicks = createdAt.UtcTicks;
 
     public Guid Id { get; } = id;
     public Guid DeviceId { get; } = deviceId;
@@ -21,6 +22,7 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
     public string TokenHash { get; init; } = "";
     public WsConn? ConsoleConn { get; private set; }
     public WsConn? AgentConn { get; private set; }
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
     public TaskCompletionSource Paired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public CancellationTokenSource Ended { get; } = new();
     public bool IsEnded => Volatile.Read(ref _ended) == 1;
@@ -49,13 +51,25 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
 
     public WsConn? PeerOf(bool agentSide) => agentSide ? ConsoleConn : AgentConn;
 
+    /// <summary>Console keyboard/mouse/clipboard input (not pings): keeps a control session from going idle.</summary>
+    public void MarkInput() => Interlocked.Exchange(ref _lastInputTicks, Clock.GetUtcNow().UtcTicks);
+
+    /// <summary>
+    /// A STREAM control session without console input for <see cref="SessionManager.ControlIdleTimeout"/>: it only
+    /// blocks others from taking control. View and file sessions never go idle.
+    /// </summary>
+    public bool IsControlIdle(DateTimeOffset now) =>
+        Kind == SessionKind.Stream && Mode == SessionMode.Control
+        && now.UtcTicks - Interlocked.Read(ref _lastInputTicks) >= SessionManager.ControlIdleTimeout.Ticks;
+
     /// <summary>True exactly once.</summary>
     public bool MarkEnded() => Interlocked.Exchange(ref _ended, 1) == 0;
 }
 
 public static class SessionPolicy
 {
-    public const int MaxViewSessionsPerDevice = 8;
+    /// <summary>Each view session is a capture/encode helper process on the field PC: keep the CPU cost bounded.</summary>
+    public const int MaxViewSessionsPerDevice = 3;
     public const int MaxViewSessionsPerUserPerDevice = 2;
 
     /// <summary>

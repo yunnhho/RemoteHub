@@ -30,6 +30,8 @@ public class Device
     public string TokenHash { get; set; } = "";
     public bool Revoked { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>Hardware fingerprint pinned on the first agent connection; another value = cloned PC (refused).</summary>
+    public string? HardwareId { get; set; }
 }
 
 public class EnrollCode

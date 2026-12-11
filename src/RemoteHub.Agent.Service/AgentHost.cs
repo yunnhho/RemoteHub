@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -68,6 +69,7 @@ namespace RemoteHub.Agent.Service
             try
             {
                 var headers = new Dictionary<string, string> { { "Authorization", "Device " + creds.DeviceToken } };
+                if (HardwareId.Value != null) headers[HardwareId.Header] = HardwareId.Value;
                 using (var transport = await WsClient.ConnectAsync(settings.WsUri("/ws/agent"), headers, settings.CertPin, ct, settings.ProxyUri).ConfigureAwait(false))
                 using (var conn = new EnvelopeConnection(transport, Channel.Control))
                 using (ct.Register(conn.Dispose))
@@ -81,6 +83,12 @@ namespace RemoteHub.Agent.Service
             catch (WsHandshakeException ex) when (ex.StatusCode == 401)
             {
                 Log.Error("device token rejected (401, revoked?) - retrying every 60s");
+                return _backoff.Next(unauthorized: true);
+            }
+            catch (WsHandshakeException ex) when (ex.StatusCode == 409)
+            {
+                Log.Error("connection refused (409): this PC's hardware differs from the one registered for this device token "
+                          + "(cloned image?). Re-enroll this PC, or ask an admin to reset the hardware id - retrying every 60s");
                 return _backoff.Next(unauthorized: true);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -212,8 +220,14 @@ namespace RemoteHub.Agent.Service
             ProtectionStore.Save(_paths.ProtectDat, config.ProtectionPasswordHash);
         }
 
+        /// <summary>After a failed install or download the same offer is retried once this has passed (e.g. msiexec 1618).</summary>
+        public static readonly TimeSpan UpdateRetryDelay = TimeSpan.FromHours(1);
+
+        private volatile UpdateAvailable _lastOffer;
+
         public void Update(UpdateAvailable update)
         {
+            _lastOffer = update;
             var settings = _settings;
             var creds = _creds;
             Task.Run(async () =>
@@ -221,10 +235,42 @@ namespace RemoteHub.Agent.Service
                 try
                 {
                     var package = await _updater.DownloadAndVerifyAsync(update, settings, creds.DeviceToken, CancellationToken.None).ConfigureAwait(false);
-                    if (package != null) _updater.Install(package, update.Version);
+                    if (package == null) return;
+                    // msiexec restarts this service, which kills helpers and file sessions. The server holds offers
+                    // while a session is active and offers again when the last one ends; this covers one starting
+                    // during the download.
+                    if (HasActiveSessions())
+                    {
+                        Log.Info("update " + update.Version + " deferred: a remote session is active");
+                        package.Dispose();
+                        return;
+                    }
+                    _updater.Install(package, update.Version);
+                    // Still running: a successful upgrade would have stopped this service.
+                    RetryLater(update);
                 }
-                catch (Exception ex) { Log.Error("update " + update.Version + " failed", ex); }
+                catch (Exception ex)
+                {
+                    Log.Error("update " + update.Version + " failed", ex);
+                    RetryLater(update);
+                }
             });
+        }
+
+        /// <summary>Retries the offer after <see cref="UpdateRetryDelay"/> unless a newer offer arrived meanwhile.</summary>
+        private void RetryLater(UpdateAvailable update)
+        {
+            Log.Info("update " + update.Version + " will be retried in " + UpdateRetryDelay.TotalMinutes + " min");
+            Task.Delay(UpdateRetryDelay).ContinueWith(_ =>
+            {
+                if (ReferenceEquals(_lastOffer, update)) Update(update);
+            }, TaskScheduler.Default);
+        }
+
+        private bool HasActiveSessions()
+        {
+            if (_helper.HasRunningStreams) return true;
+            lock (_fileSessions) return _fileSessions.Values.Any(c => !c.IsCancellationRequested); // cancelled = ending
         }
 
         public void StopAll()

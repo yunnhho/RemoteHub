@@ -63,8 +63,13 @@ public sealed class AgentPush(
         return await db.AgentReleases.Select(r => new ReleaseInfo(r.Version, r.Sha256, r.Signature, r.RolloutPercent)).ToListAsync();
     }
 
+    /// <summary>
+    /// Sends the best release, unless a remote session is active (msiexec restarts the service and kills it):
+    /// <see cref="SessionManager"/> offers again via <see cref="OfferWhenIdleAsync"/> when the last session ends.
+    /// </summary>
     public static Task OfferAsync(DeviceState state, IEnumerable<ReleaseInfo> releases)
     {
+        lock (state) if (state.ActiveSessions.Count > 0) return Task.CompletedTask;
         var agent = state.Agent;
         var pick = Rollout.Pick(releases, state.Id, state.LastHeartbeat?.AgentVersion);
         if (agent is null || pick is null) return Task.CompletedTask;
@@ -76,6 +81,9 @@ public sealed class AgentPush(
             SignatureB64 = pick.Signature,
         });
     }
+
+    /// <summary>Offer deferred by an active session: called when a device's last session ended.</summary>
+    public async Task OfferWhenIdleAsync(DeviceState state) => await OfferAsync(state, await LoadReleasesAsync());
 
     /// <summary>
     /// Offers to every online agent, each after a random delay in 0..Updates:SpreadSeconds so the fleet does not

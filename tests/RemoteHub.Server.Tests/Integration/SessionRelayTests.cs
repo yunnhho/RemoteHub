@@ -28,10 +28,10 @@ public class SessionRelayTests(ServerFixture f)
         return new Setup(controller, deviceId, agent, console, customerId);
     }
 
-    private static async Task<SessionResponse> RequestAsync(WsPeer console, Guid deviceId, SessionKind kind, SessionMode mode, int monitor = 0)
+    private static async Task<SessionResponse> RequestAsync(WsPeer console, Guid deviceId, SessionKind kind, SessionMode mode, int monitor = 0, bool takeover = false)
     {
         var rid = Guid.NewGuid().ToString();
-        await console.SendAsync(MsgType.SessionRequest, new SessionRequest { RequestId = rid, DeviceId = deviceId.ToString(), Kind = kind, Mode = mode, Monitor = monitor });
+        await console.SendAsync(MsgType.SessionRequest, new SessionRequest { RequestId = rid, DeviceId = deviceId.ToString(), Kind = kind, Mode = mode, Monitor = monitor, Takeover = takeover });
         var resp = (await console.ExpectAsync(MsgType.SessionResponse)).Unpack(SessionResponse.Parser);
         resp.RequestId.Should().Be(rid);
         return resp;
@@ -187,6 +187,9 @@ public class SessionRelayTests(ServerFixture f)
         forwarded.UploadToken.Should().NotBeEmpty();
         // M2: a second request while one is in flight does not reach the agent; it shares the pending answer.
         await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "th1b", DeviceId = s.DeviceId.ToString() });
+        // Barrier: a console's messages are handled in order, so once this answer is back th1b has joined the pending request.
+        await s.Console.SendAsync(MsgType.ThumbnailRequest, new ThumbnailRequest { RequestId = "sync", DeviceId = Guid.NewGuid().ToString() });
+        (await s.Console.ExpectAsync(MsgType.ThumbnailResult)).Unpack(ThumbnailResult.Parser).RequestId.Should().Be("sync");
 
         var http = f.Client();
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Session", forwarded.UploadToken);
@@ -258,5 +261,61 @@ public class SessionRelayTests(ServerFixture f)
         // The control slot is free again.
         var again = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
         again.Ok.Should().BeTrue();
+    }
+    [Fact]
+    public async Task Admin_CanTakeOverControl_OthersStayBusy()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var held = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        held.Ok.Should().BeTrue();
+        await s.Agent.ExpectAsync(MsgType.SessionStart);
+
+        // A non-admin asking for a takeover is still busy.
+        var other = await f.CreateUserAsync(Roles.User, new Grant("customer", s.CustomerId, "control"));
+        await using var otherConsole = await f.ConnectAsync("/ws/console", "Bearer " + other.Token);
+        var busy = await RequestAsync(otherConsole, s.DeviceId, SessionKind.Stream, SessionMode.Control, takeover: true);
+        busy.Error.Code.Should().Be("busy");
+        busy.Error.Message.Should().Contain(s.Controller.Login, "the console shows who holds control");
+
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        await using var adminConsole = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
+        (await RequestAsync(adminConsole, s.DeviceId, SessionKind.Stream, SessionMode.Control)).Error.Code.Should().Be("busy");
+        var taken = await RequestAsync(adminConsole, s.DeviceId, SessionKind.Stream, SessionMode.Control, takeover: true);
+        taken.Ok.Should().BeTrue();
+
+        var end = (await s.Console.ExpectAsync(MsgType.SessionEnd)).Unpack(SessionEnd.Parser);
+        (end.SessionId, end.Reason).Should().Be((held.SessionId, "taken_over"));
+        await using var db = f.Db();
+        (await db.AuditLogs.AnyAsync(a => a.DeviceId == s.DeviceId && a.Action == "session.takeover" && a.Actor == admin.Login))
+            .Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Startup_ClosesSessionsLeftOpenByPreviousRun()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (_, siteId) = await f.CreateSiteAsync();
+        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var orphan = Guid.NewGuid();
+        await using (var db = f.Db())
+        {
+            db.Sessions.Add(new RemoteHub.Server.Data.Session
+            {
+                Id = orphan, DeviceId = deviceId, AdminUserId = admin.Id, Kind = "Stream", Mode = "Control",
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await RemoteHub.Server.Bootstrap.CloseOrphanSessionsAsync(f.Services);
+
+        await using var check = f.Db();
+        var row = await check.Sessions.AsNoTracking().SingleAsync(x => x.Id == orphan);
+        row.EndedAt.Should().NotBeNull();
+        row.EndReason.Should().Be("server_restart");
+        var end = await check.AuditLogs.Where(a => a.DeviceId == deviceId && a.Action == "session.end").ToListAsync();
+        end.Should().ContainSingle(a => a.Actor == admin.Login && a.Detail.Contains(orphan.ToString()) && a.Detail.Contains("server_restart"));
     }
 }

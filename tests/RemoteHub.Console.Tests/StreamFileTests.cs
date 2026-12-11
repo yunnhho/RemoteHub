@@ -259,6 +259,36 @@ public class FileTransferTests : IDisposable
         agent.Files[@"C:\x"] = data;
         var local = Path.Combine(_dir, "x.bin");
         File.WriteAllBytes(local + ".rhpart", data.Take(ProtocolInfo.FileChunkSize).ToArray());
+        File.WriteAllText(local + FileSession.PartialShaSuffix, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant());
+        await s.DownloadAsync(@"C:\x", local, null, cts.Token);
+        File.ReadAllBytes(local).Should().Equal(data);
+        agent.DownloadBegins.Should().Be(1);
+        File.Exists(local + FileSession.PartialShaSuffix).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Download_PartialOfOtherVersion_CancelsAndRestartsFromZero()
+    {
+        var (s, agent, cts) = NewSession();
+        var data = Data(ProtocolInfo.FileChunkSize * 2);
+        agent.Files[@"C:\x"] = data;
+        var local = Path.Combine(_dir, "v2.bin");
+        File.WriteAllBytes(local + ".rhpart", new byte[ProtocolInfo.FileChunkSize]);            // left by an older version
+        File.WriteAllText(local + FileSession.PartialShaSuffix, new string('0', 64));
+        await s.DownloadAsync(@"C:\x", local, null, cts.Token);
+        File.ReadAllBytes(local).Should().Equal(data);
+        agent.DownloadBegins.Should().Be(2);
+        agent.PeerErrors.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Download_PartialWithoutHashRecord_RestartsFromZero()
+    {
+        var (s, agent, cts) = NewSession();
+        var data = Data(ProtocolInfo.FileChunkSize + 10);
+        agent.Files[@"C:\x"] = data;
+        var local = Path.Combine(_dir, "legacy.bin");
+        File.WriteAllBytes(local + ".rhpart", new byte[ProtocolInfo.FileChunkSize]);
         await s.DownloadAsync(@"C:\x", local, null, cts.Token);
         File.ReadAllBytes(local).Should().Equal(data);
     }
@@ -285,9 +315,10 @@ public class FileTransferTests : IDisposable
 
         agent.Files[@"C:\small"] = Data(5);
         var local = Path.Combine(_dir, "small.bin");
-        File.WriteAllBytes(local + ".rhpart", new byte[100]);
-        await Assert.ThrowsAsync<FileTransferException>(() => s.DownloadAsync(@"C:\small", local, null, cts.Token));
-        File.Exists(local + ".rhpart").Should().BeFalse();
+        File.WriteAllBytes(local + ".rhpart", new byte[100]);                                   // bigger than the source: agent says bad_offset, discarded
+        File.WriteAllText(local + FileSession.PartialShaSuffix, "OLD");
+        await s.DownloadAsync(@"C:\small", local, null, cts.Token);
+        File.ReadAllBytes(local).Should().Equal(Data(5));
     }
 
     [Fact]

@@ -254,11 +254,111 @@ public class ViewerViewModelTests
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "other", Online = true });   // other device ignored
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = false });
         clock[0] = clock[0].AddMinutes(2);
-        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = true });
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
 
         await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
         h.Server.Count(MsgType.SessionRequest).Should().Be(2);
         vm.IsControl.Should().BeTrue();
+        vm.Dispose();
+    }
+
+    private static DeviceStatus Online(string user) =>
+        new() { DeviceId = "d1", Online = true, LastHeartbeat = new Heartbeat { LoggedInUser = user } };
+
+    private static string? SessionIdOf(ViewerViewModel vm) =>
+        vm.GetType().GetField("_sessionId", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(vm) as string;
+
+    [Fact]
+    public async Task Reboot_WaitsForLogon_AndRetriesAfterNoUserSession()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        h.Dialogs.ConfirmResult = true;
+        await vm.RebootCommand.ExecuteAsync(null);
+        await h.Agents[0].CloseAsync(h.Cts.Token);
+        await Harness.WaitUntil(() => vm.StatusText == "재부팅 대기 중…");
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = false });
+
+        // Agent back before auto-logon finished: no session request yet.
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online(""));
+        await Harness.WaitUntil(() => vm.StatusText.Contains("로그인 대기"));
+        h.Server.Count(MsgType.SessionRequest).Should().Be(1);
+
+        // Logon seen, but the agent still answers no_user_session: wait and retry on the next status.
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "no_user_session" });
+        await Harness.WaitUntil(() => !vm.IsConnected && vm.StatusText.Contains("로그인 대기"));
+
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 3);
+        h.Server.Count(MsgType.SessionRequest).Should().Be(3);
+
+        // Helper's monitor list = stream really started: the watcher is done.
+        var list = new MonitorList { Current = 0 };
+        list.Monitors.Add(new MonitorInfo { Index = 0, Width = 100, Height = 50 });
+        await h.Agents[2].SendAsync(MsgType.MonitorList, list, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.Monitors.Count == 1);
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "closed" });
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await Task.Delay(100);
+        h.Server.Count(MsgType.SessionRequest).Should().Be(3);
+        vm.Dispose();
+    }
+
+    private static Func<SessionRequest, SessionResponse> BusyUnlessTakeover() => r => r.Takeover
+        ? new SessionResponse { RequestId = r.RequestId, Ok = true, SessionId = "S" + Guid.NewGuid().ToString("N")[..6] }
+        : new SessionResponse { RequestId = r.RequestId, Error = new Error { Code = "busy", Message = "kim 님이 제어 중입니다." } };
+
+    [Fact]
+    public async Task Busy_Admin_ConfirmsTakeover_AndConnects()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        h.Server.OnSession = BusyUnlessTakeover();
+        await vm.StartAsync();
+
+        h.Dialogs.Confirms.Should().ContainSingle().Which.Should().Contain("kim");
+        vm.IsConnected.Should().BeTrue();
+        h.Server.Snapshot().Where(e => e.Type == MsgType.SessionRequest)
+            .Select(e => e.Unpack(SessionRequest.Parser).Takeover).Should().Equal(false, true);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Busy_AdminDeclines_OrNonAdmin_ShowsHolder()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        h.Server.OnSession = BusyUnlessTakeover();
+        h.Dialogs.ConfirmResult = false;
+        await vm.StartAsync();
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("kim");
+        h.Server.Count(MsgType.SessionRequest).Should().Be(1);
+        vm.Dispose();
+
+        using var h2 = new Harness("User");
+        await h2.StartAsync();
+        h2.Server.OnSession = BusyUnlessTakeover();
+        var vm2 = new ViewerViewModel(h2.Session, Device(), SessionMode.Control, 0, h2.Dialogs, new SolidDecoder());
+        await vm2.StartAsync();
+        h2.Dialogs.Confirms.Should().BeEmpty();
+        vm2.StatusText.Should().Contain("kim");
+        vm2.Dispose();
+    }
+
+    [Fact]
+    public async Task TakenOverOrIdle_ShowsReason()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "taken_over" });
+        await Harness.WaitUntil(() => !vm.IsConnected && vm.StatusText.Contains("제어권"));
+        ErrorText.SessionEndReason("idle").Should().Contain("15분");
         vm.Dispose();
     }
 

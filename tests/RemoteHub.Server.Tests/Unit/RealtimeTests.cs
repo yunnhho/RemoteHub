@@ -123,6 +123,85 @@ public class SessionPolicyTests
     }
 }
 
+public class NotifierTests
+{
+    /// <summary>A peer that never drains its receive window: every write hangs (half-open TCP, sleeping laptop).</summary>
+    private sealed class StalledStream : MemoryStream
+    {
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => new(Task.Delay(Timeout.Infinite, ct));
+    }
+
+    [Fact]
+    public void DeviceChanged_DoesNotWaitForStalledConsole()
+    {
+        var presence = new Presence(new FakeTimeProvider());
+        var consoles = new ConsoleRegistry();
+        var id = Guid.NewGuid();
+        presence.Connect(id, 1, 2, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+        var stalled = new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new StalledStream(), new() { IsServer = true }));
+        consoles.Add(new ConsoleClient(1, "kim", isAdmin: true, [], "hash", stalled));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        new Notifier(presence, consoles).DeviceChanged(id);
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1)); // the stalled send itself times out after 10 s in the background
+    }
+}
+
+public class ControlIdleTests
+{
+    private readonly FakeTimeProvider _clock = new();
+
+    private RelaySession S(SessionMode mode, SessionKind kind = SessionKind.Stream) =>
+        new(Guid.NewGuid(), Guid.NewGuid(), 1, "kim", kind, mode, 0, _clock.GetUtcNow()) { Clock = _clock };
+
+    private static byte[] Env(MsgType type, IMessage msg) => Envelopes.Create(Channel.Stream, type, msg, 1, "x").ToByteArray();
+
+    [Fact]
+    public void ControlSession_IdleAfterFifteenMinutesWithoutInput()
+    {
+        var s = S(SessionMode.Control);
+        _clock.Advance(SessionManager.ControlIdleTimeout - TimeSpan.FromSeconds(1));
+        s.IsControlIdle(_clock.GetUtcNow()).Should().BeFalse();
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        s.IsControlIdle(_clock.GetUtcNow()).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(MsgType.MouseEvent)]
+    [InlineData(MsgType.KeyEvent)]
+    [InlineData(MsgType.Clipboard)]
+    public void ConsoleInput_ResetsIdle(MsgType type)
+    {
+        var s = S(SessionMode.Control);
+        _clock.Advance(TimeSpan.FromMinutes(14));
+        RelayFilter.Inspect(s, fromAgent: false, Env(type, new Ping()));
+        _clock.Advance(TimeSpan.FromMinutes(14));
+        s.IsControlIdle(_clock.GetUtcNow()).Should().BeFalse();
+    }
+
+    [Fact]
+    public void PingsAndAgentTraffic_DoNotCountAsInput()
+    {
+        var s = S(SessionMode.Control);
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        RelayFilter.Inspect(s, fromAgent: false, Env(MsgType.Ping, new Ping()));
+        RelayFilter.Inspect(s, fromAgent: true, Env(MsgType.KeyEvent, new KeyEvent()));
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        s.IsControlIdle(_clock.GetUtcNow()).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ViewAndFileSessions_NeverIdle()
+    {
+        var view = S(SessionMode.View);
+        var file = S(SessionMode.Control, SessionKind.File);
+        _clock.Advance(TimeSpan.FromHours(5));
+        view.IsControlIdle(_clock.GetUtcNow()).Should().BeFalse();
+        file.IsControlIdle(_clock.GetUtcNow()).Should().BeFalse();
+    }
+}
+
 public class RelayFilterTests
 {
     private static RelaySession S(SessionMode mode, int monitor = 0) =>
@@ -224,6 +303,24 @@ public class PresenceTests
         p.Get(id)!.Online.Should().BeTrue();
         p.Disconnect(id, second).Should().BeTrue();
         p.Disconnect(Guid.NewGuid(), second).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Reconnect_ClearsStaleLoggedInUser_KeepsOtherHeartbeatFacts()
+    {
+        var p = new Presence(_clock);
+        var id = Guid.NewGuid();
+        p.Connect(id, 1, 2, Conn());
+        var before = new Heartbeat { LoggedInUser = "operator", AgentVersion = "1.0.0" };
+        p.Heartbeat(id, before);
+        p.Disconnect(id, p.Get(id)!.Agent!);
+
+        p.Connect(id, 1, 2, Conn()); // e.g. back after a reboot, before auto-logon finished
+
+        var st = p.StatusOf(p.Get(id)!);
+        st.LastHeartbeat.LoggedInUser.Should().BeEmpty();
+        st.LastHeartbeat.AgentVersion.Should().Be("1.0.0");
+        before.LoggedInUser.Should().Be("operator"); // already-pushed status objects are not mutated
     }
 
     [Fact]

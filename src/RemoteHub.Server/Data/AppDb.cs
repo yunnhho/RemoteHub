@@ -36,6 +36,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.Property(x => x.Os).HasMaxLength(300);
             e.Property(x => x.AgentVersion).HasMaxLength(50);
             e.Property(x => x.TokenHash).HasMaxLength(64);
+            e.Property(x => x.HardwareId).HasMaxLength(64);
             e.HasIndex(x => x.TokenHash);
             e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Restrict);
         });

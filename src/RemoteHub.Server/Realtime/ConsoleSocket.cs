@@ -127,12 +127,14 @@ public sealed class ConsoleSocket(
         string sessionId = "";
         if (error is null)
         {
-            var (session, startError) = await sessions.StartAsync(c, id, req.Kind, req.Mode, req.Monitor);
+            var (session, startError) = await sessions.StartAsync(c, id, req.Kind, req.Mode, req.Monitor, req.Takeover && c.IsAdmin);
             error = startError;
             sessionId = session?.Id.ToString() ?? "";
         }
         var resp = new SessionResponse { RequestId = req.RequestId, Ok = error is null, SessionId = sessionId };
         if (error is not null) resp.Error = Err(error);
+        if (error == "busy" && req.Kind == SessionKind.Stream && req.Mode == SessionMode.Control && sessions.ControlHolder(id) is { } holder)
+            resp.Error.Message = $"{holder} 님이 제어 중입니다.";
         await c.Conn.TrySendAsync(Channel.Control, MsgType.SessionResponse, resp);
     }
 

@@ -81,6 +81,7 @@ namespace RemoteHub.Agent.Service
         public const uint TOKEN_ALL_ACCESS = 0xF01FF, TOKEN_ADJUST_PRIVILEGES = 0x20, TOKEN_QUERY = 0x8, MAXIMUM_ALLOWED = 0x02000000;
         public const int SecurityImpersonation = 2, TokenPrimary = 1, TokenSessionId = 12;
         public const uint CREATE_UNICODE_ENVIRONMENT = 0x400;
+        public const uint BELOW_NORMAL_PRIORITY_CLASS = 0x4000;
         public const uint SE_PRIVILEGE_ENABLED = 0x2;
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
