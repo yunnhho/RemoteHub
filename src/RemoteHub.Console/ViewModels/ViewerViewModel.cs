@@ -81,6 +81,12 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         {
             var resp = await _session.Control.RequestSessionAsync(_device.Id, SessionKind.Stream, mode, monitor, ct);
             if (gen != _generation) return false;
+            if (ShouldOfferTakeover(resp, mode)
+                && _dialogs.Confirm(resp.Error.Message + "\n제어권을 강제로 가져오시겠습니까? 상대방의 세션은 종료됩니다.", "제어권 가져오기"))
+            {
+                resp = await _session.Control.RequestSessionAsync(_device.Id, SessionKind.Stream, mode, monitor, ct, takeover: true);
+                if (gen != _generation) return false;
+            }
             if (!resp.Ok) { StatusText = ErrorText.ToKorean(resp.Error); return false; }
             StatusText = "장비 응답 대기 중…";
             var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.Stream, ct);
@@ -104,6 +110,10 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         }
     }
 
+    private bool ShouldOfferTakeover(SessionResponse resp, SessionMode mode) =>
+        !resp.Ok && resp.Error?.Code == "busy" && mode == SessionMode.Control && _session.IsAdmin
+        && !string.IsNullOrEmpty(resp.Error.Message) && resp.Error.Message.Contains("님이 제어 중");
+
     private void StartViewer(EnvelopeConnection conn, CancellationToken ct)
     {
         var viewer = new ViewerSession(conn, IsControl, _decoder);
@@ -125,6 +135,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
 
     private void OnMonitors(MonitorList list)
     {
+        _reboot.OnStreamStarted(); // the helper is up: a pending post-reboot reconnect succeeded
         Monitors.Clear();
         foreach (var m in list.Monitors) Monitors.Add(m);
         SelectedMonitor = Monitors.FirstOrDefault(m => m.Index == list.Current);
@@ -160,19 +171,18 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         {
             if (_switching || end.SessionId != _sessionId) return; // re-check: a reconnect may have run meanwhile
             IsConnected = false;
-            HandleSessionEnd(ErrorText.SessionEndReason(end.Reason));
+            HandleSessionEnd(ErrorText.SessionEndReason(end.Reason), end.Reason);
         });
     }
 
-    private void HandleSessionEnd(string reason)
+    /// <param name="code">SessionEnd reason code; null when only the relay closed</param>
+    private void HandleSessionEnd(string text, string? code = null)
     {
-        if (_reboot.IsArmed)
-        {
-            _reboot.OnSessionEnded();
-            StatusText = "재부팅 대기 중…";
-        }
-        else StatusText = reason;
+        if (!_reboot.OnSessionEnded(code)) StatusText = text;
+        else StatusText = code == RebootWatcher.NoUserSession ? WaitingForLogonText : "재부팅 대기 중…";
     }
+
+    private const string WaitingForLogonText = "장비가 켜졌습니다. 사용자 로그인 대기 중…";
 
     private void OnDeviceStatus(DeviceStatus s)
     {
@@ -181,12 +191,22 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         {
             try
             {
-                if (!_reboot.OnDeviceStatus(s.Online, _now())) return;
+                var step = _reboot.OnDeviceStatus(s.Online, !string.IsNullOrEmpty(s.LastHeartbeat?.LoggedInUser), _now());
+                if (step == RebootStep.WaitingForLogon) StatusText = WaitingForLogonText;
+                if (step != RebootStep.Reconnect) return;
                 StatusText = "장비가 다시 켜졌습니다. 재접속 중…";
                 var mode = IsControl ? SessionMode.Control : SessionMode.View;
-                if (!await ConnectAsync(mode, _monitor)) StatusText = "자동 재접속에 실패했습니다: " + StatusText;
+                if (!await ConnectAsync(mode, _monitor))
+                {
+                    _reboot.Disarm();
+                    StatusText = "자동 재접속에 실패했습니다: " + StatusText;
+                }
             }
-            catch (Exception ex) { StatusText = "자동 재접속에 실패했습니다: " + ex.Message; } // async void: never let it escape
+            catch (Exception ex) // async void: never let it escape
+            {
+                _reboot.Disarm();
+                StatusText = "자동 재접속에 실패했습니다: " + ex.Message;
+            }
         });
     }
 

@@ -31,6 +31,7 @@ public static class AdminOrgEndpoints
 
         admin.MapPut("/devices/{id:guid}", UpdateDeviceAsync);
         admin.MapPost("/devices/{id:guid}/revoke", RevokeDeviceAsync);
+        admin.MapPost("/devices/{id:guid}/reset-hardware", ResetHardwareAsync);
         admin.MapDelete("/devices/{id:guid}", DeleteDeviceAsync);
 
         admin.MapGet("/enroll-codes", ListEnrollCodesAsync);
@@ -138,7 +139,7 @@ public static class AdminOrgEndpoints
         await db.SaveChangesAsync();
         presence.UpdatePlacement(id, site.Id, site.CustomerId);
         await sessions.ReauthorizeAsync();
-        await notifier.DeviceChangedAsync(id);
+        notifier.DeviceChanged(id);
         await audit.WriteAsync(me.Login, "admin.device.update", id, new { d.Name, d.SiteId, d.Line });
         return Results.Ok(new { d.Id, d.Name, d.SiteId, d.Line });
     }
@@ -153,6 +154,24 @@ public static class AdminOrgEndpoints
         await db.SaveChangesAsync();
         await DisconnectAsync(id, presence, sessions, notifier);
         await audit.WriteAsync(me.Login, "device.revoke", id, new { d.Name });
+        return Results.NoContent();
+    }
+
+    /// <summary>
+    /// Forgets the pinned hardware id (legitimate mainboard replacement) and clears the conflict flag: the next agent
+    /// that connects pins its own. The clone shares the device token (revoking it revokes both), so power it off or
+    /// uninstall its agent first, or the clone may win the race.
+    /// </summary>
+    private static async Task<IResult> ResetHardwareAsync(Guid id, CurrentAdmin me, AppDb db, Audit audit, Presence presence, Notifier notifier)
+    {
+        var d = await db.Devices.FindAsync(id);
+        if (d is null) return Api.NotFound();
+        var previous = d.HardwareId;
+        d.HardwareId = null;
+        await db.SaveChangesAsync();
+        presence.ClearHardwareConflict(id);
+        notifier.DeviceChanged(id);
+        await audit.WriteAsync(me.Login, "admin.device.reset_hardware", id, new { d.Name, previous });
         return Results.NoContent();
     }
 
@@ -179,7 +198,7 @@ public static class AdminOrgEndpoints
             await agent.CloseAsync(WebSocketCloseStatus.PolicyViolation, "revoked");
             agent.Abort(); // do not keep reading from an agent that ignores the close frame
         }
-        await notifier.DeviceChangedAsync(id);
+        notifier.DeviceChanged(id);
     }
 
     private static async Task<IResult> ListEnrollCodesAsync(AppDb db) =>

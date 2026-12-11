@@ -114,6 +114,7 @@ message DeviceStatus {
   Heartbeat last_heartbeat = 3;   // absent when never seen since server start
   int64 last_seen_unix_ms = 4;
   repeated string active_sessions = 5; // "control:<login>" / "view:<login>" labels for the console list
+  bool hardware_conflict = 6;           // a PC with another hardware id tried to connect as this device (cloned image?)
 }
 
 enum SessionKind {
@@ -134,6 +135,7 @@ message SessionRequest {
   SessionKind kind = 3;
   SessionMode mode = 4;    // FILE sessions: must be CONTROL (requires control permission)
   int32 monitor = 5;
+  bool takeover = 6;       // STREAM CONTROL by an Admin: end the current control session ("taken_over") instead of "busy"
 }
 
 message SessionResponse {

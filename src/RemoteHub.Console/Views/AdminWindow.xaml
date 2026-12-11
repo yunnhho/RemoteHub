@@ -63,6 +63,7 @@
                         <ComboBox Width="160" ItemsSource="{Binding Sites}" DisplayMemberPath="Name" SelectedItem="{Binding DeviceTargetSite}" Margin="8,2,2,2"/>
                         <Button Content="사이트로 이동" Command="{Binding MoveDeviceCommand}"/>
                         <Button Content="인증 폐기" Command="{Binding RevokeDeviceCommand}" Margin="16,2,2,2"/>
+                        <Button Content="하드웨어 초기화" Command="{Binding ResetHardwareCommand}" ToolTip="메인보드 교체 후, 또는 복제 PC 정리 후 식별값을 다시 등록합니다."/>
                         <Button Content="삭제" Command="{Binding DeleteDeviceCommand}"/>
                         <Button Content="새로고침" Command="{Binding RefreshDevicesCommand}"/>
                     </WrapPanel>

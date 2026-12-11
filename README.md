@@ -37,4 +37,10 @@ msiexec /i RemoteHubAgent-x64.msi /qn SERVER_URL=https://hub:443 CERT_PIN=<sha25
 msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>    # 앱 제거 화면에는 제거 버튼 없음
 ```
 
+**PC 이미지(복제) 주의:** Agent는 첫 접속 때 PC 하드웨어(SMBIOS UUID+BIOS 시리얼)를 장비에 고정합니다. 등록을 마친 PC의 디스크 이미지를 떠서 다른 PC에 뿌리면 두 PC가 같은 장비 토큰을 쓰게 되고, 나중에 접속한 쪽은 거부되며(409) Console 장비 목록에 "복제 의심"이 표시됩니다. 이미지는 **Agent 설치 전**에 뜨거나, sysprep 후 각 PC에서 새 등록 코드로 설치하세요. 메인보드를 교체한 정상 PC는 관리 > 장비 > "하드웨어 초기화"로 다시 고정합니다.
+
 업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`), 출력된 SHA256·서명을 Console 관리 > 릴리스에 등록.
+
+## 운영 주의
+
+- **서버 재시작 = 전원 재로그인.** 관리자 토큰이 메모리에만 있어 서버를 재시작하면 모든 Console이 로그인 화면으로 돌아가고(열린 창 전부 닫힘), 진행 중인 원격 세션·파일 전송이 끊깁니다. 서버 업데이트·재부팅은 야간에 공지 후 진행하세요. 자세한 내용: `docs/DESIGN.md` "서버 재시작".

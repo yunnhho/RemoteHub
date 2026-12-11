@@ -36,9 +36,13 @@ public sealed class ConsoleRegistry
 /// <summary>Publishes the current status of a device to authorized consoles.</summary>
 public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
 {
-    public Task DeviceChangedAsync(Guid deviceId)
+    /// <summary>
+    /// Fire-and-forget: a stalled console (half-open TCP) holds its send for up to 10 s, which must not delay session
+    /// starts, agent message handling or housekeeping. Sends never throw (TrySendAsync).
+    /// </summary>
+    public void DeviceChanged(Guid deviceId)
     {
         var s = presence.Get(deviceId);
-        return s is null ? Task.CompletedTask : consoles.PushAsync(presence.StatusOf(s), s.SiteId, s.CustomerId);
+        if (s is not null) _ = consoles.PushAsync(presence.StatusOf(s), s.SiteId, s.CustomerId);
     }
 }

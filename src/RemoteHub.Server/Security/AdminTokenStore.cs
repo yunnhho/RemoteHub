@@ -2,16 +2,18 @@ using System.Collections.Concurrent;
 
 namespace RemoteHub.Server.Security;
 
-/// <summary>In-memory admin bearer tokens: sliding idle timeout 30 min, absolute 12 h. Only hashes are kept.</summary>
+/// <summary>
+/// In-memory admin bearer tokens, valid until logout/revocation or until no console uses them for
+/// <see cref="UnusedTimeout"/> (program closed or crashed). Housekeeping touches the tokens of open consoles.
+/// Only hashes are kept.
+/// </summary>
 public sealed class AdminTokenStore(TimeProvider clock)
 {
-    public static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(30);
-    public static readonly TimeSpan AbsoluteTimeout = TimeSpan.FromHours(12);
+    public static readonly TimeSpan UnusedTimeout = TimeSpan.FromMinutes(10);
 
     private sealed class Entry(int userId, DateTimeOffset created)
     {
         public int UserId { get; } = userId;
-        public DateTimeOffset Created { get; } = created;
         public DateTimeOffset LastUsed { get; set; } = created;
     }
 
@@ -24,7 +26,7 @@ public sealed class AdminTokenStore(TimeProvider clock)
         return token;
     }
 
-    /// <summary>User id when the token is valid. <paramref name="touch"/> slides the idle timer.</summary>
+    /// <summary>User id when the token is valid. <paramref name="touch"/> marks it as in use.</summary>
     public int? Validate(string? token, bool touch = true) =>
         token is null ? null : ValidateHash(Tokens.Hash(token), touch);
 
@@ -32,7 +34,7 @@ public sealed class AdminTokenStore(TimeProvider clock)
     {
         if (!_entries.TryGetValue(hash, out var e)) return null;
         var now = clock.GetUtcNow();
-        if (now - e.LastUsed >= IdleTimeout || now - e.Created >= AbsoluteTimeout)
+        if (now - e.LastUsed >= UnusedTimeout)
         {
             _entries.TryRemove(hash, out _);
             return null;

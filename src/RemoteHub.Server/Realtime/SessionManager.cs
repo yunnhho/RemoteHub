@@ -10,9 +10,11 @@ namespace RemoteHub.Server.Realtime;
 /// <summary>Session lifecycle (SV-05): start (busy policy, one-time agent token), pairing timeout, end propagation.</summary>
 public sealed class SessionManager(
     IDbContextFactory<AppDb> dbFactory, Audit audit, Presence presence, Notifier notifier,
-    ConsoleRegistry consoles, TimeProvider clock, ILogger<SessionManager> log)
+    ConsoleRegistry consoles, AgentPush push, TimeProvider clock, ILogger<SessionManager> log)
 {
     public static readonly TimeSpan PairTimeout = TimeSpan.FromSeconds(60);
+    /// <summary>A control session without console input for this long is ended ("idle") so others can take control.</summary>
+    public static readonly TimeSpan ControlIdleTimeout = TimeSpan.FromMinutes(15);
 
     private readonly ConcurrentDictionary<Guid, RelaySession> _active = new();
     private readonly OneTimeTokens<RelaySession> _agentTokens = new(clock, PairTimeout);
@@ -29,12 +31,14 @@ public sealed class SessionManager(
         return s is { IsEnded: false } ? s : null;
     }
 
+    /// <param name="takeover">Admin only (caller checks): end the device's current control session ("taken_over") first.</param>
     public async Task<(RelaySession? Session, string? Error)> StartAsync(
-        ConsoleClient console, Guid deviceId, SessionKind kind, SessionMode mode, int monitor)
+        ConsoleClient console, Guid deviceId, SessionKind kind, SessionMode mode, int monitor, bool takeover = false)
     {
         var state = presence.Get(deviceId);
         var agent = state?.Agent;
         if (state is null || agent is null || !state.Online) return (null, "offline");
+        if (takeover && kind == SessionKind.Stream && mode == SessionMode.Control) await TakeOverAsync(console, deviceId);
 
         RelaySession s;
         lock (_startLock)
@@ -42,7 +46,7 @@ public sealed class SessionManager(
             if (SessionPolicy.IsBusy(ForDevice(deviceId), console.UserId, kind, mode)) return (null, "busy");
             s = new RelaySession(Guid.NewGuid(), deviceId, console.UserId, console.Login, kind, mode, monitor, clock.GetUtcNow())
             {
-                TokenHash = console.TokenHash,
+                TokenHash = console.TokenHash, Clock = clock,
             };
             // Label first: an EndAsync that finds the session in _active must also find its label to remove.
             lock (state) state.ActiveSessions.Add(s.Label);
@@ -67,8 +71,22 @@ public sealed class SessionManager(
             await EndAsync(s, "offline");
             return (null, "offline");
         }
-        await notifier.DeviceChangedAsync(deviceId);
+        notifier.DeviceChanged(deviceId);
         return (s, null);
+    }
+
+    /// <summary>The device's control session holder, for the "busy" message.</summary>
+    public string? ControlHolder(Guid deviceId) =>
+        ForDevice(deviceId).FirstOrDefault(s => !s.IsEnded && s.Kind == SessionKind.Stream && s.Mode == SessionMode.Control)?.Login;
+
+    private async Task TakeOverAsync(ConsoleClient console, Guid deviceId)
+    {
+        var held = ForDevice(deviceId).Where(s => s.Kind == SessionKind.Stream && s.Mode == SessionMode.Control).ToList();
+        foreach (var s in held)
+        {
+            await audit.WriteAsync(console.Login, "session.takeover", deviceId, new { sessionId = s.Id, from = s.Login });
+            await EndAsync(s, "taken_over");
+        }
     }
 
     private async Task<bool> InsertRowAsync(RelaySession s)
@@ -98,7 +116,8 @@ public sealed class SessionManager(
         _active.TryRemove(s.Id, out _);
         _agentTokens.RemoveWhere(x => ReferenceEquals(x, s));
         var state = presence.Get(s.DeviceId);
-        if (state is not null) lock (state) state.ActiveSessions.Remove(s.Label);
+        var idle = false;
+        if (state is not null) lock (state) idle = state.ActiveSessions.Remove(s.Label) && state.ActiveSessions.Count == 0;
 
         // Cancel first: a pump stalled in a send holds the peer's send lock, which CloseAsync would wait on for 5 s.
         s.Ended.Cancel();
@@ -113,7 +132,21 @@ public sealed class SessionManager(
         var sends = consoles.ForUser(s.UserId).Select(c => c.Conn.TrySendAsync(Channel.Control, MsgType.SessionEnd, end)).ToList();
         if (state?.Agent is { } agent) sends.Add(agent.TrySendAsync(Channel.Control, MsgType.SessionEnd, end));
         await Task.WhenAll(sends);
-        await notifier.DeviceChangedAsync(s.DeviceId);
+        notifier.DeviceChanged(s.DeviceId);
+        if (idle) await OfferDeferredUpdateAsync(state!);
+    }
+
+    /// <summary>After SessionEnd went to the agent, so it stops the helper before the update check (AG-06).</summary>
+    private async Task OfferDeferredUpdateAsync(DeviceState state)
+    {
+        try
+        {
+            await push.OfferWhenIdleAsync(state);
+        }
+        catch (Exception ex)
+        {
+            log.LogError(ex, "Could not offer a deferred update to {DeviceId}", state.Id);
+        }
     }
 
     private async Task MarkRowEndedAsync(RelaySession s, string reason)
@@ -167,12 +200,13 @@ public sealed class SessionManager(
         await Task.WhenAll(revoked.Select(s => EndAsync(s, "revoked")));
     }
 
-    /// <summary>Ends sessions whose two sides did not both attach within 60 s.</summary>
+    /// <summary>Ends sessions whose two sides did not both attach within 60 s, and idle control sessions.</summary>
     public Task SweepAsync()
     {
         var now = clock.GetUtcNow();
         _agentTokens.Sweep();
         var stale = _active.Values.Where(s => !s.Paired.Task.IsCompleted && now - s.CreatedAt >= PairTimeout).ToList();
-        return Task.WhenAll(stale.Select(s => EndAsync(s, "timeout")));
+        var idle = _active.Values.Where(s => s.Paired.Task.IsCompleted && s.IsControlIdle(now)).ToList();
+        return Task.WhenAll(stale.Select(s => EndAsync(s, "timeout")).Concat(idle.Select(s => EndAsync(s, "idle"))));
     }
 }

@@ -189,6 +189,17 @@ public sealed partial class AdminViewModel : ObservableObject
         await LoadDevicesAsync();
     }, "장비 인증을 폐기했습니다.");
 
+    /// <summary>After a legitimate mainboard replacement (or once the clone is dealt with): the next PC to connect is pinned.</summary>
+    [RelayCommand]
+    private Task ResetHardwareAsync() => Run(async () =>
+    {
+        var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
+        if (!_dialogs.Confirm("'" + d.Name + "' 장비에 등록된 하드웨어 식별값을 지웁니다. 다음에 접속하는 PC가 새로 등록됩니다.\n"
+                + "복제된 PC가 있다면 먼저 그 PC를 끄거나 Agent를 제거하세요(같은 토큰이라 인증 폐기는 두 PC 모두 끊김). 계속하시겠습니까?", "하드웨어 초기화")) return;
+        await Api.SendAsync(HttpMethod.Post, "api/admin/devices/" + Uri.EscapeDataString(d.Id) + "/reset-hardware", null);
+        await LoadDevicesAsync();
+    }, "하드웨어 식별값을 초기화했습니다.");
+
     [RelayCommand]
     private Task DeleteDeviceAsync() => Run(async () =>
     {

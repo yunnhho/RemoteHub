@@ -230,3 +230,49 @@ public sealed class ConnectProxy : IDisposable
 
     public void Dispose() => _listener.Stop();
 }
+
+/// <summary>The server aborts sockets that do not answer its pings (KeepAliveTimeout); WsClient must answer while reading.</summary>
+public class WsClientKeepAliveTests : IAsyncLifetime
+{
+    private KestrelServer _server = null!;
+    private static readonly Dictionary<string, string> Auth = new() { ["Authorization"] = "Device good" };
+
+    public async Task InitializeAsync() => _server = await KestrelServer.StartAsync(new Microsoft.AspNetCore.Builder.WebSocketOptions
+    {
+        KeepAliveInterval = TimeSpan.FromMilliseconds(300), KeepAliveTimeout = TimeSpan.FromMilliseconds(500),
+    });
+
+    public async Task DisposeAsync() => await _server.DisposeAsync();
+
+    [Fact]
+    public async Task ReadingClient_AnswersPings_AndStaysConnected()
+    {
+        using var ws = await WsClient.ConnectAsync(_server.Uri("/echo"), Auth, _server.Pin, CancellationToken.None);
+        using (var idle = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+        {
+            var act = () => ws.ReceiveAsync(idle.Token); // nothing to receive: only pings arrive and get answered
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        await ws.SendAsync([7], default);
+        (await ws.ReceiveAsync(default)).Should().Equal(7);
+    }
+
+    [Fact]
+    public async Task ClientThatNeverReads_IsDropped()
+    {
+        using var ws = await WsClient.ConnectAsync(_server.Uri("/echo"), Auth, _server.Pin, CancellationToken.None);
+        await Task.Delay(TimeSpan.FromSeconds(3)); // pings go unanswered
+        bool dropped;
+        try
+        {
+            await ws.SendAsync([7], default);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            dropped = await ws.ReceiveAsync(cts.Token) is null; // an echo would mean the socket survived
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            dropped = true; // connection reset by the server
+        }
+        dropped.Should().BeTrue("the server aborted the socket that did not answer its pings");
+    }
+}

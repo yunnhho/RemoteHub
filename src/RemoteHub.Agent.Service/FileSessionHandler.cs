@@ -46,6 +46,8 @@ namespace RemoteHub.Agent.Service
     public sealed class FileSessionHandler
     {
         public const string PartSuffix = ".rhpart";
+        /// <summary>Next to the .rhpart: final SHA-256 of the file it belongs to. Resume only when the new upload has the same hash.</summary>
+        public const string PartShaSuffix = ".rhpart.sha256";
         private readonly EnvelopeConnection _conn;
         private readonly int _chunkSize;
         private readonly Dictionary<string, Upload> _uploads = new Dictionary<string, Upload>();
@@ -164,8 +166,11 @@ namespace RemoteHub.Agent.Service
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     var part = path + PartSuffix;
+                    var expected = req.Sha256Hex ?? "";
                     ulong have = File.Exists(part) ? (ulong)new FileInfo(part).Length : 0;
-                    if (have > req.Size) { File.Delete(part); have = 0; }
+                    // A part of another file at this path (e.g. an older installer version) would only fail the final hash check.
+                    if (File.Exists(part) && (have > req.Size || !PartBelongsTo(path, expected))) { File.Delete(part); have = 0; }
+                    File.WriteAllText(path + PartShaSuffix, expected);
                     _uploads[req.TransferId] = new Upload { Path = path, Size = req.Size, Sha = req.Sha256Hex ?? "" };
                     ready.ResumeOffset = have;
                 }
@@ -176,6 +181,13 @@ namespace RemoteHub.Agent.Service
             Upload up;
             if (ready.Error == null && _uploads.TryGetValue(req.TransferId, out up) && ready.ResumeOffset == up.Size)
                 await FinishUploadAsync(req.TransferId, up, ct).ConfigureAwait(false);
+        }
+
+        private static bool PartBelongsTo(string path, string sha256Hex)
+        {
+            var record = path + PartShaSuffix;
+            return sha256Hex.Length > 0 && File.Exists(record)
+                && string.Equals(File.ReadAllText(record).Trim(), sha256Hex.Trim(), StringComparison.OrdinalIgnoreCase);
         }
 
         private async Task ChunkAsync(FileChunk chunk, CancellationToken ct)
@@ -224,12 +236,14 @@ namespace RemoteHub.Agent.Service
                 if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
                 {
                     File.Delete(part);
+                    File.Delete(up.Path + PartShaSuffix);
                     done.Error = new Error { Code = "hash_mismatch", Message = "SHA-256 불일치. 다시 전송하세요." };
                 }
                 else
                 {
                     if (File.Exists(up.Path)) File.Delete(up.Path);
                     File.Move(part, up.Path);
+                    File.Delete(up.Path + PartShaSuffix);
                     done.Ok = true;
                 }
             }

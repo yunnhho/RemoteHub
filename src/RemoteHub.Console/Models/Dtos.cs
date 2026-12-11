@@ -41,6 +41,7 @@ public sealed class DeviceDto
     public List<string> ActiveSessions { get; set; } = new();
     public bool Revoked { get; set; }
     public string Permission { get; set; } = "view";
+    public bool HardwareConflict { get; set; }
 }
 
 public sealed class TreeSite

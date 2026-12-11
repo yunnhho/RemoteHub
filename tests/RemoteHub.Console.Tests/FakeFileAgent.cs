@@ -17,6 +17,8 @@ internal sealed class FakeFileAgent
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
     public bool CorruptHash, FailDownloadInfo, BadAckOffset, FailComplete;
     public int ChunksReceived;
+    public int DownloadBegins;
+    public readonly List<string> PeerErrors = new();
     public Task Loop = Task.CompletedTask;
 
     public FakeFileAgent(MemoryTransport t) => Conn = new EnvelopeConnection(t, Channel.File);
@@ -26,11 +28,13 @@ internal sealed class FakeFileAgent
     private async Task RunAsync(CancellationToken ct)
     {
         string? upPath = null; ulong upSize = 0; string upSha = "";
+        Envelope? pending = null; // a message that arrived instead of a download ack (like the real agent, handle it next)
         try
         {
             while (true)
             {
-                var env = await Conn.ReceiveAsync(ct);
+                var env = pending ?? await Conn.ReceiveAsync(ct);
+                pending = null;
                 if (env == null) return;
                 switch (env.Type)
                 {
@@ -64,7 +68,11 @@ internal sealed class FakeFileAgent
                             }, ct);
                         }
                         break;
+                    case MsgType.FileError:
+                        PeerErrors.Add(env.Unpack(FileError.Parser).TransferId);
+                        break;
                     case MsgType.FileDownloadBegin:
+                        DownloadBegins++;
                         var d = env.Unpack(FileDownloadBegin.Parser);
                         if (FailDownloadInfo || !Files.ContainsKey(d.RemotePath))
                         {
@@ -72,13 +80,19 @@ internal sealed class FakeFileAgent
                             break;
                         }
                         var data = Files[d.RemotePath];
+                        if (d.Offset > (ulong)data.Length) // like the real agent
+                        {
+                            await Conn.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo { TransferId = d.TransferId, Error = new Error { Code = "bad_offset" } }, ct);
+                            break;
+                        }
                         await Conn.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo
                         { TransferId = d.TransferId, RemotePath = d.RemotePath, Size = (ulong)data.Length, Sha256Hex = CorruptHash ? "bad" : Hex(data) }, ct);
                         for (long off = (long)d.Offset; off < data.Length; off += ProtocolInfo.FileChunkSize)
                         {
                             int n = (int)Math.Min(ProtocolInfo.FileChunkSize, data.Length - off);
                             await Conn.SendAsync(MsgType.FileChunk, new FileChunk { TransferId = d.TransferId, Offset = (ulong)off, Data = ByteString.CopyFrom(data, (int)off, n) }, ct);
-                            await Conn.ReceiveAsync(ct); // ack (stop-and-wait)
+                            var reply = await Conn.ReceiveAsync(ct); // ack (stop-and-wait)
+                            if (reply?.Type != MsgType.FileChunkAck) { pending = reply; break; } // e.g. FileError cancelling this download
                         }
                         break;
                     case MsgType.FileListRequest:

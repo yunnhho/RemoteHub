@@ -97,6 +97,36 @@ public static class AuthFilters
     });
 }
 
+/// <summary>
+/// Cloned-PC detection (#7): the agent sends a hardware fingerprint (SHA-256 hex of SMBIOS UUID + BIOS serial) with
+/// its /ws/agent handshake. The first one seen is pinned to the device; a different one is refused.
+/// </summary>
+public static class HardwareIds
+{
+    public const string Header = "X-RemoteHub-Hardware-Id";
+
+    /// <summary>Upper-case 64-hex fingerprint, or null when absent/malformed (older agent, unreadable firmware: no check).</summary>
+    public static string? FromHeader(HttpContext ctx)
+    {
+        var v = ctx.Request.Headers[Header].ToString().Trim();
+        return v.Length == 64 && v.All(Uri.IsHexDigit) ? v.ToUpperInvariant() : null;
+    }
+
+    /// <summary>Pins <paramref name="hardwareId"/> when the device has none yet; true when it matches the pinned value.</summary>
+    public static async Task<bool> PinOrMatchAsync(AppDb db, Device device, string hardwareId)
+    {
+        if (device.HardwareId is null)
+        {
+            // Conditional: two clones connecting at once must not both pin.
+            if (await db.Devices.Where(d => d.Id == device.Id && d.HardwareId == null)
+                    .ExecuteUpdateAsync(u => u.SetProperty(d => d.HardwareId, hardwareId)) == 1)
+                return true;
+            device.HardwareId = await db.Devices.Where(d => d.Id == device.Id).Select(d => d.HardwareId).SingleAsync();
+        }
+        return string.Equals(device.HardwareId, hardwareId, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
 public static class DeviceAuth
 {
     /// <summary>The non-revoked device owning the "Authorization: Device &lt;token&gt;" header, with Site loaded.</summary>

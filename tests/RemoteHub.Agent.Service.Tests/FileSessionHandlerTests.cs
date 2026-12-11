@@ -76,6 +76,13 @@ namespace RemoteHub.Agent.Service.Tests
 
         private static readonly byte[] Data = System.Text.Encoding.ASCII.GetBytes("hello world!");
 
+        /// <summary>A .rhpart left by an interrupted upload of the file whose final SHA-256 is <paramref name="sha"/>.</summary>
+        private static void WritePart(string dest, byte[] part, string sha)
+        {
+            File.WriteAllBytes(dest + FileSessionHandler.PartSuffix, part);
+            File.WriteAllText(dest + FileSessionHandler.PartShaSuffix, sha);
+        }
+
         // ---- upload ----
 
         [Fact]
@@ -96,13 +103,14 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Equal(Sha(Data), done.Sha256Hex);
             Assert.Equal(Data, File.ReadAllBytes(dest));
             Assert.False(File.Exists(dest + FileSessionHandler.PartSuffix));
+            Assert.False(File.Exists(dest + FileSessionHandler.PartShaSuffix));
         }
 
         [Fact]
         public async Task Upload_ResumesFromExistingPartFile()
         {
             var dest = _dir.Combine("resume.bin");
-            File.WriteAllBytes(dest + ".rhpart", Data.Take(7).ToArray());
+            WritePart(dest, Data.Take(7).ToArray(), Sha(Data).ToLowerInvariant()); // hash compare ignores case
             await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
             Assert.Equal(7UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
 
@@ -113,10 +121,31 @@ namespace RemoteHub.Agent.Service.Tests
         }
 
         [Fact]
+        public async Task Upload_PartOfAnotherFile_IsDiscarded()
+        {
+            // e.g. v1 of an installer was interrupted at this path; now v2 (same name, other content) is uploaded.
+            var dest = _dir.Combine("setup.msi");
+            WritePart(dest, new byte[] { 1, 2, 3 }, Sha(new byte[] { 9, 9, 9, 9 }));
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal(0UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
+            Assert.False(File.Exists(dest + FileSessionHandler.PartSuffix));
+            Assert.Equal(Sha(Data), File.ReadAllText(dest + FileSessionHandler.PartShaSuffix));
+        }
+
+        [Fact]
+        public async Task Upload_PartWithoutHashRecord_IsDiscarded()
+        {
+            var dest = _dir.Combine("legacy.bin");
+            File.WriteAllBytes(dest + FileSessionHandler.PartSuffix, Data.Take(7).ToArray()); // unknown origin
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal(0UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
+        }
+
+        [Fact]
         public async Task Upload_PartLargerThanSize_IsDiscarded()
         {
             var dest = _dir.Combine("big.bin");
-            File.WriteAllBytes(dest + ".rhpart", new byte[100]);
+            WritePart(dest, new byte[100], Sha(Data));
             await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
             Assert.Equal(0UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
             Assert.False(File.Exists(dest + ".rhpart"));
@@ -126,7 +155,7 @@ namespace RemoteHub.Agent.Service.Tests
         public async Task Upload_CompletePartFromEarlierRun_FinishesImmediately()
         {
             var dest = _dir.Combine("done.bin");
-            File.WriteAllBytes(dest + ".rhpart", Data);
+            WritePart(dest, Data, Sha(Data));
             await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
             Assert.Equal((ulong)Data.Length, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset);
             Assert.True(Expect(MsgType.FileComplete, FileComplete.Parser).Ok);
@@ -156,6 +185,7 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Equal("hash_mismatch", done.Error.Code);
             Assert.False(File.Exists(dest));
             Assert.False(File.Exists(dest + ".rhpart"));
+            Assert.False(File.Exists(dest + FileSessionHandler.PartShaSuffix));
         }
 
         [Fact]
@@ -209,6 +239,9 @@ namespace RemoteHub.Agent.Service.Tests
             await Send(MsgType.FileChunk, new FileChunk { TransferId = "t", Offset = 4, Data = ByteString.CopyFrom(Data, 4, 4) });
             Assert.Equal("unknown_transfer", Expect(MsgType.FileError, FileError.Parser).Error.Code);
             Assert.Equal(4, new FileInfo(dest + ".rhpart").Length);
+
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t2", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data) });
+            Assert.Equal(4UL, Expect(MsgType.FileUploadReady, FileUploadReady.Parser).ResumeOffset); // same file again: resumes
         }
 
         // ---- download ----

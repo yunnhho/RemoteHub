@@ -14,6 +14,9 @@ public sealed class DeviceState(Guid id)
     public DateTimeOffset? LastSeen { get; set; }
     /// <summary>Set when a heartbeat arrived since the last DB flush.</summary>
     public bool Dirty { get; set; }
+    /// <summary>A PC with another hardware id was refused as this device (cloned image?), until an admin resets it.</summary>
+    public bool HardwareConflict { get; set; }
+    public DateTimeOffset? LastConflictAudit { get; set; }
     /// <summary>"control:&lt;login&gt;" / "view:&lt;login&gt;" labels, maintained by <see cref="SessionManager"/>.</summary>
     public List<string> ActiveSessions { get; } = [];
 }
@@ -42,6 +45,14 @@ public sealed class Presence(TimeProvider clock)
             s.CustomerId = customerId;
             s.Online = true;
             s.LastSeen = clock.GetUtcNow();
+            // A reconnect (e.g. after a reboot) can come before the user's auto-logon: the old heartbeat's user is
+            // stale until the next heartbeat. Copy, not mutate: pushed DeviceStatus objects share the instance.
+            if (s.LastHeartbeat is { LoggedInUser.Length: > 0 } hb)
+            {
+                var fresh = hb.Clone();
+                fresh.LoggedInUser = "";
+                s.LastHeartbeat = fresh;
+            }
             return old;
         }
     }
@@ -120,11 +131,37 @@ public sealed class Presence(TimeProvider clock)
 
     public void Forget(Guid id) => _devices.TryRemove(id, out _);
 
+    /// <summary>Flags a refused clone. True when it should be audited (at most once per hour per device: clones retry every minute).</summary>
+    public bool MarkHardwareConflict(Guid id, int siteId, int customerId)
+    {
+        var s = _devices.GetOrAdd(id, i => new DeviceState(i));
+        lock (s)
+        {
+            s.SiteId = siteId;
+            s.CustomerId = customerId;
+            s.HardwareConflict = true;
+            var now = clock.GetUtcNow();
+            if (s.LastConflictAudit is { } last && now - last < TimeSpan.FromHours(1)) return false;
+            s.LastConflictAudit = now;
+            return true;
+        }
+    }
+
+    public void ClearHardwareConflict(Guid id)
+    {
+        if (!_devices.TryGetValue(id, out var s)) return;
+        lock (s)
+        {
+            s.HardwareConflict = false;
+            s.LastConflictAudit = null;
+        }
+    }
+
     public DeviceStatus StatusOf(DeviceState s, DateTimeOffset? dbLastSeen = null)
     {
         lock (s)
         {
-            var status = new DeviceStatus { DeviceId = s.Id.ToString(), Online = s.Online };
+            var status = new DeviceStatus { DeviceId = s.Id.ToString(), Online = s.Online, HardwareConflict = s.HardwareConflict };
             if (s.LastHeartbeat is not null) status.LastHeartbeat = s.LastHeartbeat;
             var seen = s.LastSeen ?? dbLastSeen;
             if (seen is not null) status.LastSeenUnixMs = seen.Value.ToUnixTimeMilliseconds();

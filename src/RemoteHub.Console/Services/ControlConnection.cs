@@ -28,16 +28,23 @@ public static class ErrorText
         "peer_disconnected" => "상대방 연결이 끊어져 세션이 종료되었습니다.",
         "reboot" => "장비가 재부팅되어 세션이 종료되었습니다.",
         "revoked" => "장비 인증이 폐기되어 세션이 종료되었습니다.",
+        "taken_over" => "다른 관리자가 제어권을 가져가 세션이 종료되었습니다.",
+        "idle" => "15분 동안 입력이 없어 제어 세션이 종료되었습니다.",
         "closed" => "세션이 종료되었습니다.",
         _ => "세션이 종료되었습니다. (" + reason + ")",
     };
+
+    /// <summary>The server names the control holder ("kim 님이 제어 중입니다.") when it knows one.</summary>
+    private static string BusyText(string? holderMessage) =>
+        (holderMessage != null && holderMessage.Contains("님이 제어 중") ? holderMessage : "이미 다른 제어 세션이 사용 중입니다.")
+        + " 보기 모드로 접속하거나 잠시 후 다시 시도하세요.";
 
     public static string ToKorean(Error? e)
     {
         if (e == null) return "알 수 없는 오류가 발생했습니다.";
         return e.Code switch
         {
-            "busy" => "이미 다른 제어 세션이 사용 중입니다. 보기 모드로 접속하거나 잠시 후 다시 시도하세요.",
+            "busy" => BusyText(e.Message),
             "offline" => "장비가 오프라인입니다.",
             "forbidden" => "이 작업을 수행할 권한이 없습니다.",
             "not_found" => "대상을 찾을 수 없습니다.",
@@ -179,11 +186,13 @@ public sealed class ControlConnection
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    public async Task<SessionResponse> RequestSessionAsync(string deviceId, SessionKind kind, SessionMode mode, int monitor, CancellationToken ct = default)
+    /// <param name="takeover">Admin only: end the current control session instead of getting "busy".</param>
+    public async Task<SessionResponse> RequestSessionAsync(string deviceId, SessionKind kind, SessionMode mode, int monitor,
+        CancellationToken ct = default, bool takeover = false)
     {
         var id = NewId();
         var env = await RequestAsync(MsgType.SessionRequest,
-            new SessionRequest { RequestId = id, DeviceId = deviceId, Kind = kind, Mode = mode, Monitor = monitor }, id, ct);
+            new SessionRequest { RequestId = id, DeviceId = deviceId, Kind = kind, Mode = mode, Monitor = monitor, Takeover = takeover }, id, ct);
         return env.Unpack(SessionResponse.Parser);
     }
 

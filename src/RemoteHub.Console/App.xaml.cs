@@ -53,10 +53,18 @@ public partial class App : Application, IWindowService
         var mainVm = new MainViewModel(session, _dialogs, this);
         var main = new MainWindow(mainVm);
         mainVm.LogoutRequested += () => ReturnToLogin(null);
-        main.Closed += (_, _) => { if (_session == session) { _session = null; session.Dispose(); Shutdown(); } };
+        main.Closed += (_, _) => { if (_session == session) { _session = null; LogoutOnExit(session); session.Dispose(); Shutdown(); } };
         main.Show();
         _loginWindow = null;
         loginWindow.Close();
+    }
+
+    /// <summary>Program closing = logout (the token is valid until then). Best effort, 2 s cap: unreachable server or
+    /// a crash leaves the token to expire after AdminTokenStore.UnusedTimeout without a console.</summary>
+    private static void LogoutOnExit(AppSession session)
+    {
+        try { Task.Run(() => session.Api.LogoutAsync()).Wait(TimeSpan.FromSeconds(2)); }
+        catch (AggregateException) { } // ApiException / network errors: nothing more to do while exiting
     }
 
     private void ReturnToLogin(string? message)

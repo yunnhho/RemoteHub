@@ -182,18 +182,66 @@ public class RebootWatcherTests
     private static readonly DateTimeOffset T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void Reconnects_AfterSessionEndOfflineThenOnline()
+    public void Reconnects_AfterSessionEndOfflineThenOnlineWithUser()
     {
         var w = new RebootWatcher();
         w.Arm(T0);
-        w.OnDeviceStatus(true, T0).Should().BeFalse();       // still online, no reconnect
-        w.OnSessionEnded();
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.None);       // still online, no reconnect
+        w.OnSessionEnded().Should().BeTrue();
         w.IsWaiting.Should().BeTrue();
-        w.OnDeviceStatus(true, T0).Should().BeFalse();       // never went offline
-        w.OnDeviceStatus(false, T0).Should().BeFalse();
-        w.OnDeviceStatus(true, T0.AddMinutes(2)).Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.None);       // never went offline
+        w.OnDeviceStatus(false, false, T0).Should().Be(RebootStep.None);
+        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+        w.OnDeviceStatus(true, true, T0.AddMinutes(3)).Should().Be(RebootStep.None); // only once per attempt
+        w.OnStreamStarted();
         w.IsArmed.Should().BeFalse();
-        w.OnDeviceStatus(true, T0.AddMinutes(3)).Should().BeFalse(); // only once
+    }
+
+    [Fact]
+    public void OnlineWithoutUser_WaitsForLogon()
+    {
+        var w = new RebootWatcher();
+        w.Arm(T0);
+        w.OnSessionEnded();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnDeviceStatus(true, false, T0.AddMinutes(1)).Should().Be(RebootStep.WaitingForLogon);
+        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Fact]
+    public void NoUserSession_DuringReconnect_WaitsForNextStatusWithUser()
+    {
+        var w = new RebootWatcher();
+        w.Arm(T0);
+        w.OnSessionEnded();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.Reconnect);
+        w.OnSessionEnded(null).Should().BeTrue();                             // relay closed, reason not known yet
+        w.OnSessionEnded(RebootWatcher.NoUserSession).Should().BeTrue();
+        w.IsArmed.Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0.AddSeconds(10)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Fact]
+    public void OtherEnd_DuringReconnect_GivesUp()
+    {
+        var w = new RebootWatcher();
+        w.Arm(T0);
+        w.OnSessionEnded();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.Reconnect);
+        w.OnSessionEnded("helper_failed").Should().BeFalse();
+        w.IsArmed.Should().BeFalse();
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.None);
+    }
+
+    [Fact]
+    public void StreamStarted_BeforeReconnect_DoesNotDisarm()
+    {
+        var w = new RebootWatcher();
+        w.Arm(T0);
+        w.OnStreamStarted();                                                  // e.g. the old helper re-sent its monitor list
+        w.IsArmed.Should().BeTrue();
     }
 
     [Fact]
@@ -201,9 +249,9 @@ public class RebootWatcherTests
     {
         var w = new RebootWatcher();
         w.Arm(T0);
-        w.OnDeviceStatus(false, T0);
+        w.OnDeviceStatus(false, false, T0);
         w.OnSessionEnded();
-        w.OnDeviceStatus(true, T0.AddMinutes(1)).Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0.AddMinutes(1)).Should().Be(RebootStep.Reconnect);
     }
 
     [Fact]
@@ -212,18 +260,18 @@ public class RebootWatcherTests
         var w = new RebootWatcher();
         w.Arm(T0);
         w.OnSessionEnded();
-        w.OnDeviceStatus(false, T0);
+        w.OnDeviceStatus(false, false, T0);
         w.IsExpired(T0.AddMinutes(11)).Should().BeTrue();
-        w.OnDeviceStatus(true, T0.AddMinutes(11)).Should().BeFalse();
+        w.OnDeviceStatus(true, true, T0.AddMinutes(11)).Should().Be(RebootStep.None);
     }
 
     [Fact]
     public void NotArmed_NeverReconnects()
     {
         var w = new RebootWatcher();
-        w.OnSessionEnded();
-        w.OnDeviceStatus(false, T0);
-        w.OnDeviceStatus(true, T0).Should().BeFalse();
+        w.OnSessionEnded().Should().BeFalse();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.None);
         w.Disarm();
         w.IsExpired(T0.AddHours(1)).Should().BeFalse();
     }
@@ -364,6 +412,17 @@ public class DeviceRowTests
         r.ApplyStatus(new DeviceStatus { DeviceId = "1", Online = false });
         r.Online.Should().BeFalse();
         r.LoggedInUser.Should().Be("kim");
+    }
+
+    [Fact]
+    public void HardwareConflict_ShowsCloneWarning_FromListAndLiveStatus()
+    {
+        var r = Row(d => d.HardwareConflict = true);
+        r.WarningText.Should().Be(DeviceRow.CloneSuspectedText);
+        r.ApplyStatus(new DeviceStatus { DeviceId = "1", Online = true });
+        r.WarningText.Should().BeEmpty();
+        r.ApplyStatus(new DeviceStatus { DeviceId = "1", Online = true, HardwareConflict = true });
+        r.WarningText.Should().Be("복제 의심");
     }
 
     [Fact]
