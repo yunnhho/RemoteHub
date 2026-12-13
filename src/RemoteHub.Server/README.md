@@ -33,6 +33,8 @@ then `/api/auth/change-password` (all other endpoints return 403 `password_chang
 | `RemoteHub__DataProtectionKeysPath` | Data Protection key ring (encrypts TOTP secrets). Default `%LOCALAPPDATA%\RemoteHub\keys`, DPAPI-protected on Windows. Back it up: losing it invalidates all TOTP enrollments |
 | `RemoteHub__LoginRateLimitPerMinute` | per-IP limit for login / TOTP confirm / agent enroll (default 10) |
 | `Audit__RetentionDays` | audit purge age, 0 = keep forever (default) |
+| `RemoteHub__AgentCertPins` | comma-separated server certificate pins (current + next), pushed to agents before a certificate change |
+| `RemoteHub__KnownProxies__0`, `__1`… | reverse proxy IPs whose `X-Forwarded-For` is trusted; empty (default) = forwarded headers ignored |
 
 The audit table is append-only through trigger `TR_AuditLogs_AppendOnly`. Run the app under a DB login without
 `ALTER` rights on that table, or the trigger can be disabled.

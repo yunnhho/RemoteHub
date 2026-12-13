@@ -183,4 +183,21 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Null(value);
         }
     }
+    public class InstallFailuresTests
+    {
+        [Fact]
+        public void Version_IsGivenUp_AfterTheLimit_PerVersion_UntilCleared()
+        {
+            var f = new InstallFailures(AgentRuntime.MaxInstallFailures);
+            for (var i = 1; i < AgentRuntime.MaxInstallFailures; i++) Assert.Equal(i, f.Record("1.2.0"));
+            Assert.False(f.GaveUp("1.2.0"));
+
+            Assert.Equal(AgentRuntime.MaxInstallFailures, f.Record("1.2.0"));
+            Assert.True(f.GaveUp("1.2.0"));
+            Assert.False(f.GaveUp("1.3.0")); // a newer release gets its own chances
+
+            f.Clear(); // reconnect
+            Assert.False(f.GaveUp("1.2.0"));
+        }
+    }
 }

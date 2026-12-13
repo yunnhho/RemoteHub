@@ -183,7 +183,7 @@ namespace RemoteHub.Agent.Service
         {
             _settings = settings;
             _creds = creds;
-            lock (_installFailures) _installFailures.Clear();
+            _installFailures.Clear();
         }
 
         private volatile string _connectedCert;
@@ -299,18 +299,14 @@ namespace RemoteHub.Agent.Service
         public const int MaxInstallFailures = 5;
 
         private volatile UpdateAvailable _lastOffer;
-        private readonly Dictionary<string, int> _installFailures = new Dictionary<string, int>();
+        private readonly InstallFailures _installFailures = new InstallFailures(MaxInstallFailures);
 
         public void Update(UpdateAvailable update)
         {
-            lock (_installFailures)
+            if (_installFailures.GaveUp(update.Version))
             {
-                int failures;
-                if (_installFailures.TryGetValue(update.Version, out failures) && failures >= MaxInstallFailures)
-                {
-                    Log.Warn("update " + update.Version + " ignored: failed " + failures + " times (retried after reconnect or for a newer release)");
-                    return;
-                }
+                Log.Warn("update " + update.Version + " ignored: failed " + MaxInstallFailures + " times (retried after reconnect or for a newer release)");
+                return;
             }
             _lastOffer = update;
             var settings = _settings;
@@ -347,12 +343,7 @@ namespace RemoteHub.Agent.Service
 
         private void RetryAfterFailure(UpdateAvailable update)
         {
-            int failures;
-            lock (_installFailures)
-            {
-                _installFailures.TryGetValue(update.Version, out failures);
-                _installFailures[update.Version] = ++failures;
-            }
+            var failures = _installFailures.Record(update.Version);
             if (failures >= MaxInstallFailures)
             {
                 Log.Error("update " + update.Version + " failed " + failures + " times; giving up until the next connection or a newer release");
