@@ -15,6 +15,8 @@ PRD: `RemoteHub PRD.md`. 이 문서는 Server / Agent / Console 구현이 서로
 | 감사 로그 | append-only 테이블 (SQL 트리거로 UPDATE/DELETE 차단, 보존기간 설정 `Audit:RetentionDays`, 0 = 무기한) |
 | REST vs WS | 인증·관리·조회는 HTTPS JSON REST, 실시간(제어/스트림/파일)은 WebSocket+Protobuf. 둘 다 443 하나 |
 | 언어 수준 | net48/netstandard2.0은 C# 7.3, nullable 끔. net10은 latest |
+| 규모 | 장비 50대·Console 10개 이하. 서버는 단일 인스턴스(토큰·세션·Presence가 메모리에 있음 → 이중화·부하분산 불가, 알려진 한계) |
+| 감사 실패 | 중요 동작(세션 시작, 전원, SAS, 파일 업로드·조작, 관리 변경)은 감사 행을 못 쓰면 실행하지 않음(fail-closed, `audit_unavailable`). 로그인·세션 종료 등은 best-effort |
 
 ## 솔루션 구조
 
@@ -130,21 +132,24 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 2. 서비스 시작 → 토큰 없으면 `/api/agent/enroll` → 토큰을 DPAPI(LocalMachine)로 `%ProgramData%\RemoteHub\device.dat`에 저장.
 3. `/ws/agent` 연결. 실패/끊김 시 1s→2s→4s…최대 60s 지수 백오프(±20% jitter). 401이면 토큰 폐기된 것 → 재시도는 계속하되 60s 간격.
    - 복제 PC 감지: 핸드셰이크에 `X-RemoteHub-Hardware-Id` = SHA-256 hex(SMBIOS UUID `Win32_ComputerSystemProduct.UUID` + `Win32_BIOS.SerialNumber`, 전부 0/F인 UUID·"To be filled by O.E.M." 같은 placeholder는 제외, 둘 다 없으면 헤더 생략 = 검사 안 함). 서버는 첫 값을 `Devices.HardwareId`에 고정(`WHERE HardwareId IS NULL` 조건부 갱신이라 동시 접속한 복제본 둘 다 고정되지 않음). 다른 값이면 accept 전에 409 → 원래 PC 연결은 유지, 감사 `device.conflict`(장비당 1시간에 1회), Presence의 충돌 플래그 → `DeviceStatus.hardware_conflict`/장비 목록 `hardwareConflict` → Console 장비 목록 "경고" 열에 "복제 의심". Agent는 409를 오류 로그로 남기고 60s 간격 재시도. 메인보드 교체 등 정상 변경은 관리 > 장비 > "하드웨어 초기화"(감사 `admin.device.reset_hardware`).
-4. 10초마다 `Heartbeat`. 서버는 30초 무 heartbeat 또는 연결 종료 시 오프라인 처리, 변경 시 권한 있는 Console에 `DeviceStatus` push. `last_seen`은 1분마다 DB 저장(변경된 장비를 SaveChanges 한 번으로 일괄 갱신, 그 사이 삭제된 장비가 있으면 장비별 갱신으로 재시도). Housekeeping은 5초 루프(메모리 정리: presence·세션·토큰 타임아웃)와 1분 루프(DB: last_seen·지표 로그, 일 1회 감사 보존 정리)를 따로 돌려 DB 지연이 타임아웃 처리를 늦추지 않음.
+   - 식별값 누락: Agent는 WMI 읽기 실패 시 재시도하고, 끝내 못 읽으면 헤더 없이 연결. 고정된 값이 있는 장비가 헤더 없이 오면 **허용**(부팅 직후 WMI 오류로 진짜 PC를 막지 않기 위해)하되 `DeviceStatus.hardware_id_missing` → Console "식별값 없음" 경고, 감사 `device.hwid_missing`(장비당 1시간에 1회). 복제본이 헤더를 빼고 숨을 수 있으므로 경고가 뜨면 확인 필요.
+4. 10초마다 `Heartbeat`. 서버는 30초 무 heartbeat 또는 연결 종료 시 오프라인 처리. 권한 있는 Console에 `DeviceStatus` push는 의미 있는 변화(온라인 전환, 로그인 사용자·모니터·IP·OS·버전·이름, 세션 변화) 때와, CPU·메모리 같은 지표만 바뀐 경우 60초에 1회. Console마다 전송 루프 하나가 장비별 최신 상태만 보냄(느린 Console에 전송 작업이 쌓이지 않음). `last_seen`은 1분마다 DB 저장(변경된 장비를 SaveChanges 한 번으로 일괄 갱신, 그 사이 삭제된 장비가 있으면 장비별 갱신으로 재시도). Housekeeping은 5초 루프(메모리 정리: presence·세션·토큰 타임아웃)와 1분 루프(DB: last_seen·지표 로그, 일 1회 감사 보존 정리)를 따로 돌려 DB 지연이 타임아웃 처리를 늦추지 않음.
 
 ### 원격 세션 (CO-02/03, SV-05)
 1. Console → `/ws/console` `SessionRequest{device_id, kind=STREAM, mode, monitor}`.
 2. 서버: 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`)·보기 세션 상한(PC당 3, 사용자당 PC별 2 → `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
-3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --token <agent_token> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
+3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 일회용 토큰은 명령줄이 아닌 환경변수 `REMOTEHUB_TOKEN`으로 전달(프로세스 생성 감사·EDR 로그에 남지 않도록, 썸네일 Helper도 동일). 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
 4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결 (Console은 세션을 요청한 것과 같은 Bearer 토큰이어야 함). 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`. Console 쪽 relay 메시지는 그 토큰의 idle 타이머를 연장함.
 5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입과 파일(3xx) 메시지 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
 6. 한쪽이 끊기면 다른 쪽도 닫고 Session.ended_at 기록, 감사 `session.end`, Control로 `SessionEnd` 통지.
+   - 장비 오프라인: Agent 제어 연결이 끊긴 채 30초(heartbeat timeout)가 지나면 그 장비의 모든 세션을 `agent_offline`으로 종료(짧은 재연결은 세션 유지).
+   - 감사 실패: `session.start`를 못 쓰면 세션을 열지 않고 `audit_unavailable`.
 7. Helper: 시작 시 `MonitorList`, 이후 `Frame`. 커서는 프레임에 그려 넣음(별도 메시지 없음). 첫 프레임과 `request_key_frame`/모니터 전환 시 key frame.
 8. 권한 회수: 권한·역할 변경, 사용자 비활성화, 장비의 사이트 이동, 사이트의 고객사 이동 직후 서버가 진행 중인 세션을 다시 판정해 더 이상 허용되지 않는 세션(FILE 포함)을 `revoked`로 종료. 세션을 연 관리자 토큰이 로그아웃·비밀번호 변경·만료(Console 없이 10분 미사용)로 무효가 되면 5초 주기 정리에서 `revoked`로 종료(만료도 `timeout`이 아닌 `revoked`).
 
 ### 특수키·전원 (CO-04, CO-06)
 - Win, Alt+Tab 등은 Console이 `KeyEvent` 시퀀스로 보냄. Ctrl+Alt+Del은 Control `SasRequest` → 서버(control 권한 검사, 감사 `device.sas`) → Agent 서비스가 `SendSAS(FALSE)` (설치 시 `SoftwareSASGeneration=1` 정책 레지스트리 설정).
-- 전원: `PowerCommand` → 서버 권한 검사·감사 `device.power` → Agent `ExitWindowsEx`/`InitiateSystemShutdownEx`(reboot), logoff는 활성 세션 `WTSLogoffSession`. 서버는 Console에 `CommandResult`.
+- 전원: `PowerCommand` → 서버 권한 검사·감사 `device.power` → Agent `ExitWindowsEx`/`InitiateSystemShutdownEx`(reboot), logoff는 활성 세션 `WTSLogoffSession`. 서버는 Console에 `CommandResult`. 감사(`device.sas`, `device.power`)를 못 쓰면 실행하지 않고 `audit_unavailable`.
 - 재부팅 후 자동 재접속: Console 뷰어는 reboot 명령을 보낸 뒤 세션 종료를 받으면 "재접속 대기" 상태로 장비 online 전환(DeviceStatus push)을 기다렸다가 같은 mode/monitor로 SessionRequest 재전송 (최대 10분).
   - 서비스는 자동 로그인보다 먼저 연결되므로, Console은 `lastHeartbeat.loggedInUser`가 있을 때만 재전송("사용자 로그인 대기"). 서버는 Agent 재연결 시 이전 heartbeat의 `loggedInUser`를 비움(첫 heartbeat 전까지 재부팅 전 사용자가 보이지 않도록).
   - 재전송한 세션이 `no_user_session`으로 끝나면 다시 대기 → 다음 사용자 있는 DeviceStatus에서 재시도. 다른 사유로 끝나면 중단. Helper의 `MonitorList`를 받으면 완료.
@@ -158,12 +163,15 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 다운로드: `FileDownloadBegin{offset}` → Agent `FileDownloadInfo{size,sha256}` 후 offset부터 chunk 전송, Console이 ACK → 끝나면 Console이 검증 후 `FileComplete`를 Agent로 보냄. Console은 로컬 `<local>.rhpart` 옆 `<local>.rhpart.sha256`에 원본 SHA-256을 기록하고, offset>0인데 기록이 없거나 이번 `FileDownloadInfo`의 해시와 다르면(원격 파일이 바뀜) `FileError{cancelled}`로 그 전송을 취소, 임시 파일을 지우고 0부터 다시 Begin. 완료·해시 불일치 시 기록 삭제.
 - 끊기면 Console이 새 FILE 세션을 열고 같은 경로로 다시 Begin → 이어받기.
 - 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별.
-- Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path).
+- Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).
+- Agent 업로드 안전장치: 시작 시 남은 크기만큼 디스크 여유 공간을 확인(부족하면 거부), 기존 파일은 완료 시 `File.Replace`로 한 번에 교체, 7일 동안 이어받지 않은 `.rhpart`는 서비스가 삭제(`parts.list` 기록 기준).
 
 ### 자동 업데이트 (AG-06)
-서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. 릴리스 변경 시 전체 발송은 Agent마다 0~`Updates:SpreadSeconds`(기본 600, 0 = 즉시)초 무작위 지연으로 분산. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선), 다음 연결 때도 재시도. msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
+릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고, 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
 
-설치는 서비스를 재시작해 진행 중인 세션(Helper·파일)을 끊으므로: 서버는 활성 세션(STREAM·FILE)이 있는 장비에는 `UpdateAvailable`을 보내지 않고, 그 장비의 마지막 세션이 끝날 때(`SessionEnd`를 Agent에 보낸 뒤) 다시 보냄. Agent도 msiexec 직전에 실행 중인 Helper·파일 세션이 있으면 패키지를 버리고 설치를 미룸(다운로드 중 시작된 세션 대비, 다음 제공은 그 세션이 끝날 때).
+서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. 릴리스 변경 시 전체 발송은 Agent마다 0~`Updates:SpreadSeconds`(기본 600, 0 = 즉시)초 무작위 지연으로 분산. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로). msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
+
+설치는 서비스를 재시작해 진행 중인 세션(Helper·파일)을 끊으므로: 서버는 활성 세션(STREAM·FILE)이 있는 장비에는 `UpdateAvailable`을 보내지 않고, 그 장비의 마지막 세션이 끝날 때(`SessionEnd`를 Agent에 보낸 뒤) 다시 보냄. Agent도 msiexec 직전에 실행 중인 Helper·파일 세션이 있으면 패키지를 버리고 설치를 미룸(다운로드 중 시작된 세션 대비). 미룬 제공은 그 세션이 끝날 때 서버가 다시 보내고, Agent도 1시간 뒤 스스로 재시도(실패 횟수에 넣지 않음).
 
 ### 종료·제거 보호 (AG-07)
 - 트레이 메뉴엔 종료 없음. 서비스는 SCM DACL로 Administrators의 stop 권한 제거(SYSTEM만 stop).
@@ -176,10 +184,14 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 ### 보안 (SV-01, SV-02)
 - 비밀번호: PBKDF2-SHA256 210,000회, 형식 `pbkdf2-sha256$<iter>$<salt>$<hash>` (Agent 보호 비밀번호도 동일 형식 → Agent에도 검증 코드 필요).
 - TOTP: RFC 6238, SHA1, 6자리, 30초, ±1 step. 비밀은 ASP.NET Data Protection으로 암호화 저장.
+- TOTP 최초 등록은 비밀번호만으로 가능(첫 로그인 시 등록). 등록 전 계정의 비밀번호가 유출되면 공격자가 먼저 TOTP를 등록할 수 있으므로, 계정을 만들면 곧바로 당사자가 첫 로그인을 하도록 안내(알려진 위험, 현행 유지).
 - 로그인 5회 연속 실패 → 15분 잠금. 관리자 토큰은 로그아웃(Console 종료 시 자동 로그아웃 포함)·폐기 전까지 유지. 절대 만료 없음. 열린 `/ws/console`이 있으면 Housekeeping이 5초마다 사용 중으로 갱신하고, Console 없이 10분 미사용(비정상 종료·네트워크 단절)이면 만료.
-- 제어 세션(STREAM·CONTROL)은 Console의 키보드·마우스·클립보드 입력 없이 15분이 지나면 서버가 `idle`로 종료(Ping은 입력 아님). 보기·파일 세션은 해당 없음.
-- 제어권 강제 회수: Admin이 `SessionRequest{takeover:true}`로 제어를 요청하면 기존 제어 세션을 `taken_over`로 종료(감사 `session.takeover`, detail `{sessionId, from}`)하고 새 세션을 염. Admin이 아니면 takeover 무시. 제어 `busy` 응답의 message는 `<login> 님이 제어 중입니다.` → Console은 Admin에게 강제 회수 확인 대화상자를 띄움.
+- 제어 세션(STREAM·CONTROL)은 Console의 키보드·마우스·클립보드 입력 없이 15분이 지나면 서버가 **보기 모드로 전환**(종료 아님, Ping은 입력 아님): `SessionModeChanged{mode=VIEW, reason="idle"}`를 Console·Helper에 보내고 감사 `session.mode_change`. 전환된 세션은 보기 세션으로 셈(다른 사람이 제어 가능). 뷰어의 "제어 다시 얻기" → `ControlRequest` → 서버가 control 권한과 다른 제어자 유무를 다시 검사해 `regained`(제어 복귀) 또는 `busy`(holder 표시)/`forbidden`. 보기·파일 세션은 해당 없음.
+- 제어권 강제 회수: Admin이 `SessionRequest{takeover:true}`로 제어를 요청하면 기존 제어 세션과 **같은 사용자의 그 PC 파일 세션**을 `taken_over`로 종료(감사 `session.takeover`, detail `{sessionId, from}`)하고 새 세션을 염. 회수 판정과 새 세션 예약은 busy 검사와 같은 잠금 안에서 한 번에 처리. 끊긴 업로드는 나중에 `.rhpart`로 이어받기. Admin이 아니면 takeover 무시. 제어 `busy` 응답의 message는 `<login> 님이 제어 중입니다.` → Console은 Admin에게 강제 회수 확인 대화상자를 띄움.
 - 로그인 엔드포인트 rate limit (IP당 분당 10회).
+- 접속 IP: 요청 처리 중 쓰는 감사 행에는 detail `ip`를 기록. 리버스 프록시 뒤라면 `RemoteHub:KnownProxies`에 프록시 IP를 넣어야 그 프록시의 `X-Forwarded-For`만 신뢰(rate limit·감사 IP가 실제 클라이언트). 비워 두면(기본) forwarded 헤더 무시.
+- 권한 수준 `control` = 그 PC의 SYSTEM 권한과 같음(파일 쓰기·전원·Ctrl+Alt+Del). 수준 구분은 유지하고 Console 권한 화면에 경고 표시.
+- 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
 - 권한 판정: Admin → control. 아니면 Permission 중 장비의 site 또는 customer에 해당하는 최고 level. 없으면 접근 불가(목록에서도 숨김).
 - 비밀값: `ConnectionStrings__Db`, `Kestrel__Certificates__Default__Path/Password`, `RemoteHub__BootstrapAdminPassword` 등 환경 변수/user-secrets.
 - 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성(다음 로그인 시 비밀번호 변경 강제).
@@ -190,7 +202,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 시작 시 이전 실행에서 열린 채 남은 `Sessions` 행(`EndedAt` NULL)을 `server_restart`로 닫고 감사 `session.end`를 기록.
 
 ## 감사 action 목록
-`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.upload`, `file.download`, `file.complete`, `file.op`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.revoke`, `device.conflict`.
+`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.upload`, `file.download`, `file.complete`, `file.op`, `session.mode_change`, `device.hwid_missing`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.revoke`, `device.conflict`.
 
 ## Agent 로컬 파일
 - `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.
