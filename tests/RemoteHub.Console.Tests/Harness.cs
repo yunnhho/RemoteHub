@@ -51,8 +51,8 @@ internal sealed class FakeServer
         r => new SessionResponse { RequestId = r.RequestId, Ok = true, SessionId = "S" + Guid.NewGuid().ToString("N")[..6] };
     public bool PowerOk = true;
     public bool ThumbnailError;
-    /// <summary>When set, answers ThumbnailRequest instead of the default one-monitor result.</summary>
-    public Func<ThumbnailRequest, ThumbnailResult>? OnThumbnail;
+    /// <summary>When set, answers ThumbnailRequest instead of the default one-monitor result; null = never answer.</summary>
+    public Func<ThumbnailRequest, ThumbnailResult?>? OnThumbnail;
 
     public FakeServer(EnvelopeConnection conn) => Conn = conn;
 
@@ -93,7 +93,8 @@ internal sealed class FakeServer
                 return Conn.SendAsync(MsgType.CommandResult, new CommandResult { RequestId = env.Unpack(SasRequest.Parser).RequestId, Ok = true }, ct);
             case MsgType.ThumbnailRequest:
                 var t = env.Unpack(ThumbnailRequest.Parser);
-                if (OnThumbnail != null) return Conn.SendAsync(MsgType.ThumbnailResult, OnThumbnail(t), ct);
+                if (OnThumbnail != null)
+                    return OnThumbnail(t) is { } answer ? Conn.SendAsync(MsgType.ThumbnailResult, answer, ct) : Task.CompletedTask;
                 var res = new ThumbnailResult { RequestId = t.RequestId, DeviceId = t.DeviceId };
                 if (ThumbnailError) res.Error = new Error { Code = "timeout" };
                 else res.Thumbnails.Add(new MonitorThumbnail { Index = 0, Width = 1920, Height = 1080, Jpeg = ByteString.CopyFrom(1, 2, 3) });

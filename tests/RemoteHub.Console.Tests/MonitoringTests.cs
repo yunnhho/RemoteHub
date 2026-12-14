@@ -17,16 +17,32 @@ public sealed class MonitoringTests
             Monitors = [new MonitorDto { Index = 0, Primary = primary == 0 }, new MonitorDto { Index = 1, Primary = primary == 1 }],
         });
 
-    /// <summary>Customer A: 20 PCs (a00..a19, a05 offline), customer B: 2 PCs.</summary>
-    private static async Task<(Harness H, ObservableCollection<DeviceRow> Devices, MonitoringViewModel Vm)> MakeAsync()
+    private static List<DeviceRow> Fleet()
+    {
+        var list = new List<DeviceRow>();
+        for (int i = 19; i >= 0; i--) list.Add(Dev($"a{i:00}", "A", i < 10 ? "S1" : "S2", "L1", $"PC-{i:00}", online: i != 5));
+        list.Add(Dev("b1", "B", "S9", "L1", "B-PC1"));
+        list.Add(Dev("b2", "B", "S9", "L1", "B-PC2", primary: 1));
+        return list;
+    }
+
+    private static readonly string[] APage1Online = ["a00", "a01", "a02", "a03", "a04", "a06", "a07", "a08"];
+
+    /// <summary>
+    /// Customer A: 20 PCs (a00..a19, a05 offline), customer B: 2 PCs. The wall opens on customer A, page 1, and fetches
+    /// its 8 online PCs; this waits for those answers so every test starts quiet.
+    /// </summary>
+    private static async Task<(Harness H, ObservableCollection<DeviceRow> Devices, MonitoringViewModel Vm)> MakeAsync(
+        Func<ThumbnailRequest, ThumbnailResult?>? answer = null)
     {
         var h = new Harness();
         await h.StartAsync();
-        var devices = new ObservableCollection<DeviceRow>();
-        for (int i = 19; i >= 0; i--) devices.Add(Dev($"a{i:00}", "A", i < 10 ? "S1" : "S2", "L1", $"PC-{i:00}", online: i != 5));
-        devices.Add(Dev("b1", "B", "S9", "L1", "B-PC1"));
-        devices.Add(Dev("b2", "B", "S9", "L1", "B-PC2", primary: 1));
-        return (h, devices, new MonitoringViewModel(h.Session, devices, h.Windows, h.Dialogs));
+        h.Server.OnThumbnail = answer;
+        var devices = new ObservableCollection<DeviceRow>(Fleet());
+        var vm = new MonitoringViewModel(h.Session, devices, h.Windows, h.Dialogs);
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 8);
+        if (answer == null) await Harness.WaitUntil(() => vm.Tiles.Where(t => t.Device.Online).All(t => t.Jpeg != null));
+        return (h, devices, vm);
     }
 
     private static List<string> RequestedIds(Harness h) =>
@@ -43,17 +59,18 @@ public sealed class MonitoringTests
     };
 
     [Fact]
-    public async Task Customers_come_from_the_device_list_and_pages_hold_nine_sorted_by_site_line_name()
+    public async Task Opens_on_the_first_customer_and_pages_hold_nine_sorted_by_site_line_name()
     {
         var (h, _, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
 
         vm.Customers.Select(c => c.Name).Should().Equal("고객 A", "고객 B");
-        vm.SelectedCustomer = vm.Customers[0];
-
+        vm.SelectedCustomer!.Id.Should().Be("A");
+        RequestedIds(h).Should().BeEquivalentTo(APage1Online, "only the visible page's online PCs; offline a05 is skipped");
         vm.PageCount.Should().Be(3);
         vm.Tiles.Select(t => t.Device.Id).Should().Equal("a00", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08");
+        vm.Tiles.Single(t => t.Device.Id == "a05").Jpeg.Should().BeNull();
         vm.PageText.Should().Be("1 / 3");
         vm.NextPageCommand.Execute(null);
         vm.NextPageCommand.Execute(null);
@@ -70,23 +87,16 @@ public sealed class MonitoringTests
     }
 
     [Fact]
-    public async Task Showing_a_page_fetches_thumbnails_of_its_online_pcs_only_and_keeps_the_primary_monitor()
+    public async Task Tiles_show_the_primary_monitor()
     {
-        var (h, _, vm) = await MakeAsync();
+        var (h, _, vm) = await MakeAsync(TwoMonitors);
         using var _h = h;
         using var _vm = vm;
-        h.Server.OnThumbnail = TwoMonitors;
-
         vm.SelectedCustomer = vm.Customers[1];
         await Harness.WaitUntil(() => vm.Tiles.All(t => t.Jpeg != null));
-        vm.Tiles[0].Jpeg.Should().Equal(0, 0);
+        vm.Tiles[0].Jpeg.Should().Equal(new byte[] { 0, 0 });
         vm.Tiles[1].Jpeg.Should().Equal(new byte[] { 1, 1 }, "b2's primary monitor is index 1");
         vm.Tiles[1].Resolution.Should().Be("1280x1024");
-
-        vm.SelectedCustomer = vm.Customers[0];
-        await Harness.WaitUntil(() => RequestedIds(h).Count == 10);
-        RequestedIds(h).Skip(2).Should().BeEquivalentTo(new[] { "a00", "a01", "a02", "a03", "a04", "a06", "a07", "a08" }, "offline a05 is skipped");
-        vm.Tiles.Single(t => t.Device.Id == "a05").Jpeg.Should().BeNull();
     }
 
     [Fact]
@@ -95,23 +105,23 @@ public sealed class MonitoringTests
         var (h, _, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
-        vm.SelectedCustomer = vm.Customers[1];
-        await Harness.WaitUntil(() => RequestedIds(h).Count == 2);
 
         vm.RefreshSeconds = 10;
         for (int i = 0; i < 9; i++) vm.Tick();
-        RequestedIds(h).Should().HaveCount(2);
+        RequestedIds(h).Should().HaveCount(8);
         vm.Tick();
-        await Harness.WaitUntil(() => RequestedIds(h).Count == 4);
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 16);
 
-        vm.SelectedCustomer = vm.Customers[0];
-        for (int i = 0; i < 60; i++) vm.Tick();
+        vm.RefreshSeconds = 60;
+        for (int i = 0; i < 59; i++) vm.Tick();
         vm.PageIndex.Should().Be(0, "auto rotate is off by default");
 
         vm.AutoRotate = true;
         vm.RotateSeconds = 15;
         for (int i = 0; i < 15; i++) vm.Tick();
         vm.PageIndex.Should().Be(1);
+        string[] page2 = ["a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17"];
+        await Harness.WaitUntil(() => page2.All(RequestedIds(h).Contains), 5000); // rotating fetches the new page at once
         for (int i = 0; i < 30; i++) vm.Tick();
         vm.PageIndex.Should().Be(0, "wraps around");
     }
@@ -122,37 +132,75 @@ public sealed class MonitoringTests
         var (h, _, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
-        vm.SelectedCustomer = vm.Customers[1];
-        await Harness.WaitUntil(() => vm.Tiles.All(t => t.Jpeg != null));
 
         h.Server.ThumbnailError = true;
-        vm.SelectedCustomer = vm.Customers[0];
-        vm.SelectedCustomer = vm.Customers[1];
-        vm.Tiles.Should().OnlyContain(t => t.Jpeg != null, "cached images are shown before the new request answers");
-        await Harness.WaitUntil(() => vm.Tiles.All(t => t.ErrorText.Length > 0));
+        vm.NextPageCommand.Execute(null);
+        vm.PrevPageCommand.Execute(null);
+        vm.Tiles.Where(t => t.Device.Online).Should().OnlyContain(t => t.Jpeg != null, "cached images are shown before the new request answers");
+        await Harness.WaitUntil(() => vm.Tiles.Where(t => t.Device.Online).All(t => t.ErrorText.Length > 0));
         vm.Tiles[0].ErrorText.Should().Contain("응답하지");
         vm.Tiles[0].Jpeg.Should().NotBeNull("a failed refresh keeps the last image");
     }
 
     [Fact]
-    public async Task Device_list_changes_reach_the_pages()
+    public async Task Reloading_the_device_list_keeps_customer_and_page_without_extra_requests()
     {
         var (h, devices, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
-        vm.SelectedCustomer = vm.Customers[1];
+        vm.NextPageCommand.Execute(null);
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 17);
+        await Harness.WaitUntil(() => vm.Tiles.All(t => t.Jpeg != null));
 
-        devices.Add(Dev("b0", "B", "S9", "L1", "B-PC0"));
-        vm.Tiles.Select(t => t.Device.Id).Should().Equal("b0", "b1", "b2");
+        // MainViewModel.LoadAsync: Clear, then one Add per device.
+        devices.Clear();
+        foreach (var d in Fleet()) devices.Add(d);
+
+        vm.SelectedCustomer!.Id.Should().Be("A");
+        vm.PageIndex.Should().Be(1);
+        vm.Tiles.Select(t => t.Device.Id).Should().Equal("a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17");
+        vm.Tiles.Should().OnlyContain(t => t.Jpeg != null, "images come from the cache");
+        vm.Tick();
+        await Task.Delay(100);
+        RequestedIds(h).Should().HaveCount(17, "a reload alone fetches nothing; cached tiles wait for the refresh interval");
+    }
+
+    [Fact]
+    public async Task New_or_reconnected_pcs_are_fetched_on_the_next_tick()
+    {
+        var (h, devices, vm) = await MakeAsync();
+        using var _h = h;
+        using var _vm = vm;
+
+        devices.Add(Dev("a000", "A", "S1", "L1", "PC-0"));            // sorts first on page 1
+        vm.Tiles[0].Device.Id.Should().Be("a000");
+        await Task.Delay(100);
+        RequestedIds(h).Should().HaveCount(8, "list changes do not fetch by themselves");
+        devices.First(d => d.Id == "a05").Online = true;
+        vm.Tick();
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 10);
+        RequestedIds(h).Skip(8).Should().BeEquivalentTo(new[] { "a000", "a05" });
+
         devices.Add(Dev("c1", "C", "S1", "L1", "C-PC1"));
         vm.Customers.Select(c => c.Name).Should().Equal("고객 A", "고객 B", "고객 C");
-        vm.SelectedCustomer!.Id.Should().Be("B", "the selection survives the customer list update");
+        vm.SelectedCustomer!.Id.Should().Be("A");
+    }
 
-        devices.First(d => d.Id == "b1").Online = false;
-        await Harness.WaitUntil(() => RequestedIds(h).Count >= 2);
-        var before = RequestedIds(h).Count;
-        await vm.RefreshPageAsync();
-        RequestedIds(h).Skip(before).Should().BeEquivalentTo(new[] { "b0", "b2" });
+    [Fact]
+    public async Task A_pc_with_a_request_in_flight_is_not_asked_again_and_leaving_the_page_cancels()
+    {
+        var (h, _, vm) = await MakeAsync(_ => null); // server never answers
+        using var _h = h;
+        using var _vm = vm;
+
+        vm.RefreshSeconds = 10;
+        for (int i = 0; i < 10; i++) vm.Tick();
+        await Task.Delay(100);
+        RequestedIds(h).Should().HaveCount(8, "every PC on the page still waits for its first answer");
+
+        vm.NextPageCommand.Execute(null);
+        vm.PrevPageCommand.Execute(null);
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 8 + 9 + 8);
     }
 
     [Fact]
@@ -161,13 +209,12 @@ public sealed class MonitoringTests
         var (h, _, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
+        vm.OpenCommand.Execute(vm.Tiles.Single(t => t.Device.Id == "a05"));
+        h.Windows.Viewers.Should().BeEmpty();
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("오프라인");
+
         vm.SelectedCustomer = vm.Customers[1];
         vm.OpenCommand.Execute(vm.Tiles[1]);
         h.Windows.Viewers.Should().Equal(("b2", SessionMode.View, 1));
-
-        vm.SelectedCustomer = vm.Customers[0];
-        vm.OpenCommand.Execute(vm.Tiles.Single(t => t.Device.Id == "a05"));
-        h.Windows.Viewers.Should().HaveCount(1);
-        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("오프라인");
     }
 }
