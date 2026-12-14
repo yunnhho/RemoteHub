@@ -49,6 +49,7 @@ public static class ErrorText
             "offline" => "장비가 오프라인입니다.",
             "forbidden" => "이 작업을 수행할 권한이 없습니다.",
             "not_found" => "대상을 찾을 수 없습니다.",
+            "revoked" => "폐기된 장비입니다. 다시 사용하려면 새 등록 코드로 Agent를 등록하세요.",
             "timeout" => "장비가 제시간에 응답하지 않았습니다.",
             "no_user_session" => "장비에 로그인한 사용자가 없어 화면을 볼 수 없습니다.",
             "access_denied" => "원격 장비에서 접근이 거부되었습니다.",

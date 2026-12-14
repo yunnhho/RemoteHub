@@ -12,6 +12,8 @@ namespace RemoteHub.Server.Realtime;
 /// </summary>
 public static class RelaySocket
 {
+    /// <summary>How long an ended session waits for the peer to answer the server's close frame.</summary>
+    private static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(5);
     private static long _bytesRelayed;
     public static long BytesRelayed => Interlocked.Read(ref _bytesRelayed);
 
@@ -72,10 +74,16 @@ public static class RelaySocket
         HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, AdminTokenStore tokens, Audit audit, SessionManager sessions)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(s.Ended.Token, ctx.RequestAborted);
+        // Ending the session must not cancel a pending receive: that aborts the socket (TCP reset) before EndAsync's close
+        // frame goes out, and the agent logs every normal close as a failure. Let the peer answer the close instead, capped.
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        using var closeGrace = s.Ended.Token.Register(() => receiveCts.CancelAfter(CloseGrace));
         await s.Paired.Task.WaitAsync(cts.Token);
         var peer = s.PeerOf(agentSide)!;
-        while (await conn.ReceiveAsync(cts.Token) is { } message)
+        while (await conn.ReceiveAsync(receiveCts.Token) is { } message)
         {
+            if (cts.IsCancellationRequested) continue; // session over: drain until the peer's close frame
+
             // Console activity in a session keeps its admin token alive (idle timeout); expiry is enforced by Housekeeping.
             if (!agentSide) tokens.ValidateHash(s.TokenHash, touch: true);
             var (forward, entry) = RelayFilter.Inspect(s, agentSide, message);

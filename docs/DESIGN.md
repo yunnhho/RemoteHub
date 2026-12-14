@@ -137,7 +137,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 ### 원격 세션 (CO-02/03, SV-05)
 1. Console → `/ws/console` `SessionRequest{device_id, kind=STREAM, mode, monitor}`.
-2. 서버: 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`)·보기 세션 상한(PC당 3, 사용자당 PC별 2 → `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
+2. 서버: 장비 확인(없거나 권한 없음 → `not_found`, 폐기된 장비는 권한 있는 사용자에게만 `revoked`), 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`)·보기 세션 상한(PC당 3, 사용자당 PC별 2 → `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
 3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 일회용 토큰은 명령줄이 아닌 환경변수 `REMOTEHUB_TOKEN`으로 전달(프로세스 생성 감사·EDR 로그에 남지 않도록, 썸네일 Helper도 동일). 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
 4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결 (Console은 세션을 요청한 것과 같은 Bearer 토큰이어야 함). 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`. Console 쪽 relay 메시지는 그 토큰의 idle 타이머를 연장함.
 5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입과 파일(3xx) 메시지 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
