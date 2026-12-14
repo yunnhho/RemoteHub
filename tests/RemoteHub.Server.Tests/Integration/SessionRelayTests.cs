@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.WebSockets;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using FluentAssertions;
@@ -153,6 +155,47 @@ public class SessionRelayTests(ServerFixture f)
         (await console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("forbidden");
         await console.SendAsync(MsgType.SasRequest, new SasRequest { RequestId = "s1", DeviceId = s.DeviceId.ToString() });
         (await console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("forbidden");
+    }
+
+    [Fact]
+    public async Task ConsoleClosingRelay_SendsAgentSideACloseFrame_NotAReset()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.File, SessionMode.Control);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var agentRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+        await consoleRelay.SendAsync(MsgType.Ping, new Ping { TimestampMs = 1 }, Channel.File);
+        await agentRelay.ExpectAsync(MsgType.Ping); // both sides attached and pumping
+
+        await consoleRelay.DisposeAsync();
+
+        // Aborting the agent side (TCP reset) made the agent log every normal close as "file session failed".
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var r = await agentRelay.Socket.ReceiveAsync(new byte[1024], cts.Token);
+        r.MessageType.Should().Be(WebSocketMessageType.Close);
+        r.CloseStatus.Should().Be(WebSocketCloseStatus.NormalClosure);
+    }
+
+    [Fact]
+    public async Task RevokedDevice_IsReportedAsRevoked_OnlyToUsersWithAccess()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        (await f.Client(admin.Token).PostAsync($"/api/admin/devices/{s.DeviceId}/revoke", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        (await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View)).Error.Code.Should().Be("revoked");
+        await s.Console.SendAsync(MsgType.PowerCommand, new PowerCommand { RequestId = "p1", DeviceId = s.DeviceId.ToString(), Action = PowerAction.Reboot });
+        (await s.Console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("revoked");
+
+        // No grant on the device's site: still indistinguishable from an unknown id.
+        var outsider = await f.CreateUserAsync(Roles.User);
+        await using var other = await f.ConnectAsync("/ws/console", "Bearer " + outsider.Token);
+        (await RequestAsync(other, s.DeviceId, SessionKind.Stream, SessionMode.View)).Error.Code.Should().Be("not_found");
     }
 
     [Fact]

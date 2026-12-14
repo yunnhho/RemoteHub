@@ -97,13 +97,18 @@ public sealed class ConsoleSocket(
     private static Task SendErrorAsync(ConsoleClient c, string code, string message, string requestId) =>
         c.Conn.TrySendAsync(Channel.Control, MsgType.Error, new Error { Code = code, Message = message, RequestId = requestId });
 
-    /// <summary>Device id + caller's access level. Unknown device and no access both read as "not_found".</summary>
-    private async Task<(Guid Id, AccessLevel Level)> ResolveAsync(ConsoleClient c, string deviceId)
+    /// <summary>
+    /// Device id + caller's access level + why it is unusable. Unknown device and no access both read as "not_found";
+    /// a revoked device reads as "revoked" only to callers with access to it, so the state does not leak to others.
+    /// </summary>
+    private async Task<(Guid Id, AccessLevel Level, string? Denied)> ResolveAsync(ConsoleClient c, string deviceId)
     {
-        if (!Guid.TryParse(deviceId, out var id)) return (Guid.Empty, AccessLevel.None);
-        var d = await db.Devices.AsNoTracking().Where(x => x.Id == id && !x.Revoked)
-            .Select(x => new { x.SiteId, x.Site!.CustomerId }).FirstOrDefaultAsync();
-        return d is null ? (id, AccessLevel.None) : (id, c.LevelFor(d.SiteId, d.CustomerId));
+        if (!Guid.TryParse(deviceId, out var id)) return (Guid.Empty, AccessLevel.None, "not_found");
+        var d = await db.Devices.AsNoTracking().Where(x => x.Id == id)
+            .Select(x => new { x.SiteId, x.Site!.CustomerId, x.Revoked }).FirstOrDefaultAsync();
+        var level = d is null ? AccessLevel.None : c.LevelFor(d.SiteId, d.CustomerId);
+        if (level == AccessLevel.None) return (id, level, "not_found");
+        return d!.Revoked ? (id, AccessLevel.None, "revoked") : (id, level, null);
     }
 
     private static Error Err(string code) => new()
@@ -115,6 +120,7 @@ public sealed class ConsoleSocket(
             "offline" => "장비가 오프라인입니다.",
             "forbidden" => "권한이 없습니다.",
             "not_found" => "장비를 찾을 수 없습니다.",
+            "revoked" => "폐기된 장비입니다. 다시 사용하려면 새 등록 코드로 Agent를 등록하세요.",
             "audit_unavailable" => "감사 기록을 남길 수 없어 실행하지 않았습니다.",
             _ => "요청을 처리할 수 없습니다.",
         },
@@ -122,8 +128,8 @@ public sealed class ConsoleSocket(
 
     private async Task OnSessionRequestAsync(ConsoleClient c, SessionRequest req)
     {
-        var (id, level) = await ResolveAsync(c, req.DeviceId);
-        var error = level == AccessLevel.None ? "not_found" : SessionPolicy.Check(req.Kind, req.Mode, level);
+        var (id, level, denied) = await ResolveAsync(c, req.DeviceId);
+        var error = denied ?? SessionPolicy.Check(req.Kind, req.Mode, level);
         if (error is null && req.Monitor < 0) error = "invalid_request";
         string sessionId = "";
         if (error is null)
@@ -148,8 +154,8 @@ public sealed class ConsoleSocket(
     /// <summary>Checks control access + online, audits, forwards to the agent. Returns an error code or null.</summary>
     private async Task<string?> ForwardControlAsync(ConsoleClient c, string deviceId, AccessLevel required, string action, object detail, MsgType type, IMessage msg)
     {
-        var (id, level) = await ResolveAsync(c, deviceId);
-        if (level == AccessLevel.None) return "not_found";
+        var (id, level, denied) = await ResolveAsync(c, deviceId);
+        if (denied is not null) return denied;
         if (level < required) return "forbidden";
         var agent = presence.Get(id)?.Agent;
         if (agent is null) return "offline";
@@ -180,9 +186,9 @@ public sealed class ConsoleSocket(
 
     private async Task OnThumbnailAsync(ConsoleClient c, ThumbnailRequest req)
     {
-        var (id, level) = await ResolveAsync(c, req.DeviceId);
+        var (id, _, denied) = await ResolveAsync(c, req.DeviceId);
         var agent = presence.Get(id)?.Agent;
-        var error = level == AccessLevel.None ? "not_found" : agent is null ? "offline" : null;
+        var error = denied ?? (agent is null ? "offline" : null);
         if (error is not null)
         {
             await c.Conn.TrySendAsync(Channel.Control, MsgType.ThumbnailResult,

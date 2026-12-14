@@ -236,6 +236,25 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Console_closing_a_file_session_ends_the_agent_relay_cleanly_not_with_a_reset()
+    {
+        var resp = await _session.Control.RequestSessionAsync(_agent.DeviceId, SessionKind.File, SessionMode.Control, 0);
+        resp.Ok.Should().BeTrue(resp.Error?.Code);
+        var start = await _agent.ExpectAsync(MsgType.SessionStart, SessionStart.Parser);
+        using var agentSide = await _agent.ConnectRelayAsync(start, ProtoChannel.File);
+        var consoleSide = await _session.OpenRelayAsync(resp.SessionId, ProtoChannel.File, default);
+        await consoleSide.SendAsync(MsgType.Ping, new Ping { TimestampMs = 1 }, default);
+        (await agentSide.ReceiveAsync(default).WithTimeout<Envelope?>())!.Type.Should().Be(MsgType.Ping);
+
+        await consoleSide.CloseAsync(default);
+        consoleSide.Dispose();
+
+        // Real agent: an IOException here is logged as "file session failed" on every normal close.
+        var next = await agentSide.ReceiveAsync(default).WithTimeout<Envelope?>();
+        next.Should().BeNull("the server closes the agent side with a close frame");
+    }
+
+    [Fact]
     public async Task Power_and_sas_reach_the_agent_and_are_audited_then_revoke_disconnects()
     {
         var power = await _session.Control.PowerAsync(_agent.DeviceId, PowerAction.Reboot);
