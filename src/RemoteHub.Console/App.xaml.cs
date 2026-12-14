@@ -86,4 +86,7 @@ public partial class App : Application, IWindowService
 
     public void OpenAdmin(AppSession session) =>
         new AdminWindow(new AdminViewModel(session, _dialogs)).Show();
+
+    public void OpenMonitoring(AppSession session, System.Collections.ObjectModel.ObservableCollection<DeviceRow> devices) =>
+        new MonitoringWindow(new MonitoringViewModel(session, devices, this, _dialogs)).Show();
 }

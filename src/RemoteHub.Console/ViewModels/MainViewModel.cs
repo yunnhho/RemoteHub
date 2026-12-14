@@ -232,6 +232,10 @@ public sealed partial class MainViewModel : ObservableObject
         catch (ControlException ex) { _dialogs.Error(ex.Message, title + " 실패"); }
     }
 
+    /// <summary>Shares the live device list, so status pushes and new devices reach the monitoring wall too.</summary>
+    [RelayCommand]
+    private void OpenMonitoring() => _windows.OpenMonitoring(_session, Devices);
+
     [RelayCommand]
     private void OpenAdmin()
     {
