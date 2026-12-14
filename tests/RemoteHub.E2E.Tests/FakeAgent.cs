@@ -36,6 +36,13 @@ public sealed class FakeAgent : IAsyncDisposable
         _pin = pin;
     }
 
+    /// <summary>An agent that enrolled earlier (tools/DevSim keeps identities between runs).</summary>
+    public FakeAgent(string serverUrl, string pin, string deviceId, string deviceToken) : this(serverUrl, pin)
+    {
+        DeviceId = deviceId;
+        DeviceToken = deviceToken;
+    }
+
     /// <summary>ServerApi.CreateClient: BaseAddress = serverUrl + "/", pin callback.</summary>
     private HttpClient Http() => new(new HttpClientHandler
     {
@@ -134,10 +141,10 @@ public sealed class FakeAgent : IAsyncDisposable
     }
 
     /// <summary>Thumbnails.RunAsync: POST new Uri(server, "api/agent/thumbnails"), Session auth, application/x-protobuf.</summary>
-    public async Task<int> PostThumbnailsAsync(ThumbnailRequest req, byte[] jpeg)
+    public async Task<int> PostThumbnailsAsync(ThumbnailRequest req, byte[] jpeg, int width = 64, int height = 32)
     {
         var result = new ThumbnailResult { RequestId = req.RequestId };
-        result.Thumbnails.Add(new MonitorThumbnail { Index = 0, Width = 64, Height = 32, Jpeg = ByteString.CopyFrom(jpeg) });
+        result.Thumbnails.Add(new MonitorThumbnail { Index = 0, Width = width, Height = height, Jpeg = ByteString.CopyFrom(jpeg) });
         using var http = new HttpClient(new HttpClientHandler
         {
             ServerCertificateCustomValidationCallback = (m, cert, chain, errors) => CertPinning.Validate(cert, errors, _pin),

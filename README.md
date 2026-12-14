@@ -29,6 +29,8 @@ dotnet run --project src/RemoteHub.Server             # https://localhost:8443
 dotnet run --project src/RemoteHub.Console            # 로그인 창의 "서버 설정"에 URL과 PIN 입력
 ```
 
+**가상 테스트 환경:** `pwsh tools/devsim.ps1` 한 번으로 서버·Console과 함께 테스트 계정 `tester`(TOTP 미리 등록), 고객사 3곳, 가짜 PC 20대, 이 PC의 실제 Agent(콘솔 모드)를 띄웁니다. 로그인 정보와 TOTP 코드는 DevSim 창에 나옵니다. 옵션: `-NoBuild` `-Reset` `-NoAgent` `-NoConsole` (`tools/DevSim/Program.cs` 머리말 참고). 개발 DB `RemoteHub_Dev`에만 씁니다.
+
 ## Agent 설치 (MSI)
 
 ```powershell
