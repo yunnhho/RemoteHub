@@ -337,6 +337,25 @@ public class MainViewModelTests
     }
 
     [Fact]
+    public async Task OpenTerminal_IsAdminOnly_AndNeedsOnline()
+    {
+        var (h, vm) = await MakeAsync();
+        using var _ = h;
+        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d2");
+        vm.OpenTerminalCommand.Execute(null);
+        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d1");
+        vm.OpenTerminalCommand.Execute(null);
+        h.Windows.Terminals.Should().Equal("d1");
+
+        var (u, uvm) = await MakeAsync("User");
+        using var __ = u;
+        uvm.SelectedDevice = uvm.Devices.First(d => d.Id == "d1");
+        uvm.OpenTerminalCommand.Execute(null);
+        u.Windows.Terminals.Should().BeEmpty();
+        u.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("관리자");
+    }
+
+    [Fact]
     public async Task Reboot_AsksConfirmation_ThenSendsPowerCommand()
     {
         var (h, vm) = await MakeAsync();

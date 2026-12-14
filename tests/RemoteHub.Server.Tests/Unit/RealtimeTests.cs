@@ -126,7 +126,14 @@ public class SessionPolicyTests
     [InlineData(SessionKind.Unspecified, SessionMode.View, AccessLevel.Control, "invalid_request")]
     [InlineData(SessionKind.Stream, SessionMode.Unspecified, AccessLevel.Control, "invalid_request")]
     public void Check_EnforcesPermissionMatrix(SessionKind kind, SessionMode mode, AccessLevel level, string? expected) =>
-        SessionPolicy.Check(kind, mode, level).Should().Be(expected);
+        SessionPolicy.Check(kind, mode, level, isAdmin: false).Should().Be(expected);
+
+    [Theory]
+    [InlineData(true, SessionMode.Control, null)]
+    [InlineData(false, SessionMode.Control, "forbidden")]
+    [InlineData(true, SessionMode.View, "invalid_request")]
+    public void Check_TerminalIsAdminOnly_AndControlOnly(bool isAdmin, SessionMode mode, string? expected) =>
+        SessionPolicy.Check(SessionKind.Terminal, mode, AccessLevel.Control, isAdmin).Should().Be(expected);
 
     [Fact]
     public void ClaimAndAttach_PairOnlyOncePerSide()

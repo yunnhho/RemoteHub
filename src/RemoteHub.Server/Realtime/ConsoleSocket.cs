@@ -129,7 +129,7 @@ public sealed class ConsoleSocket(
     private async Task OnSessionRequestAsync(ConsoleClient c, SessionRequest req)
     {
         var (id, level, denied) = await ResolveAsync(c, req.DeviceId);
-        var error = denied ?? SessionPolicy.Check(req.Kind, req.Mode, level);
+        var error = denied ?? SessionPolicy.Check(req.Kind, req.Mode, level, c.IsAdmin);
         if (error is null && req.Monitor < 0) error = "invalid_request";
         string sessionId = "";
         if (error is null)

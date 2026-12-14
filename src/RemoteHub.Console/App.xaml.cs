@@ -84,6 +84,9 @@ public partial class App : Application, IWindowService
     public void OpenFiles(AppSession session, DeviceRow device) =>
         new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs)).Show();
 
+    public void OpenTerminal(AppSession session, DeviceRow device) =>
+        new TerminalWindow(new TerminalViewModel(session, device)).Show();
+
     public void OpenAdmin(AppSession session) =>
         new AdminWindow(new AdminViewModel(session, _dialogs)).Show();
 

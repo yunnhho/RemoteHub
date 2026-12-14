@@ -139,6 +139,55 @@ public class SessionRelayTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task TerminalSession_IsAdminOnly_AndAuditsEveryInputLine()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        (await RequestAsync(s.Console, s.DeviceId, SessionKind.Terminal, SessionMode.Control)).Error.Code.Should().Be("forbidden");
+
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        await using var adminCtl = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
+        var resp = await RequestAsync(adminCtl, s.DeviceId, SessionKind.Terminal, SessionMode.Control);
+        resp.Ok.Should().BeTrue();
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        start.Kind.Should().Be(SessionKind.Terminal);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + admin.Token);
+        await using var agentRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+
+        await consoleRelay.SendAsync(MsgType.TerminalOpen, new TerminalOpen { Shell = TerminalShell.Cmd }, Channel.Terminal);
+        await agentRelay.ExpectAsync(MsgType.TerminalOpen);
+        await consoleRelay.SendAsync(MsgType.TerminalInput, new TerminalInput { Text = "ipconfig /all" }, Channel.Terminal);
+        (await agentRelay.ExpectAsync(MsgType.TerminalInput)).Unpack(TerminalInput.Parser).Text.Should().Be("ipconfig /all");
+        await agentRelay.SendAsync(MsgType.TerminalOutput, new TerminalOutput { Text = "Windows IP" }, Channel.Terminal);
+        (await consoleRelay.ExpectAsync(MsgType.TerminalOutput)).Unpack(TerminalOutput.Parser).Text.Should().Be("Windows IP");
+
+        await consoleRelay.SendAsync(MsgType.TerminalInput, new TerminalInput { Text = new string('x', ProtocolInfo.MaxTerminalInputChars + 1) }, Channel.Terminal);
+        await consoleRelay.SendAsync(MsgType.Ping, new Ping { TimestampMs = 9 }, Channel.Terminal);
+        (await agentRelay.ReceiveAsync())!.Type.Should().Be(MsgType.Ping, "an oversized line is neither audited nor run");
+
+        await using var db = f.Db();
+        (await db.AuditLogs.SingleAsync(a => a.DeviceId == s.DeviceId && a.Action == "terminal.open")).Detail.Should().Contain("Cmd");
+        (await db.AuditLogs.SingleAsync(a => a.DeviceId == s.DeviceId && a.Action == "terminal.input")).Detail.Should().Contain("ipconfig /all");
+    }
+
+    [Fact]
+    public async Task TerminalMessages_AreDropped_OutsideTerminalSessions()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.File, SessionMode.Control);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var agentRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+
+        await consoleRelay.SendAsync(MsgType.TerminalOpen, new TerminalOpen { Shell = TerminalShell.Cmd }, Channel.File);
+        await consoleRelay.SendAsync(MsgType.Ping, new Ping { TimestampMs = 3 }, Channel.File);
+        (await agentRelay.ReceiveAsync())!.Type.Should().Be(MsgType.Ping, "a file session must not reach the shell");
+    }
+
+    [Fact]
     public async Task ViewOnlyUser_CannotControl_PowerOrSas()
     {
         var s = await SetupAsync();
