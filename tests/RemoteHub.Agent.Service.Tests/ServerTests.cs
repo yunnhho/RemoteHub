@@ -350,7 +350,7 @@ namespace RemoteHub.Agent.Service.Tests
                 {
                     var runtime = new AgentRuntime(new AgentPaths(dir.Path));
                     runtime.SetIdentity(new AgentSettings { ServerUrl = server.Url }, new DeviceCredentials("d", "t"));
-                    runtime.StartFileSession(new SessionStart { SessionId = "sess 1", Kind = SessionKind.File, AgentToken = "agtok" });
+                    runtime.StartRelaySession(new SessionStart { SessionId = "sess 1", Kind = SessionKind.File, AgentToken = "agtok" });
 
                     Assert.Same(result.Task, await Task.WhenAny(result.Task, Task.Delay(10000)));
                     var env = result.Task.Result;
@@ -364,6 +364,42 @@ namespace RemoteHub.Agent.Service.Tests
                     Assert.Same(closed.Task, await Task.WhenAny(closed.Task, Task.Delay(10000)));
                     runtime.ApplyConfig(new AgentConfig { ProtectionPasswordHash = "" });
                     Assert.Equal(ProtectionStore.NoProtection, File.ReadAllText(dir.Combine("protect.dat"))); // M1: always written
+                    runtime.StopAll();
+                }
+            }
+        }
+
+        [Fact]
+        public async Task Runtime_TerminalSession_RunsTheShellOverTheTerminalChannel()
+        {
+            using (var dir = new TempDir())
+            {
+                var output = new TaskCompletionSource<string>();
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    foreach (var m in new[]
+                    {
+                        Envelopes.Create(Channel.Terminal, MsgType.TerminalOpen, new TerminalOpen { Shell = TerminalShell.Cmd }, 1, "t 1"),
+                        Envelopes.Create(Channel.Terminal, MsgType.TerminalInput, new TerminalInput { Text = "echo term-%USERNAME%-x" }, 2, "t 1"),
+                    })
+                        await ws.SendAsync(new ArraySegment<byte>(m.ToByteArray()), WebSocketMessageType.Binary, true, CancellationToken.None);
+                    var text = "";
+                    while (text.IndexOf("term-" + Environment.UserName + "-x", StringComparison.OrdinalIgnoreCase) < 0) // after cmd's unexpanded echo
+                    {
+                        var env = await ReceiveEnvelopeAsync(ws);
+                        Assert.Equal(Channel.Terminal, env.Channel);
+                        text += TerminalOutput.Parser.ParseFrom(env.Payload).Text;
+                    }
+                    output.TrySetResult(text);
+                }))
+                {
+                    var runtime = new AgentRuntime(new AgentPaths(dir.Path));
+                    runtime.SetIdentity(new AgentSettings { ServerUrl = server.Url }, new DeviceCredentials("d", "t"));
+                    runtime.StartRelaySession(new SessionStart { SessionId = "t 1", Kind = SessionKind.Terminal, AgentToken = "agtok" });
+
+                    Assert.Same(output.Task, await Task.WhenAny(output.Task, Task.Delay(10000)));
+                    Assert.Contains("term-" + Environment.UserName + "-x", output.Task.Result, StringComparison.OrdinalIgnoreCase);
                     runtime.StopAll();
                 }
             }

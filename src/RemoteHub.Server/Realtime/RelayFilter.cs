@@ -28,11 +28,18 @@ public static class RelayFilter
         }
         // Mode changes come from the server only; a control request is answered by the server, never forwarded.
         if (env.Type is MsgType.SessionMode or MsgType.ControlRequest) return (false, null);
+        // Shell messages only inside a terminal session (Admin only): no other session may reach the agent's shell.
+        if (IsTerminalType(env.Type) && s.Kind != SessionKind.Terminal) return (false, null);
         if (fromAgent) return (true, FromAgent(s, env));
         if (s.Mode == SessionMode.View && (Envelopes.IsInput(env.Type) || IsFileType(env.Type))) return (false, null);
         if (Envelopes.IsInput(env.Type)) s.MarkInput();
-        return (true, FromConsole(s, env));
+        var entry = FromConsole(s, env);
+        // Writes on the field PC always carry an audit entry; one that cannot be parsed (or an oversized line) is dropped.
+        if (entry is null && MustAudit(env.Type)) return (false, null);
+        return (true, entry);
     }
+
+    private static bool MustAudit(MsgType t) => t is MsgType.FileUploadBegin or MsgType.FileOp or MsgType.TerminalOpen or MsgType.TerminalInput;
 
     private static Error AuditUnavailable => new() { Code = "audit_unavailable", Message = "감사 기록을 남길 수 없어 실행하지 않았습니다." };
 
@@ -50,6 +57,7 @@ public static class RelayFilter
     }
 
     private static bool IsFileType(MsgType t) => (int)t >= 300 && (int)t < 400;
+    private static bool IsTerminalType(MsgType t) => (int)t >= 400 && (int)t < 500;
 
     private static AuditEntry? FromConsole(RelaySession s, Envelope env)
     {
@@ -73,6 +81,15 @@ public static class RelayFilter
                         (MsgType.FileOpResult, new FileOpResult { RequestId = op.RequestId, Error = AuditUnavailable }));
                 case MsgType.FileComplete:
                     return Complete(s.Id, env, "console");
+                case MsgType.TerminalOpen:
+                    var open = env.Unpack(TerminalOpen.Parser);
+                    return new AuditEntry("terminal.open", new { sessionId = s.Id, shell = open.Shell.ToString() },
+                        (MsgType.TerminalExit, new TerminalExit { ExitCode = -1, Error = AuditUnavailable }));
+                case MsgType.TerminalInput:
+                    var input = env.Unpack(TerminalInput.Parser);
+                    if (input.Text.Length > ProtocolInfo.MaxTerminalInputChars) return null;
+                    return new AuditEntry("terminal.input", new { sessionId = s.Id, input.Text },
+                        (MsgType.TerminalOutput, new TerminalOutput { Text = "[" + AuditUnavailable.Message + "]\r\n" }));
                 default:
                     return null;
             }

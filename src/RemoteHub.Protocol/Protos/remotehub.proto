@@ -10,6 +10,7 @@ enum Channel {
   CHANNEL_CONTROL = 1;
   CHANNEL_STREAM = 2;
   CHANNEL_FILE = 3;
+  CHANNEL_TERMINAL = 4;
 }
 
 enum MsgType {
@@ -56,6 +57,12 @@ enum MsgType {
   MSG_TYPE_FILE_OP = 310;              // Console -> Agent : FileOp (rename/delete/mkdir) (audited)
   MSG_TYPE_FILE_OP_RESULT = 311;       // Agent -> Console : FileOpResult
   MSG_TYPE_FILE_ERROR = 312;           // either           : FileError
+
+  // ---- Terminal (4xx) ----
+  MSG_TYPE_TERMINAL_OPEN = 400;        // Console -> Agent : TerminalOpen   (audited; restarts a running shell)
+  MSG_TYPE_TERMINAL_INPUT = 401;       // Console -> Agent : TerminalInput  (audited, full text)
+  MSG_TYPE_TERMINAL_OUTPUT = 402;      // Agent -> Console : TerminalOutput (stdout+stderr; server refusals too)
+  MSG_TYPE_TERMINAL_EXIT = 403;        // Agent -> Console : TerminalExit
 }
 
 message Envelope {
@@ -124,6 +131,7 @@ enum SessionKind {
   SESSION_KIND_UNSPECIFIED = 0;
   SESSION_KIND_STREAM = 1;   // remote viewer (helper process on agent side)
   SESSION_KIND_FILE = 2;     // file transfer (agent service side)
+  SESSION_KIND_TERMINAL = 3; // remote shell as SYSTEM (agent service side, Admin role only, mode CONTROL)
 }
 
 enum SessionMode {
@@ -395,3 +403,17 @@ message FileError {
   string transfer_id = 1;
   Error error = 2;
 }
+
+// ---------------------------------------------------------------------------
+// Terminal: cmd/PowerShell as SYSTEM with redirected stdio (no PTY: full-screen programs do not work)
+// ---------------------------------------------------------------------------
+enum TerminalShell {
+  TERMINAL_SHELL_UNSPECIFIED = 0;
+  TERMINAL_SHELL_CMD = 1;
+  TERMINAL_SHELL_POWERSHELL = 2;
+}
+
+message TerminalOpen { TerminalShell shell = 1; }
+message TerminalInput { string text = 1; }       // one line, the agent appends the newline
+message TerminalOutput { string text = 1; }
+message TerminalExit { int32 exit_code = 1; Error error = 2; }  // error set when the shell could not start

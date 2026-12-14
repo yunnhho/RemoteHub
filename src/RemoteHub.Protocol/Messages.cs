@@ -8,6 +8,8 @@ namespace RemoteHub.Protocol
         public const int FileChunkSize = 1024 * 1024;
         /// <summary>Largest WebSocket message either side accepts (one Envelope).</summary>
         public const int MaxMessageSize = 8 * 1024 * 1024;
+        /// <summary>Longest TerminalInput line; each line goes whole into the audit log.</summary>
+        public const int MaxTerminalInputChars = 8192;
     }
 
     public static class Envelopes

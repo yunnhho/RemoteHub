@@ -195,34 +195,37 @@ namespace RemoteHub.Agent.Service
 
         public void Thumbnails(ThumbnailRequest request) { _helper.StartThumbnails(_settings.ServerUrl, _settings.CertPin, _settings.Proxy, request); }
 
-        public void StartFileSession(SessionStart start)
+        public void StartRelaySession(SessionStart start)
         {
             var cts = new CancellationTokenSource();
             lock (_fileSessions) _fileSessions[start.SessionId] = cts;
-            Task.Run(() => RunFileSessionAsync(_settings, start, cts));
+            Task.Run(() => RunRelaySessionAsync(_settings, start, cts));
         }
 
-        private async Task RunFileSessionAsync(AgentSettings settings, SessionStart start, CancellationTokenSource cts)
+        private async Task RunRelaySessionAsync(AgentSettings settings, SessionStart start, CancellationTokenSource cts)
         {
+            var terminal = start.Kind == SessionKind.Terminal;
+            var name = (terminal ? "terminal" : "file") + " session " + start.SessionId;
             try
             {
                 var uri = settings.WsUri("/ws/relay?session_id=" + Uri.EscapeDataString(start.SessionId));
                 var headers = new Dictionary<string, string> { { "Authorization", "Session " + start.AgentToken } };
                 using (var transport = await WsClient.ConnectAsync(uri, headers, settings.CertPin, cts.Token, settings.ProxyUri).ConfigureAwait(false))
-                using (var conn = new EnvelopeConnection(transport, Channel.File, start.SessionId))
+                using (var conn = new EnvelopeConnection(transport, terminal ? Channel.Terminal : Channel.File, start.SessionId))
                 using (cts.Token.Register(conn.Dispose))
                 {
-                    Log.Info("file session " + start.SessionId + " connected");
-                    await new FileSessionHandler(conn, parts: _parts).RunAsync(cts.Token).ConfigureAwait(false);
+                    Log.Info(name + " connected (admin " + start.AdminLogin + ")");
+                    if (terminal) await new TerminalSessionHandler(conn).RunAsync(cts.Token).ConfigureAwait(false);
+                    else await new FileSessionHandler(conn, parts: _parts).RunAsync(cts.Token).ConfigureAwait(false);
                 }
             }
-            catch (Exception ex) when (!cts.IsCancellationRequested) { Log.Warn("file session " + start.SessionId + " failed", ex); }
+            catch (Exception ex) when (!cts.IsCancellationRequested) { Log.Warn(name + " failed", ex); }
             catch (Exception) { }
             finally
             {
                 lock (_fileSessions) _fileSessions.Remove(start.SessionId);
                 cts.Dispose();
-                Log.Info("file session " + start.SessionId + " ended");
+                Log.Info(name + " ended");
             }
         }
 

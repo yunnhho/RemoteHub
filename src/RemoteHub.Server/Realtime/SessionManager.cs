@@ -214,7 +214,7 @@ public sealed class SessionManager(
             if (!users.TryGetValue(s.UserId, out var u) || u.Disabled || !devices.TryGetValue(s.DeviceId, out var d)) return true;
             var grants = u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level));
             var level = Rbac.Resolve(u.Role == Roles.Admin, grants, d.SiteId, d.CustomerId);
-            return SessionPolicy.Check(s.Kind, s.Mode, level) is not null;
+            return SessionPolicy.Check(s.Kind, s.Mode, level, u.Role == Roles.Admin) is not null;
         }).ToList();
         await Task.WhenAll(revoked.Select(s => EndAsync(s, "revoked")));
     }

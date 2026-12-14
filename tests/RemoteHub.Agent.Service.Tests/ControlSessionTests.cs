@@ -24,7 +24,7 @@ namespace RemoteHub.Agent.Service.Tests
                 if (StreamThrows) throw new InvalidOperationException("launch failed");
                 return StreamResult;
             }
-            public void StartFileSession(SessionStart s) { Calls.Enqueue("file:" + s.SessionId); }
+            public void StartRelaySession(SessionStart s) { Calls.Enqueue("file:" + s.SessionId); }
             public void EndSession(string id) { Calls.Enqueue("end:" + id); }
             public void Thumbnails(ThumbnailRequest r) { Calls.Enqueue("thumb:" + r.RequestId); }
             public void SendSas() { Calls.Enqueue("sas"); }

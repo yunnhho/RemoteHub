@@ -168,6 +168,15 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).
 - Agent 업로드 안전장치: 시작 시 남은 크기만큼 디스크 여유 공간을 확인(부족하면 거부), 기존 파일은 완료 시 `File.Replace`로 한 번에 교체, 7일 동안 이어받지 않은 `.rhpart`는 서비스가 삭제(`parts.list` 기록 기준).
 
+### 터미널 (SV-08 원격 명령 실행)
+- 대상: **Admin 역할만**(`SessionPolicy.Check`가 `forbidden`, 권한 회수 재판정에도 적용), `SessionRequest{kind=TERMINAL, mode=CONTROL}`(VIEW는 `invalid_request`). Console 장비 패널 "터미널" 버튼(Admin에게만 보임).
+- Agent 서비스가 FILE과 같은 방식으로 직접 `/ws/relay`에 연결(`Channel.Terminal`)하고 **SYSTEM 권한**으로 `cmd.exe` 또는 `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command -`를 실행. 작업 폴더는 시스템 드라이브 루트.
+- 메시지(4xx): Console `TerminalOpen{shell}`(셸 시작, 실행 중이면 기존 셸을 프로세스 트리째 `taskkill /T /F`로 끝내고 새로 시작 = 멈춘 명령 중단 수단) → `TerminalInput{text}`(한 줄, Agent가 CRLF를 붙여 stdin에 씀) → Agent `TerminalOutput{text}`(stdout·stderr, OEM 코드페이지로 디코드) / `TerminalExit{exit_code, error?}`(현재 셸이 스스로 끝났거나 시작 실패일 때만).
+- PTY가 아님(Win7엔 ConPTY 없음, 리다이렉트된 stdio): Ctrl+C·전체 화면 프로그램(edit, 대화형 프롬프트 일부) 불가. PowerShell은 줄마다 실행되고 프롬프트가 없어 Console이 `PS> <입력>`을 직접 표시. Console 출력은 최근 200,000자만 유지, ↑/↓로 입력 기록.
+- 감사(fail-closed): `terminal.open`(shell), `terminal.input`(**입력 전문**). 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 `TerminalExit{error=audit_unavailable}` / `TerminalOutput`(안내 문구)로 응답. 출력은 기록하지 않음.
+- 터미널 메시지는 TERMINAL 세션에서만 중계(다른 세션에서 보낸 4xx는 relay가 버림 → control 권한만 있는 사용자가 파일 세션으로 셸에 닿을 수 없음).
+- 세션이 끝나면(창 닫기·SessionEnd·Agent 연결 끊김) Agent가 셸 프로세스 트리를 종료. 한계: Agent 서비스가 비정상 종료되면 셸이 남을 수 있음(Job object로 보완 가능). 터미널 세션도 활성 세션이라 그동안 자동 업데이트 설치가 미뤄짐. 현장 PC에 접속 배너는 뜨지 않음(사용자 화면과 무관한 SYSTEM 세션).
+
 ### 자동 업데이트 (AG-06)
 릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고, 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
 
@@ -204,7 +213,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 시작 시 이전 실행에서 열린 채 남은 `Sessions` 행(`EndedAt` NULL)을 `server_restart`로 닫고 감사 `session.end`를 기록.
 
 ## 감사 action 목록
-`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.upload`, `file.download`, `file.complete`, `file.op`, `session.mode_change`, `device.hwid_missing`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.revoke`, `device.conflict`.
+`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.upload`, `file.download`, `file.complete`, `file.op`, `terminal.open`, `terminal.input`, `session.mode_change`, `device.hwid_missing`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.revoke`, `device.conflict`.
 
 ## Agent 로컬 파일
 - `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.

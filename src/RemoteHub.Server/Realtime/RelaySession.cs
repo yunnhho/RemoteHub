@@ -93,12 +93,14 @@ public static class SessionPolicy
     }
 
     /// <summary>Null when the request is allowed for <paramref name="level"/>, else an error code.</summary>
-    public static string? Check(SessionKind kind, SessionMode mode, Security.AccessLevel level)
+    /// <param name="isAdmin">Terminal sessions (a SYSTEM shell) are for the Admin role only.</param>
+    public static string? Check(SessionKind kind, SessionMode mode, Security.AccessLevel level, bool isAdmin)
     {
-        if (kind is not (SessionKind.Stream or SessionKind.File) || mode is not (SessionMode.Control or SessionMode.View))
+        if (kind is not (SessionKind.Stream or SessionKind.File or SessionKind.Terminal) || mode is not (SessionMode.Control or SessionMode.View))
             return "invalid_request";
         if (level == Security.AccessLevel.None) return "forbidden";
-        if (kind == SessionKind.File && mode != SessionMode.Control) return "invalid_request";
+        if (kind is SessionKind.File or SessionKind.Terminal && mode != SessionMode.Control) return "invalid_request";
+        if (kind == SessionKind.Terminal && !isAdmin) return "forbidden";
         return mode == SessionMode.Control && level != Security.AccessLevel.Control ? "forbidden" : null;
     }
 }

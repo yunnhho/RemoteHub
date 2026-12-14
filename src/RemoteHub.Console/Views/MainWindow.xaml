@@ -81,6 +81,7 @@
                         <StackPanel DockPanel.Dock="Right" Width="120">
                             <Button Content="썸네일 새로고침" Command="{Binding RefreshThumbnailsCommand}"/>
                             <Button Content="파일 전송" Command="{Binding OpenFilesCommand}"/>
+                            <Button Content="터미널" Command="{Binding OpenTerminalCommand}" Visibility="{Binding IsAdmin, Converter={StaticResource B2V}}"/>
                             <Button Content="재부팅" Command="{Binding RebootCommand}"/>
                             <Button Content="로그오프" Command="{Binding LogoffCommand}"/>
                             <ProgressBar IsIndeterminate="True" Height="4" Margin="2,8"

@@ -36,6 +36,8 @@ internal sealed class FakeWindows : IWindowService
 
     public void OpenViewer(AppSession session, DeviceRow device, SessionMode mode, int monitor) => Viewers.Add((device.Id, mode, monitor));
     public void OpenFiles(AppSession session, DeviceRow device) => Files.Add(device.Id);
+    public List<string> Terminals = new();
+    public void OpenTerminal(AppSession session, DeviceRow device) => Terminals.Add(device.Id);
     public void OpenAdmin(AppSession session) => AdminOpened++;
     public List<System.Collections.ObjectModel.ObservableCollection<DeviceRow>> Monitoring = new();
     public void OpenMonitoring(AppSession session, System.Collections.ObjectModel.ObservableCollection<DeviceRow> devices) => Monitoring.Add(devices);

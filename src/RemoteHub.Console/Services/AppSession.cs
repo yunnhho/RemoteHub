@@ -19,6 +19,7 @@ public interface IWindowService
 {
     void OpenViewer(AppSession session, Logic.DeviceRow device, SessionMode mode, int monitor);
     void OpenFiles(AppSession session, Logic.DeviceRow device);
+    void OpenTerminal(AppSession session, Logic.DeviceRow device);
     void OpenAdmin(AppSession session);
     void OpenMonitoring(AppSession session, System.Collections.ObjectModel.ObservableCollection<Logic.DeviceRow> devices);
 }

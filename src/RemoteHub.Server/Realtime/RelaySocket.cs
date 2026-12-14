@@ -96,7 +96,7 @@ public static class RelaySocket
             {
                 if (!await audit.TryWriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail))
                 {
-                    await conn.SendAsync(Channel.File, refusal.Type, refusal.Message, s.Id.ToString(), cts.Token);
+                    await conn.SendAsync(s.Kind == SessionKind.Terminal ? Channel.Terminal : Channel.File, refusal.Type, refusal.Message, s.Id.ToString(), cts.Token);
                     continue;
                 }
             }

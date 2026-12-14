@@ -210,6 +210,17 @@ public sealed partial class MainViewModel : ObservableObject
         _windows.OpenFiles(_session, dev);
     }
 
+    /// <summary>SYSTEM shell on the PC: Admin role only (the server enforces it too).</summary>
+    [RelayCommand]
+    private void OpenTerminal()
+    {
+        var dev = SelectedDevice;
+        if (dev == null) return;
+        if (!IsAdmin) { _dialogs.Error("터미널은 관리자(Admin)만 사용할 수 있습니다."); return; }
+        if (!dev.Online) { _dialogs.Error("장비가 오프라인입니다."); return; }
+        _windows.OpenTerminal(_session, dev);
+    }
+
     [RelayCommand]
     private Task RebootAsync() => PowerAsync(PowerAction.Reboot, "재부팅", "을(를) 재부팅하시겠습니까? 사용자가 저장하지 않은 작업은 사라집니다.");
 

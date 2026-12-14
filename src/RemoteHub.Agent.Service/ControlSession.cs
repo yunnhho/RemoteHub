@@ -11,7 +11,8 @@ namespace RemoteHub.Agent.Service
     {
         /// <summary>False when no user is logged on to the console.</summary>
         bool StartStream(SessionStart start);
-        void StartFileSession(SessionStart start);
+        /// <summary>FILE and TERMINAL: handled in the service itself over its own relay connection.</summary>
+        void StartRelaySession(SessionStart start);
         void EndSession(string sessionId);
         void Thumbnails(ThumbnailRequest request);
         void SendSas();
@@ -110,9 +111,9 @@ namespace RemoteHub.Agent.Service
         private async Task OnSessionStartAsync(SessionStart s, CancellationToken ct)
         {
             Log.Info("session start " + s.SessionId + " kind=" + s.Kind + " mode=" + s.Mode + " admin=" + s.AdminLogin);
-            if (s.Kind == SessionKind.File)
+            if (s.Kind == SessionKind.File || s.Kind == SessionKind.Terminal)
             {
-                _actions.StartFileSession(s);
+                _actions.StartRelaySession(s);
                 return;
             }
             if (s.Kind != SessionKind.Stream) return;
