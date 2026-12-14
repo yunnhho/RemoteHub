@@ -10,6 +10,9 @@
     </Window.Resources>
     <DockPanel>
         <Menu DockPanel.Dock="Top">
+            <MenuItem Header="보기">
+                <MenuItem Header="고객사별 모니터링..." Command="{Binding OpenMonitoringCommand}"/>
+            </MenuItem>
             <MenuItem Header="관리" Visibility="{Binding IsAdmin, Converter={StaticResource B2V}}">
                 <MenuItem Header="관리 창 열기..." Command="{Binding OpenAdminCommand}"/>
             </MenuItem>

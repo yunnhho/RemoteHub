@@ -377,6 +377,15 @@ public class MainViewModelTests
     }
 
     [Fact]
+    public async Task MonitoringMenu_OpensTheWall_WithTheLiveDeviceList()
+    {
+        var (h, vm) = await MakeAsync("User");
+        using var _ = h;
+        vm.OpenMonitoringCommand.Execute(null);
+        h.Windows.Monitoring.Should().ContainSingle().Which.Should().BeSameAs(vm.Devices);
+    }
+
+    [Fact]
     public async Task AdminMenu_OnlyForAdmins_AndLogoutRaisesEvent()
     {
         var (h, vm) = await MakeAsync();

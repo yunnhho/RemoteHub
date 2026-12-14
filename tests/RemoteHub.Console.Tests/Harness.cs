@@ -37,6 +37,8 @@ internal sealed class FakeWindows : IWindowService
     public void OpenViewer(AppSession session, DeviceRow device, SessionMode mode, int monitor) => Viewers.Add((device.Id, mode, monitor));
     public void OpenFiles(AppSession session, DeviceRow device) => Files.Add(device.Id);
     public void OpenAdmin(AppSession session) => AdminOpened++;
+    public List<System.Collections.ObjectModel.ObservableCollection<DeviceRow>> Monitoring = new();
+    public void OpenMonitoring(AppSession session, System.Collections.ObjectModel.ObservableCollection<DeviceRow> devices) => Monitoring.Add(devices);
 }
 
 /// <summary>Stands in for the server side of /ws/console.</summary>
@@ -49,6 +51,8 @@ internal sealed class FakeServer
         r => new SessionResponse { RequestId = r.RequestId, Ok = true, SessionId = "S" + Guid.NewGuid().ToString("N")[..6] };
     public bool PowerOk = true;
     public bool ThumbnailError;
+    /// <summary>When set, answers ThumbnailRequest instead of the default one-monitor result.</summary>
+    public Func<ThumbnailRequest, ThumbnailResult>? OnThumbnail;
 
     public FakeServer(EnvelopeConnection conn) => Conn = conn;
 
@@ -89,6 +93,7 @@ internal sealed class FakeServer
                 return Conn.SendAsync(MsgType.CommandResult, new CommandResult { RequestId = env.Unpack(SasRequest.Parser).RequestId, Ok = true }, ct);
             case MsgType.ThumbnailRequest:
                 var t = env.Unpack(ThumbnailRequest.Parser);
+                if (OnThumbnail != null) return Conn.SendAsync(MsgType.ThumbnailResult, OnThumbnail(t), ct);
                 var res = new ThumbnailResult { RequestId = t.RequestId, DeviceId = t.DeviceId };
                 if (ThumbnailError) res.Error = new Error { Code = "timeout" };
                 else res.Thumbnails.Add(new MonitorThumbnail { Index = 0, Width = 1920, Height = 1080, Jpeg = ByteString.CopyFrom(1, 2, 3) });

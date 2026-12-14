@@ -1,0 +1,67 @@
+<Window x:Class="RemoteHub.Console.Views.MonitoringWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="clr-namespace:RemoteHub.Console.Views"
+        xmlns:vm="clr-namespace:RemoteHub.Console.ViewModels"
+        Title="RemoteHub 고객사별 모니터링" Width="1440" Height="900" WindowStartupLocation="CenterScreen" Background="#111">
+    <Window.Resources>
+        <v:BytesToImageConverter x:Key="Bytes2Img"/>
+        <BooleanToVisibilityConverter x:Key="B2V"/>
+    </Window.Resources>
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Background="#F0F0F0">
+            <StackPanel Orientation="Horizontal" Margin="6">
+                <TextBlock Text="고객사" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ComboBox Width="220" ItemsSource="{Binding Customers}" SelectedItem="{Binding SelectedCustomer}" DisplayMemberPath="Name"/>
+                <Button Content="◀ 이전" Margin="12,0,0,0" Padding="10,2" Command="{Binding PrevPageCommand}"/>
+                <TextBlock Text="{Binding PageText}" VerticalAlignment="Center" Margin="10,0" MinWidth="50" TextAlignment="Center" FontWeight="Bold"/>
+                <Button Content="다음 ▶" Padding="10,2" Command="{Binding NextPageCommand}"/>
+                <TextBlock Text="화면 갱신" VerticalAlignment="Center" Margin="18,0,6,0"/>
+                <ComboBox Width="70" ItemsSource="{x:Static vm:MonitoringViewModel.RefreshChoices}" SelectedItem="{Binding RefreshSeconds}" ItemStringFormat="{}{0}초"/>
+                <CheckBox Content="자동 넘김" VerticalAlignment="Center" Margin="18,0,6,0" IsChecked="{Binding AutoRotate}"/>
+                <ComboBox Width="70" ItemsSource="{x:Static vm:MonitoringViewModel.RotateChoices}" SelectedItem="{Binding RotateSeconds}" ItemStringFormat="{}{0}초"
+                          IsEnabled="{Binding AutoRotate}"/>
+            </StackPanel>
+            <TextBlock Text="타일을 더블클릭하면 보기 모드로 접속합니다" Foreground="#666" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="6,0,10,0"/>
+        </DockPanel>
+        <ItemsControl ItemsSource="{Binding Tiles}" Margin="4">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><UniformGrid Rows="3" Columns="3"/></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Margin="4" Background="#1E1E1E" BorderBrush="#444" BorderThickness="1" Cursor="Hand"
+                            MouseLeftButtonDown="OnTileMouseDown" ToolTip="{Binding Device.IpText}">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Background="#2A2A2A">
+                                <TextBlock DockPanel.Dock="Right" Foreground="#AAA" Margin="6,2" Text="{Binding UpdatedText}"/>
+                                <TextBlock Foreground="White" Margin="6,2" TextTrimming="CharacterEllipsis">
+                                    <Run Text="{Binding Device.Name, Mode=OneWay}" FontWeight="Bold"/>
+                                    <Run Text="{Binding Device.SiteName, Mode=OneWay}" Foreground="#AAA"/>
+                                    <Run Text="{Binding Device.Line, Mode=OneWay}" Foreground="#AAA"/>
+                                </TextBlock>
+                            </DockPanel>
+                            <TextBlock DockPanel.Dock="Bottom" Foreground="#FF9C5C" Margin="6,2" Text="{Binding ErrorText}" TextTrimming="CharacterEllipsis"/>
+                            <Grid>
+                                <Image Source="{Binding Jpeg, Converter={StaticResource Bytes2Img}}" Stretch="Uniform"/>
+                                <Border Background="#C0101010">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Device.Online}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="오프라인" Foreground="#BBB" FontSize="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </DockPanel>
+</Window>
