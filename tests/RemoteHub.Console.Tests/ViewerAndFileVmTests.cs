@@ -211,6 +211,7 @@ public class ViewerViewModelTests
         await vm.ToggleModeCommand.ExecuteAsync(null);
         vm.IsControl.Should().BeTrue();
         vm.ModeButtonText.Should().Contain("보기");
+        vm.BannerText.Should().Be("원격 접속 중 – admin (제어)"); // same text as the Agent banner it lies over
         var modes = h.Server.Snapshot().Where(e => e.Type == MsgType.SessionRequest).Select(e => e.Unpack(SessionRequest.Parser).Mode).ToList();
         modes.Should().Equal(SessionMode.View, SessionMode.Control);
         h.Agents.Should().HaveCount(2);

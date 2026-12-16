@@ -34,9 +34,9 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private string _statsText = "";
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(Title)), NotifyPropertyChangedFor(nameof(ModeButtonText))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Title)), NotifyPropertyChangedFor(nameof(ModeButtonText)), NotifyPropertyChangedFor(nameof(BannerText))]
     private bool _isControl;
-    [ObservableProperty] private bool _isConnected;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(BannerText))] private bool _isConnected;
     /// <summary>The server switched this control session to view after 15 min without input: offer "제어 다시 얻기".</summary>
     [ObservableProperty] private bool _canRegainControl;
     [ObservableProperty] private bool _fitToWindow = true;
@@ -44,6 +44,8 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private MonitorInfo? _selectedMonitor;
 
     public string Title => _device.Name + (IsControl ? " - 제어" : " - 보기");
+    /// <summary>Full screen bar. While connected it must equal the Agent banner (HelperOptions.BannerFor), which it lies over.</summary>
+    public string BannerText => IsConnected ? "원격 접속 중 – " + _session.Login + (IsControl ? " (제어)" : " (보기)") : _device.Name + " – 연결 안 됨";
     public bool CanSwitchToControl => _device.CanControl;
     public string ModeButtonText => IsControl ? "보기 모드로 전환" : "제어 모드로 전환";
     public FrameBuffer? Buffer => _viewer?.Buffer;

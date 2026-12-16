@@ -15,7 +15,7 @@
                         ToolTip="입력이 없어 보기 모드로 바뀐 세션의 제어를 다시 얻습니다."/>
                 <Separator/>
                 <ToggleButton Content="창에 맞춤" IsChecked="{Binding FitToWindow}" ToolTip="해제하면 1:1 크기로 표시"/>
-                <Button Content="전체화면" Click="OnToggleFullScreen" ToolTip="화면 위쪽 가운데 막대에서 취소할 수 있습니다."/>
+                <Button Content="전체화면" Click="OnToggleFullScreen" ToolTip="Ctrl+Alt+Enter로 켜고 끕니다. 제어 중에도 됩니다."/>
                 <Separator/>
                 <TextBlock Text="모니터" VerticalAlignment="Center" Margin="4,0"/>
                 <ComboBox Width="150" ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}">
@@ -57,26 +57,50 @@
                        MouseMove="OnMouseMove" MouseDown="OnMouseDown" MouseUp="OnMouseUp" MouseWheel="OnMouseWheel"
                        MouseLeftButtonDown="OnFocusScreen" FocusVisualStyle="{x:Null}"/>
             </ScrollViewer>
-            <!-- full screen only: a thin handle at the top edge that opens into the bar (like Remote Desktop) -->
+            <!-- Full screen only, always shown. Same text, colour and place (top centre) as the Agent banner, which is topmost:
+                 it covers the banner in the remote picture, and when this PC itself is viewed the real banner lands on the middle cell.
+                 The equal side columns keep that cell centred, so the buttons are never under the banner. -->
             <Border x:Name="FullScreenBar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
-                    MinWidth="160" MinHeight="5" Background="#E62D2D30" BorderBrush="#808080" BorderThickness="1,0,1,1" CornerRadius="0,0,4,4"
-                    MouseEnter="OnBarMouseEnter" MouseLeave="OnBarMouseLeave">
-                <StackPanel x:Name="FullScreenBarContent" Orientation="Horizontal" Margin="8,1">
-                    <StackPanel.Resources>
-                        <Style TargetType="Button">
-                            <Setter Property="Focusable" Value="False"/>
-                            <Setter Property="Padding" Value="8,1"/>
-                            <Setter Property="Margin" Value="2,0"/>
-                        </Style>
-                    </StackPanel.Resources>
-                    <TextBlock Text="{Binding Title}" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
-                    <TextBlock Text="{Binding StatusText}" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="10,0"/>
-                    <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" FontWeight="Bold"
-                            Visibility="{Binding CanRegainControl, Converter={StaticResource B2V}}"/>
-                    <Button Content="전체화면 취소" Click="OnToggleFullScreen"/>
-                    <Button Content="최소화" Click="OnMinimize"/>
-                    <Button Content="창 닫기" Click="OnCloseWindow"/>
-                </StackPanel>
+                    Background="#C81E1E" CornerRadius="0,0,4,4" TextElement.Foreground="White">
+                <Grid Grid.IsSharedSizeScope="True">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="Side"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="Side"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock ToolTip="{Binding StatusText}" MaxWidth="320" TextTrimming="CharacterEllipsis"
+                               Margin="12,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Run Text="{Binding Title, Mode=OneWay}" FontWeight="Bold"/><Run Text="  "/><Run Text="{Binding StatusText, Mode=OneWay}"/>
+                    </TextBlock>
+                    <TextBlock Grid.Column="1" Text="{Binding BannerText}" FontFamily="Malgun Gothic" FontSize="13.333" FontWeight="Bold"
+                               Margin="28,4" VerticalAlignment="Top"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="4">
+                        <StackPanel.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="Focusable" Value="False"/>
+                                <Setter Property="FontSize" Value="14"/>
+                                <Setter Property="Padding" Value="12,4"/>
+                                <Setter Property="Margin" Value="2,0"/>
+                            </Style>
+                        </StackPanel.Resources>
+                        <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" FontWeight="Bold"
+                                Visibility="{Binding CanRegainControl, Converter={StaticResource B2V}}"/>
+                        <Button Content="{Binding ModeButtonText}" Command="{Binding ToggleModeCommand}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding CanRegainControl}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Content="전체화면 취소" Click="OnToggleFullScreen" ToolTip="Ctrl+Alt+Enter"/>
+                        <Button Content="최소화" Click="OnMinimize"/>
+                        <Button Content="창 닫기" Click="OnCloseWindow"/>
+                    </StackPanel>
+                </Grid>
             </Border>
         </Grid>
     </DockPanel>
