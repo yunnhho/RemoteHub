@@ -19,6 +19,9 @@ public partial class ViewerWindow : Window
     private WriteableBitmap? _bitmap;
     private PixelRect _dirty;
     private bool _renderQueued;
+    private readonly DispatcherTimer _barTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private bool _fullScreen;
+    private WindowState _stateBeforeFullScreen;
 
     public ViewerWindow(ViewerViewModel vm)
     {
@@ -27,13 +30,19 @@ public partial class ViewerWindow : Window
         _vm.FrameApplied += OnFrameApplied;
         _vm.ApplyClipboardText += OnApplyClipboard;
         _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(ViewerViewModel.FitToWindow)) ApplyFitMode(); };
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ViewerViewModel.StatusText) or nameof(ViewerViewModel.IsConnected) or nameof(ViewerViewModel.CanRegainControl))
+                Dispatcher.BeginInvoke(OpenBar);
+        };
+        _barTimer.Tick += (_, _) => CloseBar();
         _clipboardTimer.Tick += (_, _) => PollClipboard();
         _clipboardTimer.Start();
         Loaded += OnLoaded;
         Deactivated += (_, _) => _vm.ReleaseAllInput();
         Screen.LostKeyboardFocus += (_, _) => _vm.ReleaseAllInput();
         Closing += (_, _) => _vm.ReleaseAllInput();
-        Closed += (_, _) => { _clipboardTimer.Stop(); _vm.Dispose(); };
+        Closed += (_, _) => { _clipboardTimer.Stop(); _barTimer.Stop(); _vm.Dispose(); };
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -55,6 +64,41 @@ public partial class ViewerWindow : Window
         Screen.VerticalAlignment = fit ? VerticalAlignment.Stretch : VerticalAlignment.Top;
         Scroller.HorizontalScrollBarVisibility = fit ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
         Scroller.VerticalScrollBarVisibility = fit ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+    }
+
+    // ---- full screen ----
+    private void OnToggleFullScreen(object sender, RoutedEventArgs e)
+    {
+        _fullScreen = !_fullScreen;
+        if (_fullScreen) _stateBeforeFullScreen = WindowState;
+        WindowState = WindowState.Normal; // a window already maximized would keep leaving room for the taskbar
+        WindowStyle = _fullScreen ? WindowStyle.None : WindowStyle.SingleBorderWindow;
+        ResizeMode = _fullScreen ? ResizeMode.NoResize : ResizeMode.CanResize; // a resize border would push the edges off the screen
+        WindowState = _fullScreen ? WindowState.Maximized : _stateBeforeFullScreen;
+        TopTools.Visibility = BottomStatus.Visibility = _fullScreen ? Visibility.Collapsed : Visibility.Visible;
+        FullScreenBar.Visibility = _fullScreen ? Visibility.Visible : Visibility.Collapsed;
+        OpenBar();
+        Screen.Focus();
+    }
+
+    private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void OnCloseWindow(object sender, RoutedEventArgs e) => Close();
+    private void OnBarMouseEnter(object sender, MouseEventArgs e) => OpenBar();
+    private void OnBarMouseLeave(object sender, MouseEventArgs e) => OpenBar(); // restarts the countdown
+
+    private void OpenBar()
+    {
+        FullScreenBarContent.Visibility = Visibility.Visible;
+        _barTimer.Stop();
+        if (_fullScreen) _barTimer.Start();
+    }
+
+    /// <summary>Stays open while it has something to tell: the status bar is hidden in full screen.</summary>
+    private void CloseBar()
+    {
+        _barTimer.Stop();
+        if (FullScreenBar.IsMouseOver || !_vm.IsConnected || _vm.CanRegainControl) return;
+        FullScreenBarContent.Visibility = Visibility.Collapsed;
     }
 
     // ---- rendering (coalesced: one WritePixels per dispatcher pass) ----

@@ -7,7 +7,7 @@
         <BooleanToVisibilityConverter x:Key="B2V"/>
     </Window.Resources>
     <DockPanel>
-        <ToolBarTray DockPanel.Dock="Top">
+        <ToolBarTray x:Name="TopTools" DockPanel.Dock="Top">
             <ToolBar>
                 <Button Content="{Binding ModeButtonText}" Command="{Binding ToggleModeCommand}"/>
                 <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" Margin="4,0,0,0" FontWeight="Bold"
@@ -15,6 +15,7 @@
                         ToolTip="입력이 없어 보기 모드로 바뀐 세션의 제어를 다시 얻습니다."/>
                 <Separator/>
                 <ToggleButton Content="창에 맞춤" IsChecked="{Binding FitToWindow}" ToolTip="해제하면 1:1 크기로 표시"/>
+                <Button Content="전체화면" Click="OnToggleFullScreen" ToolTip="화면 위쪽 가운데 막대에서 취소할 수 있습니다."/>
                 <Separator/>
                 <TextBlock Text="모니터" VerticalAlignment="Center" Margin="4,0"/>
                 <ComboBox Width="150" ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}">
@@ -45,15 +46,38 @@
                 <Button Content="다시 연결" Command="{Binding ReconnectCommand}"/>
             </ToolBar>
         </ToolBarTray>
-        <StatusBar DockPanel.Dock="Bottom">
+        <StatusBar x:Name="BottomStatus" DockPanel.Dock="Bottom">
             <StatusBarItem><TextBlock Text="{Binding StatusText}" FontWeight="Bold"/></StatusBarItem>
             <Separator/>
             <StatusBarItem><TextBlock Text="{Binding StatsText}"/></StatusBarItem>
         </StatusBar>
-        <ScrollViewer x:Name="Scroller" Background="#1E1E1E" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
-            <Image x:Name="Screen" Focusable="True" Stretch="Uniform" RenderOptions.BitmapScalingMode="LowQuality"
-                   MouseMove="OnMouseMove" MouseDown="OnMouseDown" MouseUp="OnMouseUp" MouseWheel="OnMouseWheel"
-                   MouseLeftButtonDown="OnFocusScreen" FocusVisualStyle="{x:Null}"/>
-        </ScrollViewer>
+        <Grid>
+            <ScrollViewer x:Name="Scroller" Background="#1E1E1E" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
+                <Image x:Name="Screen" Focusable="True" Stretch="Uniform" RenderOptions.BitmapScalingMode="LowQuality"
+                       MouseMove="OnMouseMove" MouseDown="OnMouseDown" MouseUp="OnMouseUp" MouseWheel="OnMouseWheel"
+                       MouseLeftButtonDown="OnFocusScreen" FocusVisualStyle="{x:Null}"/>
+            </ScrollViewer>
+            <!-- full screen only: a thin handle at the top edge that opens into the bar (like Remote Desktop) -->
+            <Border x:Name="FullScreenBar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
+                    MinWidth="160" MinHeight="5" Background="#E62D2D30" BorderBrush="#808080" BorderThickness="1,0,1,1" CornerRadius="0,0,4,4"
+                    MouseEnter="OnBarMouseEnter" MouseLeave="OnBarMouseLeave">
+                <StackPanel x:Name="FullScreenBarContent" Orientation="Horizontal" Margin="8,1">
+                    <StackPanel.Resources>
+                        <Style TargetType="Button">
+                            <Setter Property="Focusable" Value="False"/>
+                            <Setter Property="Padding" Value="8,1"/>
+                            <Setter Property="Margin" Value="2,0"/>
+                        </Style>
+                    </StackPanel.Resources>
+                    <TextBlock Text="{Binding Title}" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding StatusText}" Foreground="#CCCCCC" VerticalAlignment="Center" Margin="10,0"/>
+                    <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" FontWeight="Bold"
+                            Visibility="{Binding CanRegainControl, Converter={StaticResource B2V}}"/>
+                    <Button Content="전체화면 취소" Click="OnToggleFullScreen"/>
+                    <Button Content="최소화" Click="OnMinimize"/>
+                    <Button Content="창 닫기" Click="OnCloseWindow"/>
+                </StackPanel>
+            </Border>
+        </Grid>
     </DockPanel>
 </Window>
