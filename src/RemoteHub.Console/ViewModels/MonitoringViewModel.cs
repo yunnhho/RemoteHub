@@ -185,8 +185,12 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
         var id = tile.Device.Id;
         // A request of a page we already left (cancelled, finishing on another thread) must not block the new one.
         var mine = KeyValuePair.Create(id, ct);
-        if (!_inFlight.TryAdd(id, ct) && !(_inFlight.TryGetValue(id, out var other) && other.IsCancellationRequested
-                                            && _inFlight.TryUpdate(id, ct, other))) return;
+        while (!_inFlight.TryAdd(id, ct)) // loop: the old request may finish between the calls
+        {
+            if (!_inFlight.TryGetValue(id, out var other)) continue;
+            if (!other.IsCancellationRequested) return;
+            _inFlight.TryRemove(KeyValuePair.Create(id, other));
+        }
         string error;
         try
         {

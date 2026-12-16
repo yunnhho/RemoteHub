@@ -248,9 +248,10 @@ namespace RemoteHub.Protocol.Transport
             await _sendLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await _stream.WriteAsync(header, 0, h, ct).ConfigureAwait(false);
-                await _stream.WriteAsync(masked, 0, len, ct).ConfigureAwait(false);
-                await _stream.FlushAsync(ct).ConfigureAwait(false);
+                // Not cancellable once started: half a frame would break the connection for every later message. Dispose aborts it.
+                await _stream.WriteAsync(header, 0, h, CancellationToken.None).ConfigureAwait(false);
+                await _stream.WriteAsync(masked, 0, len, CancellationToken.None).ConfigureAwait(false);
+                await _stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             }
             finally { _sendLock.Release(); }
         }
