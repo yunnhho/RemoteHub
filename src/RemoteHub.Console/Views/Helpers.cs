@@ -5,7 +5,9 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
+using RemoteHub.Console.ViewModels;
 
 namespace RemoteHub.Console.Views;
 
@@ -38,6 +40,24 @@ public sealed class OnlineTextConverter : IValueConverter
         value is true ? "● 온라인" : "○ 오프라인";
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+[ExcludeFromCodeCoverage]
+public sealed class PermissionLabelConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => AdminViewModel.Label(value as string ?? "");
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
+/// <summary>[PermissionDto, AdminViewModel] → name of the customer or site.</summary>
+[ExcludeFromCodeCoverage]
+public sealed class PermissionTargetConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
+        values is [PermissionDto p, AdminViewModel vm] ? vm.DescribeTarget(p) : "";
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
 
 [ExcludeFromCodeCoverage]

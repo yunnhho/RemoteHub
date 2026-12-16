@@ -77,7 +77,7 @@ public static class AdminOrgEndpoints
     {
         var c = await db.Customers.FindAsync(id);
         if (c is null) return Api.NotFound();
-        if (await db.Sites.AnyAsync(s => s.CustomerId == id)) return Api.Conflict("has_children", "사이트가 남아 있어 삭제할 수 없습니다.");
+        if (await db.Sites.AnyAsync(s => s.CustomerId == id)) return Api.Conflict("has_children", "현장이 남아 있어 삭제할 수 없습니다.");
         db.Customers.Remove(c);
         if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.customer.delete", null, () => new { c.Id, c.Name },
                 () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync()) is { } err)

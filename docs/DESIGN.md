@@ -143,7 +143,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
    - 장비 오프라인: Agent 제어 연결이 끊긴 채 30초(heartbeat timeout)가 지나면 그 장비의 모든 세션을 `agent_offline`으로 종료(짧은 재연결은 세션 유지).
    - 감사 실패: `session.start`를 못 쓰면 세션을 열지 않고 `audit_unavailable`.
 7. Helper: 시작 시 `MonitorList`, 이후 `Frame`. 커서는 프레임에 그려 넣음(별도 메시지 없음). 첫 프레임과 `request_key_frame`/모니터 전환 시 key frame.
-8. 권한 회수: 권한·역할 변경, 사용자 비활성화, 장비의 사이트 이동, 사이트의 고객사 이동 직후 서버가 진행 중인 세션을 다시 판정해 더 이상 허용되지 않는 세션(FILE 포함)을 `revoked`로 종료. 세션을 연 관리자 토큰이 로그아웃·비밀번호 변경·만료(Console 없이 10분 미사용)로 무효가 되면 5초 주기 정리에서 `revoked`로 종료(만료도 `timeout`이 아닌 `revoked`).
+8. 권한 회수: 권한·역할 변경, 사용자 비활성화, 장비의 현장 이동, 현장의 고객사 이동 직후 서버가 진행 중인 세션을 다시 판정해 더 이상 허용되지 않는 세션(FILE 포함)을 `revoked`로 종료. 세션을 연 관리자 토큰이 로그아웃·비밀번호 변경·만료(Console 없이 10분 미사용)로 무효가 되면 5초 주기 정리에서 `revoked`로 종료(만료도 `timeout`이 아닌 `revoked`).
 
 ### 특수키·전원 (CO-04, CO-06)
 - Win, Alt+Tab 등은 Console이 `KeyEvent` 시퀀스로 보냄. Ctrl+Alt+Del은 Control `SasRequest` → 서버(control 권한 검사, 감사 `device.sas`) → Agent 서비스가 `SendSAS(FALSE)` (설치 시 `SoftwareSASGeneration=1` 정책 레지스트리 설정).
@@ -155,7 +155,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 ### 썸네일 (CO-02)
 Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급해 Agent에 전달 → 서비스가 Helper를 `--thumbnails --server --pin --token --request <id> --max-width <n> --proxy <url|"">`로 실행(썸네일 Helper는 동시에 1개만: 실행 중이면 새 요청은 로그만 남기고 버림 → 서버 20초 timeout) → Helper가 모니터별 JPEG를 `/api/agent/thumbnails`로 POST → 서버가 요청한 Console에 `ThumbnailResult` push. 20초 안에 안 오면 서버가 error로 응답. 장비당 진행 중인 Agent 요청은 1개뿐: 그 사이 들어온 요청(다른 Console 포함)은 Agent로 보내지 않고 같은 결과를 각자의 `request_id`로 받음(`max_width`는 첫 요청 값).
 
-**고객사별 모니터링 화면** (Console 메뉴 보기 > 고객사별 모니터링): 고객사 하나의 PC를 사이트·라인·이름 순으로 3x3(9대) 페이지로 나눠 주 모니터 썸네일을 띄움. 위 썸네일 요청을 그대로 쓰며(서버 변경 없음, 스트림 세션·감사 행 없음) **보이는 페이지의 온라인 PC만** 갱신 주기(10/30/60초, 기본 30초)마다 요청하고 `max_width=640`. 자동 넘김(15/30/60초, 기본 꺼짐)을 켜면 페이지를 순환하며 넘어갈 때마다 그 페이지를 바로 갱신. 지난 썸네일은 Console 메모리에 남겨 페이지를 다시 열 때 먼저 보여 주고, 요청 실패 시에도 마지막 화면 유지 + 타일 아래 오류 표시. PC당 요청은 한 번에 1개(응답 대기 중이면 건너뜀), 페이지를 떠나면 그 페이지 요청은 취소. 장비 목록이 다시 불러와져도 고객사·페이지 유지(다시 요청하지 않음), 새로 보이거나 다시 켜진 PC는 다음 1초 틱에 요청. 오프라인 PC는 자리를 지킨 채 "오프라인" 표시, 타일 더블클릭 = 주 모니터 보기 접속. 현장 PC 부하: 갱신 1회 = Helper 1회 실행(약 2~3초)이므로 30초 주기면 PC당 분당 2회.
+**고객사별 모니터링 화면** (Console 메뉴 보기 > 고객사별 모니터링): 고객사 하나의 PC를 현장·라인·이름 순으로 3x3(9대) 페이지로 나눠 주 모니터 썸네일을 띄움. 위 썸네일 요청을 그대로 쓰며(서버 변경 없음, 스트림 세션·감사 행 없음) **보이는 페이지의 온라인 PC만** 갱신 주기(10/30/60초, 기본 30초)마다 요청하고 `max_width=640`. 자동 넘김(15/30/60초, 기본 꺼짐)을 켜면 페이지를 순환하며 넘어갈 때마다 그 페이지를 바로 갱신. 지난 썸네일은 Console 메모리에 남겨 페이지를 다시 열 때 먼저 보여 주고, 요청 실패 시에도 마지막 화면 유지 + 타일 아래 오류 표시. PC당 요청은 한 번에 1개(응답 대기 중이면 건너뜀), 페이지를 떠나면 그 페이지 요청은 취소. 장비 목록이 다시 불러와져도 고객사·페이지 유지(다시 요청하지 않음), 새로 보이거나 다시 켜진 PC는 다음 1초 틱에 요청. 오프라인 PC는 자리를 지킨 채 "오프라인" 표시, 타일 더블클릭 = 주 모니터 보기 접속. 현장 PC 부하: 갱신 1회 = Helper 1회 실행(약 2~3초)이므로 30초 주기면 PC당 분당 2회.
 
 ### 파일 (FT-01, FT-02, SV-06)
 - `SessionRequest{kind=FILE, mode=CONTROL}` (control 권한 필요) → Agent 서비스가 직접 `/ws/relay`에 Session 토큰으로 연결 (서비스 = SYSTEM 권한으로 파일 처리).

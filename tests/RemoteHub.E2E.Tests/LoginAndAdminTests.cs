@@ -173,7 +173,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         await TestUtil.Eventually(() => vm.Permissions.Count == 2, "permissions reload");
         vm.Permissions.Should().ContainEquivalentOf(new PermissionDto { Scope = "site", ScopeId = site.Id, Level = "control" });
         vm.Permissions.Should().ContainEquivalentOf(new PermissionDto { Scope = "customer", ScopeId = cust.Id, Level = "view" });
-        vm.DescribeTarget(vm.Permissions.First(p => p.Scope == "site")).Should().Be(site.Name);
+        vm.DescribeTarget(vm.Permissions.First(p => p.Scope == "site")).Should().Be(cust.Name + " / " + site.Name);
 
         // ---- releases ----
         var pkg = Path.Combine(server.WorkDir, "agent.msi");
