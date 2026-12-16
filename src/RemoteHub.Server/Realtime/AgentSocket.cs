@@ -102,7 +102,7 @@ public static class AgentSocket
                         if (!updateOffered && presence.Get(id) is { } state)
                         {
                             updateOffered = true;
-                            await push.OfferAfterConnectAsync(state);
+                            await push.OfferLatestAsync(state);
                         }
                         if (pushNow) notifier.DeviceChanged(id);
                         break;

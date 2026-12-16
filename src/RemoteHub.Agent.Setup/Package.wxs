@@ -37,19 +37,6 @@
     <Launch Condition="Installed OR (NETFX_RELEASE &gt;= &quot;#528040&quot;) OR (NETFX_RELEASE32 &gt;= &quot;#528040&quot;)"
             Message=".NET Framework 4.8 이상이 필요합니다. 먼저 .NET Framework 4.8을 설치하세요. (Windows 7은 SHA-2 코드 서명 업데이트 KB4474419 및 KB4490628을 먼저 설치해야 .NET Framework 4.8 설치 프로그램이 동작합니다.)" />
 
-    <!-- Embedded write filter (FBWF/EWF): warn only; never blocks. -->
-    <Property Id="FBWF_START">
-      <RegistrySearch Id="FbwfStart" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\fbwf" Name="Start" Type="raw" Bitness="always64" />
-    </Property>
-    <Property Id="EWF_START">
-      <RegistrySearch Id="EwfStart" Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\ewf" Name="Start" Type="raw" Bitness="always64" />
-    </Property>
-    <!-- Start 0..2 = boot/system/auto (enabled); 3 = manual, 4 = disabled. Log only (no UI): MSI log shows the warning, install continues. -->
-    <InstallExecuteSequence>
-      <Custom Action="WriteFilterWarningCmd" After="AppSearch" Condition="NOT Installed AND (FBWF_START = &quot;#0&quot; OR FBWF_START = &quot;#1&quot; OR FBWF_START = &quot;#2&quot; OR EWF_START = &quot;#0&quot; OR EWF_START = &quot;#1&quot; OR EWF_START = &quot;#2&quot;)" />
-      <Custom Action="WriteFilterWarning" After="WriteFilterWarningCmd" Condition="NOT Installed AND (FBWF_START = &quot;#0&quot; OR FBWF_START = &quot;#1&quot; OR FBWF_START = &quot;#2&quot; OR EWF_START = &quot;#0&quot; OR EWF_START = &quot;#1&quot; OR EWF_START = &quot;#2&quot;)" />
-    </InstallExecuteSequence>
-
     <Feature Id="Main" Title="RemoteHub Agent" Level="1">
       <ComponentGroupRef Id="AgentFiles" />
       <ComponentRef Id="DataDirComponent" />
@@ -123,10 +110,4 @@
       <Error Id="1722" Message="작업이 실패했습니다. 제거 중이라면 제거 암호가 없거나 올바르지 않은 것입니다. msiexec /x 에 UNINSTALL_PASSWORD=암호 를 지정하세요. (관리자 권한 필요) 세부 정보: [2] [3]" />
     </UI>
   </Package>
-
-  <Fragment>
-    <CustomAction Id="WriteFilterWarningCmd" Property="WixQuietExecCmdLine" Execute="immediate" Return="check"
-                  Value="&quot;[SystemFolder]cmd.exe&quot; /c echo WARNING: write filter (FBWF/EWF) is enabled. Exclude the RemoteHub Agent install folder and %ProgramData%\RemoteHub from the filter." />
-    <CustomAction Id="WriteFilterWarning" BinaryRef="Wix4UtilCA_X86" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
-  </Fragment>
 </Wix>

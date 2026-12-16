@@ -21,8 +21,8 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         _session = server.Session();
         var api = _session.Api;
         var c = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = E2EServer.Unique("ac") });
-        var s = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = Json.IdValue(c.Id), name = E2EServer.Unique("as") });
-        var code = await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId = Json.IdValue(s.Id), expiresHours = 1 });
+        var s = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = E2EServer.Unique("as") });
+        var code = await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId = s.Id, expiresHours = 1 });
 
         _agent = new FakeAgent(server.BaseUrl, server.Pin);
         await _agent.EnrollAsync(code.Code!, E2EServer.Unique("PC"), "Windows 10 Pro");

@@ -9,7 +9,7 @@ using RemoteHub.Protocol;
 
 namespace RemoteHub.Console.ViewModels;
 
-public sealed record CustomerItem(string Id, string Name);
+public sealed record CustomerItem(int Id, string Name);
 
 /// <summary>One cell of the monitoring wall: a PC and its primary monitor's last thumbnail.</summary>
 public sealed partial class MonitoringTile : ObservableObject
@@ -47,7 +47,7 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
     private readonly ConcurrentDictionary<string, CancellationToken> _inFlight = new(); // device id → page generation asking
     private CancellationTokenSource _pageCts = new();
     private List<DeviceRow> _customerDevices = new();
-    private string? _customerId;     // survives the list being cleared and refilled (MainViewModel.LoadAsync)
+    private int? _customerId;        // survives the list being cleared and refilled (MainViewModel.LoadAsync)
     private int _sinceRefresh, _sinceRotate;
     private int _wantedPage;          // PageIndex can be clamped while a reload is half done; this is what the user chose
 

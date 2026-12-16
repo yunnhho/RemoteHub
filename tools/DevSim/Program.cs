@@ -1,4 +1,4 @@
-// Dev-only test bed against the local dev server (https://localhost:8443, DB RemoteHub_Dev). See docs/TESTING.md.
+// Dev-only test bed against the local dev server (https://localhost:8443, DB RemoteHub_Dev).
 //  1. Seeds the test Admin "tester" with a fixed password (directly in the dev DB).
 //  2. Creates 3 customers / 5 sites and 20 fake PCs (2 stay offline) that heartbeat and answer thumbnail requests.
 //  3. Enrolls and runs this PC's real Agent (--console) so view/control/files can be tried on a real screen.
@@ -128,11 +128,11 @@ async Task<ApiClient> LoginAsync()
     return api;
 }
 
-async Task<Dictionary<(string Customer, string Site), string>> EnsureSitesAsync(ApiClient api)
+async Task<Dictionary<(string Customer, string Site), int>> EnsureSitesAsync(ApiClient api)
 {
     var customers = await api.GetAsync<List<NamedItem>>("api/admin/customers");
     var sites = await api.GetAsync<List<SiteItem>>("api/admin/sites");
-    var result = new Dictionary<(string Customer, string Site), string>();
+    var result = new Dictionary<(string Customer, string Site), int>();
     foreach (var (customerName, siteName) in pcs.Select(p => (p.Customer, p.Site)).Distinct())
     {
         var c = customers.FirstOrDefault(x => x.Name == customerName);
@@ -140,7 +140,7 @@ async Task<Dictionary<(string Customer, string Site), string>> EnsureSitesAsync(
         var s = sites.FirstOrDefault(x => x.CustomerId == c.Id && x.Name == siteName);
         if (s is null)
         {
-            var created = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = Json.IdValue(c.Id), name = siteName });
+            var created = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = siteName });
             sites.Add(s = new SiteItem { Id = created.Id, CustomerId = c.Id, Name = siteName });
         }
         result[(customerName, siteName)] = s.Id;
@@ -149,10 +149,10 @@ async Task<Dictionary<(string Customer, string Site), string>> EnsureSitesAsync(
     return result;
 }
 
-async Task<string> EnrollCodeAsync(ApiClient api, string siteId) =>
-    (await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId = Json.IdValue(siteId), expiresHours = 1 })).Code!;
+async Task<string> EnrollCodeAsync(ApiClient api, int siteId) =>
+    (await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId, expiresHours = 1 })).Code!;
 
-async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dictionary<(string, string), string> sites)
+async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dictionary<(string, string), int> sites)
 {
     var state = File.Exists(statePath)
         ? JsonSerializer.Deserialize<Dictionary<string, Identity>>(File.ReadAllText(statePath))!
@@ -179,7 +179,7 @@ async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dicti
     return state;
 }
 
-async Task<Process> StartRealAgentAsync(ApiClient api, string siteId)
+async Task<Process> StartRealAgentAsync(ApiClient api, int siteId)
 {
     Directory.CreateDirectory(agentDataDir);
     var enrolled = File.Exists(Path.Combine(agentDataDir, "device.dat"));
@@ -354,7 +354,7 @@ record Identity(string DeviceId, string DeviceToken);
 
 sealed class SiteItem
 {
-    public string Id { get; set; } = "";
-    public string CustomerId { get; set; } = "";
+    public int Id { get; set; }
+    public int CustomerId { get; set; }
     public string Name { get; set; } = "";
 }

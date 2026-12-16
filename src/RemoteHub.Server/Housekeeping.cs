@@ -78,41 +78,13 @@ public sealed class Housekeeping(
     }
 
     /// <summary>
-    /// Persists last_seen and heartbeat facts (os, version, monitors) of devices seen since the last flush, as one
-    /// batched SaveChanges (EF groups the UPDATEs into few round trips instead of one per device).
+    /// Persists last_seen and heartbeat facts (os, version, monitors) of devices seen since the last flush. Rows deleted
+    /// meanwhile are skipped. ponytail: one UPDATE per device (50 a minute at most); batch them if the fleet grows.
     /// </summary>
     public async Task FlushLastSeenAsync()
     {
         var dirty = presence.TakeDirty();
         if (dirty.Count == 0) return;
-        await using var db = await dbFactory.CreateDbContextAsync();
-        foreach (var (id, lastSeen, hb) in dirty)
-        {
-            var d = new Device { Id = id };
-            db.Devices.Attach(d);
-            d.LastSeen = lastSeen;
-            d.Os = Clip(hb.Os, 300);
-            d.AgentVersion = Clip(hb.AgentVersion, 50);
-            d.MonitorsJson = ConsoleEndpoints.MonitorsToJson(hb.Monitors);
-            var entry = db.Entry(d); // mark explicitly: a value equal to the stub's default would otherwise be skipped
-            entry.Property(x => x.LastSeen).IsModified = true;
-            entry.Property(x => x.Os).IsModified = true;
-            entry.Property(x => x.AgentVersion).IsModified = true;
-            entry.Property(x => x.MonitorsJson).IsModified = true;
-        }
-        try
-        {
-            await db.SaveChangesAsync();
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            // A device was deleted since its heartbeat: the batch rolled back; write row by row, skipping missing ones.
-            await FlushOneByOneAsync(dirty);
-        }
-    }
-
-    private async Task FlushOneByOneAsync(List<(Guid Id, DateTimeOffset LastSeen, RemoteHub.Protocol.Heartbeat Heartbeat)> dirty)
-    {
         await using var db = await dbFactory.CreateDbContextAsync();
         foreach (var (id, lastSeen, hb) in dirty)
         {

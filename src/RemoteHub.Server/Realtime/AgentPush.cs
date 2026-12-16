@@ -37,12 +37,10 @@ public static class Rollout
 
 /// <summary>Server → agent pushes: AgentConfig (on connect / settings change) and UpdateAvailable.</summary>
 public sealed class AgentPush(
-    IDbContextFactory<AppDb> dbFactory, Presence presence, IConfiguration config, TimeProvider clock, IHostApplicationLifetime lifetime)
+    IDbContextFactory<AppDb> dbFactory, Presence presence, IConfiguration config)
 {
     public const string ProtectionHashKey = "AgentProtectionPasswordHash";
     public const int HeartbeatIntervalSec = 10;
-    /// <summary>Default for <c>Updates:SpreadSeconds</c>: release offers to all agents are spread over this window.</summary>
-    public const int DefaultUpdateSpreadSeconds = 600;
 
     public async Task<AgentConfig> BuildConfigAsync()
     {
@@ -70,7 +68,7 @@ public sealed class AgentPush(
 
     /// <summary>
     /// Sends the best release, unless a remote session is active (msiexec restarts the service and kills it):
-    /// <see cref="SessionManager"/> offers again via <see cref="OfferWhenIdleAsync"/> when the last session ends.
+    /// <see cref="SessionManager"/> offers again via <see cref="OfferLatestAsync"/> when the last session ends.
     /// </summary>
     public static Task OfferAsync(DeviceState state, IEnumerable<ReleaseInfo> releases)
     {
@@ -87,60 +85,14 @@ public sealed class AgentPush(
         });
     }
 
-    /// <summary>Offer deferred by an active session: called when a device's last session ended.</summary>
-    public async Task OfferWhenIdleAsync(DeviceState state) => await OfferAsync(state, await LoadReleasesAsync());
+    /// <summary>First heartbeat of a connection, or the device's last session ended (offer deferred by it).</summary>
+    public async Task OfferLatestAsync(DeviceState state) => await OfferAsync(state, await LoadReleasesAsync());
 
-    /// <summary>
-    /// Offers to every online agent, each after a random delay in 0..Updates:SpreadSeconds so the fleet does not
-    /// download the package at once. Returns without waiting for delayed offers (0 = send now).
-    /// </summary>
+    /// <summary>Offers to every online agent at once. ponytail: fine for 50 PCs and a 1.4 MB package; spread the offers if either grows a lot.</summary>
     public async Task OfferToAllAsync()
     {
         var releases = await LoadReleasesAsync();
-        var spread = config.GetValue("Updates:SpreadSeconds", DefaultUpdateSpreadSeconds);
-        var online = presence.All.Where(s => s.Online).ToList();
-        if (spread <= 0)
-        {
-            await Task.WhenAll(online.Select(s => OfferAsync(s, releases)));
-            return;
-        }
-        foreach (var s in online) _ = OfferLaterAsync(s, releases, TimeSpan.FromSeconds(Random.Shared.NextDouble() * spread));
-    }
-
-    /// <summary>
-    /// First heartbeat of a connection: offer after a random delay in 0..Updates:SpreadSeconds, like
-    /// <see cref="OfferToAllAsync"/>. After a server restart every agent reconnects within seconds; without the spread
-    /// they would all download the package at once. Releases are read when the delay is over.
-    /// </summary>
-    public async Task OfferAfterConnectAsync(DeviceState state)
-    {
-        var spread = config.GetValue("Updates:SpreadSeconds", DefaultUpdateSpreadSeconds);
-        if (spread <= 0)
-        {
-            await OfferAsync(state, await LoadReleasesAsync());
-            return;
-        }
-        _ = OfferLaterAsync(state, null, TimeSpan.FromSeconds(Random.Shared.NextDouble() * spread));
-    }
-
-    private async Task OfferLaterAsync(DeviceState state, List<ReleaseInfo>? releases, TimeSpan delay)
-    {
-        try
-        {
-            await Task.Delay(delay, clock, lifetime.ApplicationStopping);
-        }
-        catch (OperationCanceledException)
-        {
-            return; // shutting down
-        }
-        try
-        {
-            await OfferAsync(state, releases ?? await LoadReleasesAsync()); // re-reads the connection and version at send time
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // Detached task: a DB blip must not become an unobserved exception; the next connect or release change retries.
-        }
+        await Task.WhenAll(presence.All.Where(s => s.Online).Select(s => OfferAsync(s, releases)));
     }
 }
 

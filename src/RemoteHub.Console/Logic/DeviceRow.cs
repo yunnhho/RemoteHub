@@ -8,9 +8,9 @@ namespace RemoteHub.Console.Logic;
 public sealed partial class DeviceRow : ObservableObject
 {
     public string Id { get; }
-    public string SiteId { get; }
+    public int SiteId { get; }
     public string SiteName { get; }
-    public string CustomerId { get; }
+    public int CustomerId { get; }
     public string CustomerName { get; }
     public string Permission { get; }
     public bool CanControl => Permission == "control";
@@ -82,7 +82,7 @@ public sealed partial class DeviceRow : ObservableObject
     }
 }
 
-public sealed record TreeSelection(string? CustomerId = null, string? SiteId = null, string? Line = null);
+public sealed record TreeSelection(int? CustomerId = null, int? SiteId = null, string? Line = null);
 
 public static class DeviceFilter
 {

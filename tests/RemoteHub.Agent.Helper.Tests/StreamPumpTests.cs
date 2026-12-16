@@ -113,7 +113,7 @@ namespace RemoteHub.Agent.Helper.Tests
         {
             var rig = new Rig();
             rig.Pump.Step(CancellationToken.None);
-            rig.Pump.Configure(StreamQuality.Low, 0);
+            rig.Pump.Configure(StreamQuality.Low);
             rig.Pump.Step(CancellationToken.None);
             Assert.True(rig.Frames[1].KeyFrame);
             Assert.Equal(40, rig.Frames[1].Quality);

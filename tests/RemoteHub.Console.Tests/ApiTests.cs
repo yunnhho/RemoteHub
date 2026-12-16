@@ -158,9 +158,9 @@ public class ApiClientTests
         var (c, h) = Make();
         h.Respond = r => r.RequestUri!.AbsolutePath == "/api/tree"
             ? FakeHandler.Json("""[{"id":1,"name":"ACME","sites":[{"id":2,"name":"본사","lines":["L1","L2"]}]}]""")
-            : FakeHandler.Json("""[{"id":7,"name":"PC","online":true,"permission":"control","disks":[{"name":"C:\\","totalBytes":10,"freeBytes":5}],"lastSeen":"2026-01-01T00:00:00Z"}]""");
+            : FakeHandler.Json("""[{"id":"7","name":"PC","online":true,"permission":"control","disks":[{"name":"C:\\","totalBytes":10,"freeBytes":5}],"lastSeen":"2026-01-01T00:00:00Z"}]""");
         var tree = await c.GetTreeAsync();
-        tree[0].Id.Should().Be("1");
+        tree[0].Id.Should().Be(1);
         tree[0].Sites[0].Lines.Should().Equal("L1", "L2");
         var dev = (await c.GetDevicesAsync()).Single();
         dev.Id.Should().Be("7");
@@ -182,10 +182,9 @@ public class ApiClientTests
     {
         var (c, h) = Make();
         await c.LogoutAsync();
-        await c.SendAsync(HttpMethod.Put, "api/admin/devices/3", new { name = "x", siteId = Json.IdValue("4"), line = "L" });
+        await c.SendAsync(HttpMethod.Put, "api/admin/devices/3", new { name = "x", siteId = 4, line = "L" });
         h.Requests[0].RequestUri!.AbsolutePath.Should().Be("/api/auth/logout");
         h.Bodies[1].Should().Contain("\"siteId\":4");
-        Json.IdValue("abc").Should().Be("abc");
     }
 
     [Fact]
@@ -204,9 +203,4 @@ public class ApiClientTests
         using var c = ApiClient.Create(new ConsoleSettings { ServerUrl = "https://x:1", CertPin = "" });
         c.Should().NotBeNull();
     }
-
-    [Fact]
-    public void FlexibleString_RejectsObjects() =>
-        Assert.ThrowsAny<System.Text.Json.JsonException>(() =>
-            System.Text.Json.JsonSerializer.Deserialize<NamedItem>("""{"id":{"a":1}}""", RemoteHub.Console.Services.Json.Options));
 }

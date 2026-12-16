@@ -14,7 +14,6 @@ namespace RemoteHub.Agent.Helper
         private const int CalmFramesToRecover = 10;
 
         private StreamQuality _mode = StreamQuality.Auto;
-        private int _maxFps;
         private int _defaultFps = 15;
         private int _autoQuality = AutoStartQuality;
         private int _autoFps = int.MaxValue;
@@ -39,18 +38,16 @@ namespace RemoteHub.Agent.Helper
             get
             {
                 int cap = _defaultFps;
-                if (_maxFps > 0) cap = Math.Min(cap, _maxFps);
                 if (_mode == StreamQuality.Low) cap = Math.Min(cap, LowFpsCap);
                 return Math.Max(1, cap);
             }
         }
 
         /// <summary>Returns true when the quality mode changed (caller sends a key frame at the new quality).</summary>
-        public bool Configure(StreamQuality mode, int maxFps)
+        public bool Configure(StreamQuality mode)
         {
             bool changed = mode != _mode;
             _mode = mode;
-            _maxFps = Math.Max(0, maxFps);
             return changed;
         }
 

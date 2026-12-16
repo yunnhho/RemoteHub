@@ -10,7 +10,7 @@ namespace RemoteHub.Agent.Helper.Tests
         {
             var r = new RateController();
             r.SetDefaultFps(30);
-            r.Configure(StreamQuality.High, 0);
+            r.Configure(StreamQuality.High);
             Assert.Equal(85, r.Quality);
             Assert.Equal(30, r.Fps);
             Assert.Equal(33, r.IntervalMs);
@@ -21,29 +21,18 @@ namespace RemoteHub.Agent.Helper.Tests
         {
             var r = new RateController();
             r.SetDefaultFps(30);
-            r.Configure(StreamQuality.Low, 0);
+            r.Configure(StreamQuality.Low);
             Assert.Equal(40, r.Quality);
             Assert.Equal(10, r.Fps);
-        }
-
-        [Fact]
-        public void MaxFpsIsRespectedButNeverAboveCapturerDefault()
-        {
-            var r = new RateController();
-            r.SetDefaultFps(15);
-            r.Configure(StreamQuality.High, 5);
-            Assert.Equal(5, r.Fps);
-            r.Configure(StreamQuality.High, 60);
-            Assert.Equal(15, r.Fps);
         }
 
         [Fact]
         public void ConfigureReportsQualityModeChange()
         {
             var r = new RateController();
-            Assert.False(r.Configure(StreamQuality.Auto, 0));
-            Assert.True(r.Configure(StreamQuality.Low, 0));
-            Assert.False(r.Configure(StreamQuality.Low, 10));
+            Assert.False(r.Configure(StreamQuality.Auto));
+            Assert.True(r.Configure(StreamQuality.Low));
+            Assert.False(r.Configure(StreamQuality.Low));
         }
 
         [Fact]
@@ -72,7 +61,7 @@ namespace RemoteHub.Agent.Helper.Tests
         {
             var r = new RateController();
             r.SetDefaultFps(30);
-            r.Configure(StreamQuality.High, 0);
+            r.Configure(StreamQuality.High);
             for (int i = 0; i < 20; i++) r.OnFrameSent(500);
             Assert.Equal(85, r.Quality);
             Assert.Equal(30, r.Fps);

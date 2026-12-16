@@ -46,7 +46,6 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         builder.UseSetting("ConnectionStrings:Db", ConnectionString);
         builder.UseSetting("RemoteHub:BootstrapAdmin", BootstrapLogin);
         builder.UseSetting("RemoteHub:BootstrapAdminPassword", BootstrapPassword);
-        builder.UseSetting("Updates:SpreadSeconds", "0"); // offer updates immediately; staggering has its own test
         builder.UseSetting("Updates:PublicKeyXml", ReleaseKey.ToXmlString(false));
         builder.ConfigureServices(s => s.AddTransient<IStartupFilter, TestIpStartupFilter>());
     }

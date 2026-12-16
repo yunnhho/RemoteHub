@@ -1,4 +1,4 @@
-# Dev test bed (docs/TESTING.md): builds, starts the dev server and the Console in their own windows,
+# Dev test bed: builds, starts the dev server and the Console in their own windows,
 # then runs tools/DevSim here (test account, 3 customers, 20 fake PCs, this PC's real Agent). Ctrl+C stops DevSim.
 # The server it starts allows 1000 logins/enrollments a minute (20 fake PCs enroll at once); default is 10.
 # Usage: pwsh tools/devsim.ps1 [-NoBuild] [-Reset] [-NoAgent] [-NoConsole]

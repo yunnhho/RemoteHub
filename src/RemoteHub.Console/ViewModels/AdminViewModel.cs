@@ -99,7 +99,7 @@ public sealed partial class AdminViewModel : ObservableObject
         var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "고객사를 선택하세요.");
         var name = _dialogs.Prompt("고객사 이름 변경", "새 이름", c.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
-        await Api.SendAsync(HttpMethod.Put, "api/admin/customers/" + Uri.EscapeDataString(c.Id), new { name = name.Trim() });
+        await Api.SendAsync(HttpMethod.Put, "api/admin/customers/" + c.Id, new { name = name.Trim() });
         await LoadCustomersAndSitesAsync();
     }, "고객사 이름을 변경했습니다.");
 
@@ -108,7 +108,7 @@ public sealed partial class AdminViewModel : ObservableObject
     {
         var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "고객사를 선택하세요.");
         if (!_dialogs.Confirm("고객사 '" + c.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
-        await Api.SendAsync(HttpMethod.Delete, "api/admin/customers/" + Uri.EscapeDataString(c.Id), null);
+        await Api.SendAsync(HttpMethod.Delete, "api/admin/customers/" + c.Id, null);
         await LoadCustomersAndSitesAsync();
     }, "고객사를 삭제했습니다.");
 
@@ -117,7 +117,7 @@ public sealed partial class AdminViewModel : ObservableObject
     {
         if (NewSiteCustomer == null || string.IsNullOrWhiteSpace(NewSiteName))
             throw new ApiException(0, "invalid", "고객사를 선택하고 사이트 이름을 입력하세요.");
-        await Api.SendAsync(HttpMethod.Post, "api/admin/sites", new { customerId = Json.IdValue(NewSiteCustomer.Id), name = NewSiteName.Trim() });
+        await Api.SendAsync(HttpMethod.Post, "api/admin/sites", new { customerId = NewSiteCustomer.Id, name = NewSiteName.Trim() });
         NewSiteName = "";
         await LoadCustomersAndSitesAsync();
     }, "사이트를 추가했습니다.");
@@ -128,7 +128,7 @@ public sealed partial class AdminViewModel : ObservableObject
         var s = SelectedSite ?? throw new ApiException(0, "invalid", "사이트를 선택하세요.");
         var name = _dialogs.Prompt("사이트 이름 변경", "새 이름", s.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
-        await Api.SendAsync(HttpMethod.Put, "api/admin/sites/" + Uri.EscapeDataString(s.Id), new { customerId = Json.IdValue(s.CustomerId), name = name.Trim() });
+        await Api.SendAsync(HttpMethod.Put, "api/admin/sites/" + s.Id, new { customerId = s.CustomerId, name = name.Trim() });
         await LoadCustomersAndSitesAsync();
     }, "사이트 이름을 변경했습니다.");
 
@@ -137,7 +137,7 @@ public sealed partial class AdminViewModel : ObservableObject
     {
         var s = SelectedSite ?? throw new ApiException(0, "invalid", "사이트를 선택하세요.");
         if (!_dialogs.Confirm("사이트 '" + s.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
-        await Api.SendAsync(HttpMethod.Delete, "api/admin/sites/" + Uri.EscapeDataString(s.Id), null);
+        await Api.SendAsync(HttpMethod.Delete, "api/admin/sites/" + s.Id, null);
         await LoadCustomersAndSitesAsync();
     }, "사이트를 삭제했습니다.");
 
@@ -147,9 +147,9 @@ public sealed partial class AdminViewModel : ObservableObject
     [RelayCommand]
     private Task RefreshDevicesAsync() => Run(LoadDevicesAsync);
 
-    private Task SaveDeviceAsync(DeviceDto d, string name, string siteId, string line) =>
+    private Task SaveDeviceAsync(DeviceDto d, string name, int siteId, string line) =>
         Api.SendAsync(HttpMethod.Put, "api/admin/devices/" + Uri.EscapeDataString(d.Id),
-            new { name, siteId = Json.IdValue(siteId), line });
+            new { name, siteId, line });
 
     [RelayCommand]
     private Task RenameDeviceAsync() => Run(async () =>

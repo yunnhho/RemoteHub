@@ -71,9 +71,9 @@ namespace RemoteHub.Agent.Helper
 
         public void RequestKeyFrame() { lock (_gate) _keyRequested = true; }
 
-        public void Configure(StreamQuality quality, int maxFps)
+        public void Configure(StreamQuality quality)
         {
-            lock (_gate) if (_rate.Configure(quality, maxFps)) _keyRequested = true;
+            lock (_gate) if (_rate.Configure(quality)) _keyRequested = true;
         }
 
         public void Run(CancellationToken ct)

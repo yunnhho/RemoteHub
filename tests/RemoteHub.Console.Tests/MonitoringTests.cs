@@ -9,10 +9,10 @@ namespace RemoteHub.Console.Tests;
 
 public sealed class MonitoringTests
 {
-    private static DeviceRow Dev(string id, string customer, string site, string line, string name, bool online = true, int primary = 0) =>
+    private static DeviceRow Dev(string id, int customer, int site, string line, string name, bool online = true, int primary = 0) =>
         new(new DeviceDto
         {
-            Id = id, Name = name, CustomerId = customer, CustomerName = "고객 " + customer, SiteId = site, SiteName = site, Line = line,
+            Id = id, Name = name, CustomerId = customer, CustomerName = "고객 " + customer, SiteId = site, SiteName = "S" + site, Line = line,
             Online = online, Permission = "view",
             Monitors = [new MonitorDto { Index = 0, Primary = primary == 0 }, new MonitorDto { Index = 1, Primary = primary == 1 }],
         });
@@ -20,9 +20,9 @@ public sealed class MonitoringTests
     private static List<DeviceRow> Fleet()
     {
         var list = new List<DeviceRow>();
-        for (int i = 19; i >= 0; i--) list.Add(Dev($"a{i:00}", "A", i < 10 ? "S1" : "S2", "L1", $"PC-{i:00}", online: i != 5));
-        list.Add(Dev("b1", "B", "S9", "L1", "B-PC1"));
-        list.Add(Dev("b2", "B", "S9", "L1", "B-PC2", primary: 1));
+        for (int i = 19; i >= 0; i--) list.Add(Dev($"a{i:00}", 1, i < 10 ? 1 : 2, "L1", $"PC-{i:00}", online: i != 5));
+        list.Add(Dev("b1", 2, 9, "L1", "B-PC1"));
+        list.Add(Dev("b2", 2, 9, "L1", "B-PC2", primary: 1));
         return list;
     }
 
@@ -65,8 +65,8 @@ public sealed class MonitoringTests
         using var _h = h;
         using var _vm = vm;
 
-        vm.Customers.Select(c => c.Name).Should().Equal("고객 A", "고객 B");
-        vm.SelectedCustomer!.Id.Should().Be("A");
+        vm.Customers.Select(c => c.Name).Should().Equal("고객 1", "고객 2");
+        vm.SelectedCustomer!.Id.Should().Be(1);
         RequestedIds(h).Should().BeEquivalentTo(APage1Online, "only the visible page's online PCs; offline a05 is skipped");
         vm.PageCount.Should().Be(3);
         vm.Tiles.Select(t => t.Device.Id).Should().Equal("a00", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08");
@@ -156,7 +156,7 @@ public sealed class MonitoringTests
         devices.Clear();
         foreach (var d in Fleet()) devices.Add(d);
 
-        vm.SelectedCustomer!.Id.Should().Be("A");
+        vm.SelectedCustomer!.Id.Should().Be(1);
         vm.PageIndex.Should().Be(1);
         vm.Tiles.Select(t => t.Device.Id).Should().Equal("a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17");
         vm.Tiles.Should().OnlyContain(t => t.Jpeg != null, "images come from the cache");
@@ -172,7 +172,7 @@ public sealed class MonitoringTests
         using var _h = h;
         using var _vm = vm;
 
-        devices.Add(Dev("a000", "A", "S1", "L1", "PC-0"));            // sorts first on page 1
+        devices.Add(Dev("a000", 1, 1, "L1", "PC-0"));            // sorts first on page 1
         vm.Tiles[0].Device.Id.Should().Be("a000");
         await Task.Delay(100);
         RequestedIds(h).Should().HaveCount(8, "list changes do not fetch by themselves");
@@ -181,9 +181,9 @@ public sealed class MonitoringTests
         await Harness.WaitUntil(() => RequestedIds(h).Count == 10);
         RequestedIds(h).Skip(8).Should().BeEquivalentTo(new[] { "a000", "a05" });
 
-        devices.Add(Dev("c1", "C", "S1", "L1", "C-PC1"));
-        vm.Customers.Select(c => c.Name).Should().Equal("고객 A", "고객 B", "고객 C");
-        vm.SelectedCustomer!.Id.Should().Be("A");
+        devices.Add(Dev("c1", 3, 1, "L1", "C-PC1"));
+        vm.Customers.Select(c => c.Name).Should().Equal("고객 1", "고객 2", "고객 3");
+        vm.SelectedCustomer!.Id.Should().Be(1);
     }
 
     [Fact]
