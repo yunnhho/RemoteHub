@@ -88,7 +88,7 @@ namespace RemoteHub.Agent.Service.Tests
         public async Task Enroll_Failure_Throws(int status, string response)
         {
             using (var server = new TestHttpServer(ctx => TestHttpServer.WriteAsync(ctx, status, Encoding.UTF8.GetBytes(response))))
-                await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() =>
+                await Assert.ThrowsAnyAsync<System.Net.Http.HttpRequestException>(() =>
                     ServerApi.EnrollAsync(new AgentSettings { ServerUrl = server.Url, EnrollCode = "x" }, "PC", "os", CancellationToken.None));
         }
 

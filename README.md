@@ -10,6 +10,7 @@
 | `src/RemoteHub.Agent.Helper` | net48 | 사용자 세션: 캡처·인코딩, 입력, 클립보드, 배너 |
 | `src/RemoteHub.Agent.Setup` | WiX v5 | MSI (솔루션 빌드에서 제외, 따로 빌드) |
 | `src/RemoteHub.Console` | net10.0-windows | WPF 관리자 프로그램 |
+| `src/RemoteHub.Setup.Server`, `.Setup.Agent`, `.Setup.Core` | net35 WinForms | 서버·클라이언트 setup 프로그램 |
 
 ## 빌드·테스트
 
@@ -37,7 +38,24 @@ dotnet run --project src/RemoteHub.Console            # 접속할 서버는 cons
 
 **가상 테스트 환경:** `pwsh tools/devsim.ps1` 한 번으로 서버·Console과 함께 테스트 계정 `tester`, 고객사 3곳, 가짜 PC 20대, 이 PC의 실제 Agent(콘솔 모드)를 띄웁니다. 로그인 정보는 DevSim 창에 나옵니다. 옵션: `-NoBuild` `-Reset` `-NoAgent` `-NoConsole` (`tools/DevSim/Program.cs` 머리말 참고). 개발 DB `RemoteHub_Dev`에만 씁니다.
 
-## Agent 설치 (MSI)
+## setup 프로그램
+
+```powershell
+pwsh tools/build-setup.ps1 -Prereqs <폴더>     # dist\Server, dist\Agent 생성
+pwsh tools/build-setup.ps1 -WithoutPrereqs     # .NET 4.8·SQL Server Express가 이미 있는 PC용 작은 빌드
+```
+
+`-Prereqs` 폴더에는 Microsoft에서 받은 오프라인 설치 파일 `ndp48-x86-x64-allos-enu.exe`와 `SQLEXPR*.exe`(x64)를 둡니다. 스크립트가 Microsoft 서명을 확인합니다.
+
+1. **서버 PC**: `dist\Server` 폴더를 복사해 `RemoteHubServerSetup.exe`를 실행합니다. 끝나면 `setup.json`과 `console.json`을 저장합니다. 다시 실행하면 DB를 백업하고 업데이트합니다.
+2. **관리자 PC**: `console.json`을 `%APPDATA%\RemoteHub`에 넣고 Console 폴더를 복사해 실행합니다.
+3. **현장 PC**: `dist\Agent` 폴더에 `setup.json`을 넣어 통째로 배포합니다. 담당자는 `RemoteHubAgentSetup.exe`를 실행해 등록 코드만 입력합니다.
+
+서버는 Windows 서비스 `RemoteHubServer`(계정 `NT SERVICE\RemoteHubServer`)로 실행되고, 설정과 인증서는 `%ProgramData%\RemoteHub Server`에 있습니다. setup 로그는 `%ProgramFiles%\RemoteHub Setup\logs`에 있습니다.
+
+**새 버전을 배포하기 전 VM 확인:** Windows 7 SP1 x86·x64(4.8 없음 → 설치 → 재부팅 후 재개), Windows 10·11, Windows Server. 각각 정상 설치, 틀린 등록 코드 → 새 코드 입력, 서버 차단 시 안내, 서버 PC 재부팅 후 자동 시작, 서버 setup 재실행(업데이트)을 확인합니다.
+
+## Agent 설치 (MSI 직접 실행)
 
 ```powershell
 dotnet build src/RemoteHub.Agent.Setup -c Release -p:Platform=x64   # x86도 동일

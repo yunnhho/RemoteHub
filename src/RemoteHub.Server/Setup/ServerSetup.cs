@@ -1,0 +1,178 @@
+using System.Data;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using RemoteHub.Server.Data;
+using RemoteHub.Server.Security;
+
+namespace RemoteHub.Server.Setup;
+
+/// <param name="ServiceAccount">Windows account the service runs as; null = no DB grant and no folder ACL (tests).</param>
+/// <param name="Update">Existing install: back up the database, migrate, keep everything else.</param>
+public sealed record SetupRequest(string? ServerHost, string? AdminLogin, string? AdminPassword, string? ServiceAccount,
+    string? DataDir, string? ConnectionString, bool Update);
+
+/// <param name="Error">Korean message for the setup screen.</param>
+public sealed record SetupResult(bool Ok, string? CertPin, bool AdminCreated, string? Error);
+
+/// <summary>
+/// <c>RemoteHub.Server.exe --setup</c>, run elevated by the server setup program: database, first admin, certificate, settings file.
+/// Input is JSON on stdin (a command line would expose the admin password). Safe to run again after a failure.
+/// </summary>
+public static partial class ServerSetup
+{
+    public const string ConfigFileName = "appsettings.json";
+    private const string PfxFileName = "hub.pfx";
+    private const string DefaultConnectionString = @"Server=.\SQLEXPRESS;Database=RemoteHub;Trusted_Connection=True;TrustServerCertificate=True";
+    private const int ProcedureTimeoutSeconds = 1800; // a backup may take long
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>Settings and certificate of an installed server. Separate from the Agent's %ProgramData%\RemoteHub.</summary>
+    public static string DefaultDataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RemoteHub Server");
+
+    /// <summary>Reads the request from stdin and prints the result as the last stdout line. Exit code 0 = ok.</summary>
+    public static async Task<int> RunCliAsync()
+    {
+        SetupResult result;
+        try
+        {
+            using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+            var request = JsonSerializer.Deserialize<SetupRequest>(await stdin.ReadToEndAsync(), Json);
+            result = request is null ? Fail("입력이 없습니다.") : await RunAsync(request);
+        }
+        catch (JsonException)
+        {
+            result = Fail("입력 형식이 올바르지 않습니다.");
+        }
+        Console.OutputEncoding = new UTF8Encoding(false);
+        Console.WriteLine(JsonSerializer.Serialize(result, Json));
+        return result.Ok ? 0 : 1;
+    }
+
+    public static async Task<SetupResult> RunAsync(SetupRequest request)
+    {
+        var dir = request.DataDir ?? DefaultDataDir;
+        var configPath = Path.Combine(dir, ConfigFileName);
+        if (Validate(request, File.Exists(configPath)) is { } invalid) return Fail(invalid);
+        try
+        {
+            if (OperatingSystem.IsWindows()) PrepareDataDir(dir, request.ServiceAccount);
+            else Directory.CreateDirectory(dir);
+            var config = File.Exists(configPath) ? JsonNode.Parse(await File.ReadAllTextAsync(configPath))!.AsObject() : [];
+            var connectionString = (string?)config["ConnectionStrings"]?["Db"] ?? request.ConnectionString ?? DefaultConnectionString;
+
+            await using var db = new AppDb(new DbContextOptionsBuilder<AppDb>().UseSqlServer(connectionString).Options);
+            if (request.Update || (config.Count == 0 && await HasSetupProceduresAsync(db))) await BackupAsync(db);
+            await db.Database.MigrateAsync();
+            if (request.ServiceAccount is not null) await GrantAsync(db, request.ServiceAccount);
+            var adminCreated = !request.Update && await Bootstrap.CreateFirstAdminAsync(db, request.AdminLogin!, request.AdminPassword!);
+
+            var pin = await EnsureConfigAsync(config, configPath, connectionString, request.ServerHost);
+            return new SetupResult(true, pin, adminCreated, null);
+        }
+        catch (SqlException ex)
+        {
+            return Fail("데이터베이스를 준비하지 못했습니다. SQL Server가 실행 중인지, 현재 계정이 SQL Server 관리자인지 확인하세요. (" + ex.Message + ")");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException or InvalidOperationException)
+        {
+            return Fail("서버 설정을 저장하지 못했습니다. (" + ex.Message + ")");
+        }
+    }
+
+    private static SetupResult Fail(string error) => new(false, null, false, error);
+
+    private static string? Validate(SetupRequest r, bool installed)
+    {
+        if (r.ServiceAccount is not null && !ServiceAccountName().IsMatch(r.ServiceAccount)) return "서비스 계정 이름이 올바르지 않습니다.";
+        if (r.Update) return installed ? null : "업데이트할 서버 설정이 없습니다.";
+        if (r.ServerHost is null || Uri.CheckHostName(r.ServerHost) is UriHostNameType.Unknown or UriHostNameType.Basic)
+            return "서버 주소는 DNS 이름이나 IP 주소여야 합니다.";
+        if (string.IsNullOrWhiteSpace(r.AdminLogin) || r.AdminLogin.Trim().Length > 100) return "관리자 아이디를 1~100자로 입력하세요.";
+        return Passwords.Validate(r.AdminPassword) is null ? null : $"관리자 비밀번호는 {Passwords.MinLength}자 이상 256자 이하여야 합니다.";
+    }
+
+    [GeneratedRegex(@"^NT SERVICE\\[A-Za-z0-9]{1,80}$")]
+    private static partial Regex ServiceAccountName();
+
+    /// <summary>Keeps every existing setting; fills in only what is missing. Written last, so its presence means "installed".</summary>
+    private static async Task<string> EnsureConfigAsync(JsonObject config, string configPath, string connectionString, string? host)
+    {
+        var existing = config["Kestrel"]?["Certificates"]?["Default"];
+        if (existing is not null) return SetupCertificate.Pin((string)existing["Path"]!, (string?)existing["Password"]);
+
+        var pfxPath = Path.Combine(Path.GetDirectoryName(configPath)!, PfxFileName);
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        await File.WriteAllBytesAsync(pfxPath, SetupCertificate.CreatePfx(host!, password));
+        config["ConnectionStrings"] = new JsonObject { ["Db"] = connectionString };
+        config["Kestrel"] = new JsonObject
+        {
+            ["Certificates"] = new JsonObject { ["Default"] = new JsonObject { ["Path"] = pfxPath, ["Password"] = password } },
+        };
+        var temp = configPath + ".tmp";
+        await File.WriteAllTextAsync(temp, config.ToJsonString(Indented));
+        File.Move(temp, configPath, true);
+        return SetupCertificate.Pin(pfxPath, password);
+    }
+
+    /// <summary>True for a database left by an earlier install whose settings are gone: back it up before touching it.</summary>
+    private static async Task<bool> HasSetupProceduresAsync(AppDb db) =>
+        await db.Database.CanConnectAsync() && (await db.Database.GetAppliedMigrationsAsync()).Any(m => m.EndsWith("_SetupProcedures", StringComparison.Ordinal));
+
+    private static Task BackupAsync(AppDb db) =>
+        ExecuteProcedureAsync(db, "dbo.usp_BackupBeforeUpdate", "@FileName", $"RemoteHub-before-update-{DateTime.UtcNow:yyyyMMddHHmmss}.bak");
+
+    /// <summary>Login + user + db_owner (the server applies migrations itself at start).</summary>
+    internal static Task GrantAsync(AppDb db, string account) =>
+        ExecuteProcedureAsync(db, "dbo.usp_GrantServiceAccount", "@Account", account);
+
+    private static async Task ExecuteProcedureAsync(AppDb db, string procedure, string parameter, string value)
+    {
+        await using var connection = new SqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = procedure;
+        command.CommandType = CommandType.StoredProcedure;
+        command.CommandTimeout = ProcedureTimeoutSeconds;
+        command.Parameters.AddWithValue(parameter, value);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>SYSTEM and Administrators full, service account read. A folder somebody else pre-created is refused: its content cannot be trusted.</summary>
+    [SupportedOSPlatform("windows")]
+    private static void PrepareDataDir(string dir, string? serviceAccount)
+    {
+        var info = new DirectoryInfo(dir);
+        if (serviceAccount is null)
+        {
+            info.Create();
+            return;
+        }
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        if (info.Exists)
+        {
+            var owner = info.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || (!admins.Equals(owner) && !system.Equals(owner)))
+                throw new InvalidOperationException($"{dir} 폴더를 다른 계정이 만들었습니다. 내용을 확인하고 폴더를 지운 뒤 다시 실행하세요.");
+        }
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.SetOwner(admins);
+        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(new NTAccount(serviceAccount), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+        if (info.Exists) info.SetAccessControl(security);
+        else info.Create(security);
+    }
+}

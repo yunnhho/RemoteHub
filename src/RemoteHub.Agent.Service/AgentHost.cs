@@ -41,6 +41,7 @@ namespace RemoteHub.Agent.Service
                     catch (Exception ex) when (!ct.IsCancellationRequested)
                     {
                         Log.Error("agent loop failed", ex);
+                        AgentStatus.Write(_paths, AgentStatus.Classify(ex), ex);
                         delay = _backoff.Next();
                     }
                     await Task.Delay(delay, ct).ConfigureAwait(false);
@@ -75,6 +76,7 @@ namespace RemoteHub.Agent.Service
             catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is UnauthorizedAccessException)
             {
                 Log.Error("config load failed", ex);
+                AgentStatus.Write(_paths, AgentStatus.Error, ex);
                 return Backoff.Max;
             }
 
@@ -95,25 +97,30 @@ namespace RemoteHub.Agent.Service
                 {
                     _runtime.SetConnectedCertificate(transport.ServerCertFingerprint);
                     Log.Info("connected to " + settings.ServerUrl + " as device " + creds.DeviceId);
+                    AgentStatus.Write(_paths, AgentStatus.Connected);
                     up = Stopwatch.StartNew();
                     await new ControlSession(conn, _runtime, _collector.Collect).RunAsync(ct).ConfigureAwait(false);
                     Log.Info("control connection closed by server");
+                    AgentStatus.Write(_paths, AgentStatus.Unreachable);
                 }
             }
             catch (WsHandshakeException ex) when (ex.StatusCode == 401)
             {
                 Log.Error("device token rejected (401, revoked?) - retrying every 60s");
+                AgentStatus.Write(_paths, AgentStatus.Revoked, ex);
                 return _backoff.Next(unauthorized: true);
             }
             catch (WsHandshakeException ex) when (ex.StatusCode == 409)
             {
                 Log.Error("connection refused (409): this PC's hardware differs from the one registered for this device token "
                           + "(cloned image?). Re-enroll this PC, or ask an admin to reset the hardware id - retrying every 60s");
+                AgentStatus.Write(_paths, AgentStatus.HardwareConflict, ex);
                 return _backoff.Next(unauthorized: true);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Log.Warn("control connection failed", ex);
+                AgentStatus.Write(_paths, AgentStatus.Classify(ex), ex);
             }
             if (up != null && up.Elapsed >= StableConnection) _backoff.Reset();
             return _backoff.Next();
@@ -124,6 +131,7 @@ namespace RemoteHub.Agent.Service
             if (string.IsNullOrEmpty(settings.EnrollCode))
             {
                 Log.Error("not enrolled and agent.json has no enrollCode");
+                AgentStatus.Write(_paths, AgentStatus.InvalidCode);
                 return null;
             }
             try
@@ -135,6 +143,7 @@ namespace RemoteHub.Agent.Service
             catch (Exception ex) when (ex is HttpRequestException || ex is IOException || ex is TaskCanceledException && !ct.IsCancellationRequested)
             {
                 Log.Error("enrollment failed", ex);
+                AgentStatus.Write(_paths, AgentStatus.Classify(ex), ex);
                 return null;
             }
         }

@@ -8,8 +8,16 @@ using RemoteHub.Server.Api;
 using RemoteHub.Server.Data;
 using RemoteHub.Server.Realtime;
 using RemoteHub.Server.Security;
+using RemoteHub.Server.Setup;
+using Microsoft.Extensions.Hosting.WindowsServices;
 
-var builder = WebApplication.CreateBuilder(args);
+if (args is ["--setup"]) return await ServerSetup.RunCliAsync();
+
+// A Windows service starts in System32 and reads the settings written by the server setup; other runs are unaffected.
+var isService = WindowsServiceHelpers.IsWindowsService();
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = isService ? AppContext.BaseDirectory : null });
+if (isService) builder.Configuration.AddJsonFile(Path.Combine(ServerSetup.DefaultDataDir, ServerSetup.ConfigFileName), optional: false);
+builder.Services.AddWindowsService(o => o.ServiceName = "RemoteHubServer");
 var config = builder.Configuration;
 
 // HTTPS only: endpoints come from Kestrel:Endpoints (no plaintext port), TLS 1.2+.
@@ -36,6 +44,7 @@ builder.Services.AddSingleton<AgentPush>();
 builder.Services.AddSingleton<ThumbnailBroker>();
 builder.Services.AddSingleton<UserKicker>();
 builder.Services.AddScoped<ConsoleSocket>();
+builder.Services.AddHostedService<BootstrapService>(); // first: the others expect a migrated database
 builder.Services.AddHostedService<Housekeeping>();
 
 var loginLimit = config.GetValue("RemoteHub:LoginRateLimitPerMinute", 10);
@@ -90,7 +99,7 @@ app.Map("/ws/agent", AgentSocket.HandleAsync);
 app.Map("/ws/console", ConsoleSocket.HandleAsync);
 app.Map("/ws/relay", RelaySocket.HandleAsync);
 
-await Bootstrap.InitializeAsync(app.Services);
 await app.RunAsync();
+return 0;
 
 public partial class Program;
