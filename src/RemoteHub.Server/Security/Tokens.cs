@@ -42,13 +42,6 @@ public sealed class OneTimeTokens<T>(TimeProvider clock, TimeSpan ttl) where T :
         token is not null && _items.TryRemove(Tokens.Hash(token), out var item) && item.Expires > clock.GetUtcNow()
             ? item.Value : null;
 
-    /// <summary>Reads without consuming (for flows that allow retries, e.g. TOTP enrollment).</summary>
-    public T? Peek(string? token) =>
-        token is not null && _items.TryGetValue(Tokens.Hash(token), out var item) && item.Expires > clock.GetUtcNow()
-            ? item.Value : null;
-
-    public void Remove(string token) => _items.TryRemove(Tokens.Hash(token), out _);
-
     public void RemoveWhere(Func<T, bool> predicate)
     {
         foreach (var (key, item) in _items)

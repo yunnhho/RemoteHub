@@ -62,7 +62,7 @@ public sealed partial class AdminViewModel
         NewUserLogin = "";
         NewUserPassword = "";
         await LoadUsersAsync();
-    }, "계정을 만들었습니다. 첫 로그인 시 비밀번호 변경과 TOTP 등록이 필요합니다.");
+    }, "계정을 만들었습니다.");
 
     private Task UpdateUserAsync(string role, bool disabled, string message) => Run(async () =>
     {
@@ -91,18 +91,10 @@ public sealed partial class AdminViewModel
     private Task ResetPasswordAsync() => Run(async () =>
     {
         var u = RequireUser();
-        var pw = _dialogs.Prompt("비밀번호 초기화", "새 임시 비밀번호 (다음 로그인 시 변경 강제)", "", true);
+        var pw = _dialogs.Prompt("비밀번호 초기화", "새 비밀번호", "", true);
         if (string.IsNullOrEmpty(pw)) return;
         await Api.SendAsync(HttpMethod.Post, UserPath(u, "/reset-password"), new { newPassword = pw });
     }, "비밀번호를 초기화했습니다.");
-
-    [RelayCommand]
-    private Task ResetTotpAsync() => Run(async () =>
-    {
-        var u = RequireUser();
-        if (!_dialogs.Confirm("'" + u.Login + "'의 TOTP를 초기화합니다. 다음 로그인 시 다시 등록해야 합니다.", "TOTP 초기화")) return;
-        await Api.SendAsync(HttpMethod.Post, UserPath(u, "/reset-totp"), null);
-    }, "TOTP를 초기화했습니다.");
 
     [RelayCommand]
     private Task UnlockUserAsync() => Run(async () =>

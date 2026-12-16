@@ -19,8 +19,8 @@ dotnet run
 ```
 
 Listens on `https://localhost:8443` only (IPv4 + IPv6 loopback, TLS 1.2/1.3, no plaintext port).
-First login as the bootstrap admin: enroll TOTP (`totpSetupUri` → authenticator app → `/api/auth/totp/confirm`),
-then `/api/auth/change-password` (all other endpoints return 403 `password_change_required` until then).
+The bootstrap admin logs in with that id and password. The password is never forced to change, so pick a strong one
+(change it with `POST /api/auth/change-password` or Console > admin > password reset).
 
 ## Production configuration (environment variables)
 
@@ -30,8 +30,7 @@ then `/api/auth/change-password` (all other endpoints return 403 `password_chang
 | `Kestrel__Certificates__Default__Path` / `__Password` | PFX for TLS |
 | `Kestrel__Endpoints__Https__Url` | default `https://*:443` (all IPv4 + IPv6 interfaces) |
 | `RemoteHub__BootstrapAdmin` / `RemoteHub__BootstrapAdminPassword` | first Admin, used only when there are no users |
-| `RemoteHub__DataProtectionKeysPath` | Data Protection key ring (encrypts TOTP secrets). Default `%LOCALAPPDATA%\RemoteHub\keys`, DPAPI-protected on Windows. Back it up: losing it invalidates all TOTP enrollments |
-| `RemoteHub__LoginRateLimitPerMinute` | per-IP limit for login / TOTP confirm / agent enroll (default 10) |
+| `RemoteHub__LoginRateLimitPerMinute` | per-IP limit for login / agent enroll (default 10) |
 | `Audit__RetentionDays` | audit purge age, 0 = keep forever (default) |
 | `RemoteHub__AgentCertPins` | comma-separated server certificate pins (current + next), pushed to agents before a certificate change |
 | `RemoteHub__KnownProxies__0`, `__1`… | reverse proxy IPs whose `X-Forwarded-For` is trusted; empty (default) = forwarded headers ignored |

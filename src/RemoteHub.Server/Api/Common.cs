@@ -19,7 +19,7 @@ public static class Api
 }
 
 /// <summary>The authenticated admin of the current request. Bound from HttpContext.Items by the auth filter.</summary>
-public sealed record CurrentAdmin(int Id, string Login, string Role, bool MustChangePassword, IReadOnlyList<Grant> Grants, string Token)
+public sealed record CurrentAdmin(int Id, string Login, string Role, IReadOnlyList<Grant> Grants, string Token)
 {
     private const string ItemKey = "RemoteHub.CurrentAdmin";
 
@@ -43,17 +43,11 @@ public sealed record CurrentAdmin(int Id, string Login, string Role, bool MustCh
             tokens.Revoke(token);
             return null;
         }
-        var me = new CurrentAdmin(user.Id, user.Login, user.Role, user.MustChangePassword,
+        var me = new CurrentAdmin(user.Id, user.Login, user.Role,
             user.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)).ToList(), token);
         ctx.Items[ItemKey] = me;
         return me;
     }
-}
-
-/// <summary>Marks endpoints usable while a password change is still pending.</summary>
-public sealed class AllowPendingPasswordChange
-{
-    public static readonly AllowPendingPasswordChange Instance = new();
 }
 
 public sealed class RequireAdminTokenMetadata
@@ -89,7 +83,6 @@ public static class AuthFilters
         var me = await CurrentAdmin.AuthenticateAsync(ctx);
         IResult? denied =
             me is null ? Api.Error(401, "unauthorized")
-            : me.MustChangePassword && metadata.GetMetadata<AllowPendingPasswordChange>() is null ? Api.Error(403, "password_change_required")
             : metadata.GetMetadata<RequireAdminRoleMetadata>() is not null && !me.IsAdmin ? Api.Error(403, "forbidden")
             : null;
         if (denied is not null) await denied.ExecuteAsync(ctx);

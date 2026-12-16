@@ -62,20 +62,8 @@ public sealed class TreeCustomer
 public sealed class LoginResponse
 {
     public string? Token { get; set; }
-    public bool TotpSetupRequired { get; set; }
-    public string? TotpSetupUri { get; set; }
-    public string? PendingToken { get; set; }
     public string Login { get; set; } = "";
     public string Role { get; set; } = "User";
-    public bool MustChangePassword { get; set; }
-}
-
-public sealed class TotpConfirmResponse
-{
-    public string Token { get; set; } = "";
-    public string Login { get; set; } = "";
-    public string Role { get; set; } = "User";
-    public bool MustChangePassword { get; set; }
 }
 
 public sealed class PermissionDto
@@ -101,7 +89,6 @@ public sealed class UserDto
     public string Role { get; set; } = "User";
     public bool Disabled { get; set; }
     public bool Locked { get; set; }
-    public bool TotpEnrolled { get; set; }
 }
 
 public sealed class EnrollCodeDto

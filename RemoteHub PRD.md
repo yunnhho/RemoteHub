@@ -110,7 +110,7 @@ MVP는 이지리모트 대체에 필요한 범위이고, 2차는 운영 안정�
 | FT-01 | 파일 | 양쪽 탐색기, 업로드·다운로드, 폴더 전송, 원격 쪽 이름 변경·삭제 | MVP |
 | FT-02 | 파일 | 1 MB chunk 전송, 끊김 후 재개, SHA-256 검증 | MVP |
 | FT-03 | 파일 | 여러 PC 일괄 배포, 클립보드 파일 복사 | 2차 |
-| SV-01 | 서버 | 관리자 로그인 + TOTP MFA, 실패 잠금, 세션 타임아웃 | MVP |
+| SV-01 | 서버 | 관리자 로그인(아이디·비밀번호), 실패 잠금, 세션 타임아웃 | MVP |
 | SV-02 | 서버 | RBAC: 고객사·사이트 단위 접근 범위, 보기 전용 역할 | MVP |
 | SV-03 | 서버 | Agent 등록 코드 (1회성, 만료) 발급, 장비 토큰 발급·폐기 | MVP |
 | SV-04 | 서버 | Presence: 30초 heartbeat 없으면 오프라인, 상태 변경 push | MVP |
@@ -158,7 +158,7 @@ MVP는 이지리모트 대체에 필요한 범위이고, 2차는 운영 안정�
 ### 보안
 
 - 전 채널 TLS 1.2 이상 (Win7·Win10의 SChannel은 TLS 1.3 미지원), 평문 포트 없음, 인증서 pinning
-- 관리자 MFA, RBAC, 장비 토큰 폐기 가능, 등록 코드 1회성·만료
+- RBAC, 장비 토큰 폐기 가능, 등록 코드 1회성·만료
 - Agent 토큰은 DPAPI(LocalMachine)로 암호화 저장
 - 실행 파일·업데이트 패키지 코드 서명 (EV 인증서 권장)
 - 감사 로그는 수정 불가 저장, 보관 기간은 미결정
@@ -228,7 +228,7 @@ Envelope {
 | Site | id, customer\_id, name |
 | Device | id, site\_id, name, os, agent\_version, monitors(JSON), last\_seen, token\_hash, revoked |
 | EnrollCode | code\_hash, site\_id, expires\_at, used\_at |
-| AdminUser | id, login, pw\_hash, totp\_secret(암호화), role |
+| AdminUser | id, login, pw\_hash, role |
 | Permission | admin\_id, scope(customer/site), level(control/view) |
 | Session | id, device\_id, admin\_id, mode, monitor, started\_at, ended\_at |
 | AuditLog | id, at, actor, device\_id, action, detail(JSON) |
@@ -267,7 +267,7 @@ Envelope {
 | Win7 GDI 캡처 CPU 부하 | 현장 PC 느려짐, fps 저하 | PoC에서 측정, 변경 블록만 전송, fps 상한 |
 | 백신·EDR의 Agent 차단 | 설치·연결 실패 | 코드 서명, 고객사에 예외 등록 안내문 |
 | 고객사 프록시·방화벽 | 서버 연결 불가 | 443 단일 포트, HTTP 프록시 설정 지원 |
-| 관리자 계정 탈취 | 무인 접속으로 설비 PC 위험 | MFA, RBAC, 감사 로그, 접속 배너 |
+| 관리자 계정 탈취 | 무인 접속으로 설비 PC 위험 | 실패 잠금, RBAC, 감사 로그, 접속 배너 |
 | 서버 단일 장애점 | 전체 원격 불가 | 장애 시 재시작 자동화, 이후 Relay 분리·이중화 |
 | Embedded PC 쓰기 필터 | 재부팅 시 등록 정보 사라짐 | 설치 전 점검, 예외 경로 등록 |
 

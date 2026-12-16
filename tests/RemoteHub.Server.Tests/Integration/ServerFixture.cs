@@ -37,7 +37,6 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
     private static int _ipCounter;
 
     public string DbName { get; } = $"RemoteHub_Test_{Guid.NewGuid():N}";
-    private readonly string _keysDir = Path.Combine(Path.GetTempPath(), "RemoteHubTestKeys", Guid.NewGuid().ToString("N"));
 
     public string ConnectionString => $"Server=.\\SQLEXPRESS;Database={DbName};Trusted_Connection=True;TrustServerCertificate=True";
 
@@ -47,7 +46,6 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         builder.UseSetting("ConnectionStrings:Db", ConnectionString);
         builder.UseSetting("RemoteHub:BootstrapAdmin", BootstrapLogin);
         builder.UseSetting("RemoteHub:BootstrapAdminPassword", BootstrapPassword);
-        builder.UseSetting("RemoteHub:DataProtectionKeysPath", _keysDir);
         builder.UseSetting("Updates:SpreadSeconds", "0"); // offer updates immediately; staggering has its own test
         builder.UseSetting("Updates:PublicKeyXml", ReleaseKey.ToXmlString(false));
         builder.ConfigureServices(s => s.AddTransient<IStartupFilter, TestIpStartupFilter>());
@@ -68,7 +66,6 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"IF DB_ID('{DbName}') IS NOT NULL BEGIN ALTER DATABASE [{DbName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{DbName}]; END";
         await cmd.ExecuteNonQueryAsync();
-        try { Directory.Delete(_keysDir, recursive: true); } catch (IOException) { }
     }
 
     public static string UniqueName(string prefix) => $"{prefix}-{Guid.NewGuid():N}"[..(prefix.Length + 13)];
@@ -92,31 +89,28 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
 
     public AppDb Db() => Services.CreateScope().ServiceProvider.GetRequiredService<AppDb>();
 
-    /// <summary>Creates a user with enrolled TOTP directly in the DB, then logs in over HTTP.</summary>
+    /// <summary>Creates a user directly in the DB, then logs in over HTTP.</summary>
     public async Task<TestUser> CreateUserAsync(string role, params Grant[] grants)
     {
         var login = UniqueName("u");
         var password = "password-" + Guid.NewGuid().ToString("N")[..8];
-        var secret = Totp.NewSecret();
         await using (var db = Db())
         {
             var u = new AdminUser
             {
                 Login = login, PasswordHash = Passwords.Hash(password, 1000), Role = role, CreatedAt = DateTimeOffset.UtcNow,
-                TotpSecretProtected = Get<TotpProtector>().Protect(secret),
                 Permissions = grants.Select(g => new Permission { Scope = g.Scope, ScopeId = g.ScopeId, Level = g.Level }).ToList(),
             };
             db.AdminUsers.Add(u);
             await db.SaveChangesAsync();
-            var user = new TestUser(u.Id, login, password, secret, "");
+            var user = new TestUser(u.Id, login, password, "");
             return user with { Token = await LoginAsync(user) };
         }
     }
 
-    public async Task<string> LoginAsync(TestUser user, int stepOffset = 0)
+    public async Task<string> LoginAsync(TestUser user)
     {
-        var code = Totp.Code(user.Secret, Totp.StepAt(DateTimeOffset.UtcNow) + stepOffset);
-        var res = await Client().PostAsJsonAsync("/api/auth/login", new { login = user.Login, password = user.Password, totp = code });
+        var res = await Client().PostAsJsonAsync("/api/auth/login", new { login = user.Login, password = user.Password });
         res.StatusCode.Should().Be(HttpStatusCode.OK, await res.Content.ReadAsStringAsync());
         return (await res.Content.ReadFromJsonAsync<LoginBody>())!.Token!;
     }
@@ -197,8 +191,8 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
     }
 }
 
-public sealed record TestUser(int Id, string Login, string Password, byte[] Secret, string Token);
-public sealed record LoginBody(string? Token, bool TotpSetupRequired, string? TotpSetupUri, string? PendingToken, string Login, string Role, bool MustChangePassword);
+public sealed record TestUser(int Id, string Login, string Password, string Token);
+public sealed record LoginBody(string? Token, string Login, string Role);
 public sealed record EnrollCodeBody(int Id, string Code, DateTimeOffset ExpiresAt);
 public sealed record EnrollBody(Guid DeviceId, string DeviceToken);
 public sealed record ErrorBody(string Error, string Message);

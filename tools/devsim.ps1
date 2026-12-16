@@ -17,6 +17,12 @@ $listening = Get-NetTCPConnection -LocalPort 8443 -State Listen -ErrorAction Sil
 if ($listening) { Write-Output '서버가 이미 8443에서 실행 중 - 그대로 씁니다.' }
 else { Start-Process pwsh -ArgumentList '-NoExit', '-Command', "Set-Location '$root'; `$env:RemoteHub__LoginRateLimitPerMinute = '1000'; dotnet run --project src/RemoteHub.Server --no-build" }
 
+# The login window has no server settings: give a Console that was never configured the dev server address and pin.
+$consoleJson = Join-Path $env:APPDATA 'RemoteHub/console.json'
+if (-not (Test-Path $consoleJson)) {
+    New-Item -ItemType Directory -Force (Split-Path $consoleJson) | Out-Null
+    @{ serverUrl = 'https://localhost:8443'; certPin = (Get-Content secrets/dev-cert.pin.txt -Raw).Trim() } | ConvertTo-Json | Set-Content $consoleJson
+}
 if (-not $NoConsole) { Start-Process (Join-Path $root 'src/RemoteHub.Console/bin/Debug/net10.0-windows/RemoteHub.Console.exe') }
 
 $simArgs = @()

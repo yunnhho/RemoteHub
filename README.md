@@ -26,10 +26,16 @@ pwsh tools/dev-cert.ps1 -Password <pfx 비밀번호>     # 출력된 PIN을 Cons
 # 2) 서버 (설정·user-secrets: src/RemoteHub.Server/README.md)
 dotnet run --project src/RemoteHub.Server             # https://localhost:8443
 # 3) 콘솔
-dotnet run --project src/RemoteHub.Console            # 로그인 창의 "서버 설정"에 URL과 PIN 입력
+dotnet run --project src/RemoteHub.Console            # 접속할 서버는 console.json에서 읽음 (아래)
 ```
 
-**가상 테스트 환경:** `pwsh tools/devsim.ps1` 한 번으로 서버·Console과 함께 테스트 계정 `tester`(TOTP 미리 등록), 고객사 3곳, 가짜 PC 20대, 이 PC의 실제 Agent(콘솔 모드)를 띄웁니다. 로그인 정보와 TOTP 코드는 DevSim 창에 나옵니다. 옵션: `-NoBuild` `-Reset` `-NoAgent` `-NoConsole` (`tools/DevSim/Program.cs` 머리말 참고). 개발 DB `RemoteHub_Dev`에만 씁니다.
+**Console 서버 설정:** 로그인 화면에는 아이디·비밀번호만 있습니다. 접속할 서버는 `%APPDATA%\RemoteHub\console.json`에 적고, Console을 설치하는 PC마다 이 파일을 함께 배포하세요. 파일이 없으면 `https://localhost:8443`에 접속합니다. `certPin`을 비우면 시스템 신뢰 검증을 씁니다.
+
+```json
+{ "serverUrl": "https://hub:443", "certPin": "<인증서 SHA-256 지문>" }
+```
+
+**가상 테스트 환경:** `pwsh tools/devsim.ps1` 한 번으로 서버·Console과 함께 테스트 계정 `tester`, 고객사 3곳, 가짜 PC 20대, 이 PC의 실제 Agent(콘솔 모드)를 띄웁니다. 로그인 정보는 DevSim 창에 나옵니다. 옵션: `-NoBuild` `-Reset` `-NoAgent` `-NoConsole` (`tools/DevSim/Program.cs` 머리말 참고). 개발 DB `RemoteHub_Dev`에만 씁니다.
 
 ## Agent 설치 (MSI)
 
@@ -49,7 +55,7 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 - **규모 한계.** 장비 50대·Console 10개 이하, 서버 1대 기준입니다. 서버 이중화·부하분산은 지원하지 않습니다.
 - **감사 기록이 안 되면 중요 동작이 멈춥니다.** DB 장애로 감사 행을 못 쓰면 세션 시작·전원·Ctrl+Alt+Del·파일 업로드/조작·관리 변경이 `audit_unavailable`로 거부됩니다. DB 상태를 먼저 확인하세요.
 - **`control` 권한 = 그 PC의 관리자 권한.** 파일을 SYSTEM 권한으로 쓰고 전원을 끌 수 있으므로 꼭 필요한 사람에게만 주세요.
-- **새 계정은 바로 첫 로그인.** TOTP는 첫 로그인 때 비밀번호만으로 등록되므로, 계정을 만든 뒤 당사자가 곧바로 로그인해 등록하게 하세요.
+- **로그인은 아이디·비밀번호뿐.** 2단계 인증과 첫 로그인 비밀번호 변경이 없어 비밀번호가 유출되면 그대로 로그인됩니다. 특히 Admin은 모든 PC에서 SYSTEM 터미널을 쓸 수 있으니 길고 고유한 비밀번호를 쓰고, 서버는 사내망·VPN에서만 접근하게 하세요.
 - **제어 15분 유휴 → 보기 모드.** 입력이 없으면 화면은 유지된 채 보기로 바뀌고, 뷰어의 "제어 다시 얻기"로 돌아옵니다.
 - **서버 인증서 교체.** 교체 전에 `RemoteHub__AgentCertPins`에 현재·다음 지문(쉼표 구분)을 넣고 Agent들이 한 번 접속한 뒤 인증서를 바꾸세요. 아니면 모든 Agent가 연결을 거부합니다.
 - **리버스 프록시 뒤에 둘 때** `RemoteHub__KnownProxies__0=<프록시 IP>`를 설정해야 감사·rate limit에 실제 접속 IP가 남습니다.

@@ -26,9 +26,9 @@ public static class ConsoleEndpoints
     {
         api.MapGet("/me", (CurrentAdmin me) => Results.Ok(new
         {
-            login = me.Login, role = me.Role, mustChangePassword = me.MustChangePassword,
+            login = me.Login, role = me.Role,
             permissions = me.Grants.Select(g => new { scope = g.Scope, scopeId = g.ScopeId, level = g.Level }),
-        })).WithMetadata(AllowPendingPasswordChange.Instance);
+        }));
         api.MapGet("/tree", TreeAsync);
         api.MapGet("/devices", async (CurrentAdmin me, AppDb db, Presence presence) =>
             Results.Ok((await LoadDevicesAsync(db, null)).Select(d => ToDto(d, me, presence)).OfType<DeviceDto>()));

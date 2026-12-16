@@ -17,10 +17,4 @@ public partial class LoginWindow : Window
     }
 
     private void OnPasswordChanged(object sender, RoutedEventArgs e) => _vm.Password = PasswordBox.Password;
-
-    private void OnNewPasswordChanged(object sender, RoutedEventArgs e)
-    {
-        _vm.NewPassword = NewPasswordBox.Password;
-        _vm.ConfirmPassword = ConfirmPasswordBox.Password;
-    }
 }

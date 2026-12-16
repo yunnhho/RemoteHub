@@ -51,14 +51,13 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
-| POST | `/api/auth/login` | `{login,password,totp?}` → `{token?, totpSetupRequired, totpSetupUri?, pendingToken?, login, role, mustChangePassword}`. TOTP 미등록이면 `pendingToken`+`totpSetupUri` 반환, TOTP 필요한데 없으면 401 `totp_required` |
-| POST | `/api/auth/totp/confirm` | `{pendingToken, code}` → 로그인과 같은 형태 (`token`, `login`, `role`, `mustChangePassword` 포함) |
+| POST | `/api/auth/login` | `{login,password}` → `{token, login, role}` |
 | POST | `/api/auth/logout` | 토큰 폐기 + 그 토큰으로 연 원격 세션 종료(`SessionEnd{reason:"revoked"}`) |
 | POST | `/api/auth/change-password` | `{currentPassword,newPassword}`. 성공 시 현재 토큰을 뺀 그 사용자의 다른 토큰 전부 폐기 + 그 토큰들의 원격 세션 종료(`revoked`) |
 | GET | `/api/tree` | `[{id,name,sites:[{id,name,lines:[string]}]}]` 권한 범위만 |
 | GET | `/api/devices` | `[DeviceDto]` 권한 범위만, 실시간 상태 포함 |
 | GET | `/api/devices/{id}` | `DeviceDto` |
-| GET | `/api/me` | `{login, role, mustChangePassword, permissions:[{scope,scopeId,level}]}` |
+| GET | `/api/me` | `{login, role, permissions:[{scope,scopeId,level}]}` |
 
 `DeviceDto = {id, name, siteId, siteName, customerId, customerName, line, os, agentVersion, online, lastSeen, cpuPercent, memTotalBytes, memUsedBytes, disks:[{name,totalBytes,freeBytes}], loggedInUser, ipAddresses:[], monitors:[{index,name,x,y,width,height,primary}], activeSessions:[], revoked, permission:"control"|"view"}`
 
@@ -74,8 +73,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | DELETE | `/api/admin/devices/{id}` |
 | GET/POST | `/api/admin/users` `{login,password,role}` |
 | PUT | `/api/admin/users/{id}` `{role,disabled}` |
-| POST | `/api/admin/users/{id}/reset-password` `{newPassword}` (다음 로그인 시 변경 강제) |
-| POST | `/api/admin/users/{id}/reset-totp` |
+| POST | `/api/admin/users/{id}/reset-password` `{newPassword}` |
 | POST | `/api/admin/users/{id}/unlock` |
 | GET/PUT | `/api/admin/users/{id}/permissions` `[{scope:"customer"\|"site",scopeId,level:"control"\|"view"}]` |
 | GET/POST | `/api/admin/enroll-codes` POST `{siteId, expiresHours}` → `{code, expiresAt}` (평문은 이때만) |
@@ -89,13 +87,13 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 ### JSON 응답 형태 (관리 API, E2E 테스트로 확정)
 
-- 오류: 항상 `{ "error": "<code>", "message": "..." }`. 주요 code: 401 `unauthorized`·`invalid_credentials`·`invalid_totp`·`totp_required`·`invalid_pending_token` (잠긴 계정의 로그인도 `invalid_credentials`로 응답 — 계정 존재 여부 노출 방지. 잠금은 감사 `auth.locked`와 `GET /api/admin/users`의 `locked`로 확인. `locked`는 `/api/auth/totp/confirm`에서만 사용), 403 `password_change_required`(허용: `/api/me`, `/api/auth/logout`, `/api/auth/change-password`)·`forbidden`, 400 `weak_password`(10자 미만)·`invalid_*`, 404 `not_found`, 409 `name_taken`·`login_taken`·`has_children`·`version_exists`.
+- 오류: 항상 `{ "error": "<code>", "message": "..." }`. 주요 code: 401 `unauthorized`·`invalid_credentials` (잠긴 계정의 로그인도 `invalid_credentials`로 응답 — 계정 존재 여부 노출 방지. 잠금은 감사 `auth.locked`와 `GET /api/admin/users`의 `locked`로 확인), 403 `forbidden`, 400 `weak_password`(10자 미만)·`invalid_*`, 404 `not_found`, 409 `name_taken`·`login_taken`·`has_children`·`version_exists`.
 - id 타입: customer·site·user·enrollCode·release·audit = 정수, device·session = GUID 문자열. (Console은 모두 문자열로 보관하고 숫자처럼 보이는 id는 요청 본문에 숫자로 보냄. 서버는 웹 기본값이라 `"5"`도 수용)
 - `GET /api/admin/customers` → `[{id,name}]`, POST(201)/PUT → `{id,name}`
 - `GET /api/admin/sites` → `[{id,customerId,name}]`, POST(201)/PUT → 같은 형태
 - `PUT /api/admin/devices/{id}` → `{id,name,siteId,line}`, revoke/DELETE → 204
 - `GET /api/admin/enroll-codes` → `[{id,siteId,siteName,customerName,createdAt,createdBy,expiresAt,usedAt,usedByDeviceId}]` (사용 여부 = `usedAt != null`), POST → `{id,code,expiresAt}` (code 형식 `XXXX-XXXX-XXXX`)
-- `GET /api/admin/users` → `[{id,login,role,disabled,mustChangePassword,totpEnrolled,locked,lockedUntil,createdAt}]`, POST(201) → `{id,login,role}` (생성 계정은 첫 로그인 시 TOTP 등록 + 비밀번호 변경 강제), PUT → `{id,login,role,disabled}`, reset-password/reset-totp/unlock → 204
+- `GET /api/admin/users` → `[{id,login,role,disabled,locked,lockedUntil,createdAt}]`, POST(201) → `{id,login,role}`, PUT → `{id,login,role,disabled}`, reset-password/unlock → 204
 - `GET/PUT /api/admin/users/{id}/permissions` → `[{scope,scopeId,level}]`
 - `GET /api/admin/audit` → `[{id,at,actor,deviceId,action,detail}]` (`detail`은 JSON 문자열). `from` 포함, `to` 미포함(`at < to`) — Console은 종료일 다음날 0시(로컬)를 `to`로 보내 종료일을 포함시킴. `action`이 `*`로 끝나면 접두사 검색.
 - `GET /api/admin/releases` → `[{id,version,size,sha256,rolloutPercent,createdAt}]` (sha256 소문자 hex), POST multipart 필드 `version`, `package`(파일), `signature`(base64), `rolloutPercent` → 201 같은 형태, PUT → 204
@@ -194,8 +192,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 
 ### 보안 (SV-01, SV-02)
 - 비밀번호: PBKDF2-SHA256 210,000회, 형식 `pbkdf2-sha256$<iter>$<salt>$<hash>` (Agent 보호 비밀번호도 동일 형식 → Agent에도 검증 코드 필요).
-- TOTP: RFC 6238, SHA1, 6자리, 30초, ±1 step. 비밀은 ASP.NET Data Protection으로 암호화 저장.
-- TOTP 최초 등록은 비밀번호만으로 가능(첫 로그인 시 등록). 등록 전 계정의 비밀번호가 유출되면 공격자가 먼저 TOTP를 등록할 수 있으므로, 계정을 만들면 곧바로 당사자가 첫 로그인을 하도록 안내(알려진 위험, 현행 유지).
+- 로그인은 아이디+비밀번호만(2026-12-16 결정: TOTP와 첫 로그인 비밀번호 변경 강제 제거). 비밀번호 유출 = 계정 탈취이며 Admin은 SYSTEM 터미널까지 가능(알려진 위험). 5회 실패 시 15분 잠금과 IP별 로그인 횟수 제한은 유지.
 - 로그인 5회 연속 실패 → 15분 잠금. 관리자 토큰은 로그아웃(Console 종료 시 자동 로그아웃 포함)·폐기 전까지 유지. 절대 만료 없음. 열린 `/ws/console`이 있으면 Housekeeping이 5초마다 사용 중으로 갱신하고, Console 없이 10분 미사용(비정상 종료·네트워크 단절)이면 만료.
 - 제어 세션(STREAM·CONTROL)은 Console의 키보드·마우스·클립보드 입력 없이 15분이 지나면 서버가 **보기 모드로 전환**(종료 아님, Ping은 입력 아님): `SessionModeChanged{mode=VIEW, reason="idle"}`를 Console·Helper에 보내고 감사 `session.mode_change`. 전환된 세션은 보기 세션으로 셈(다른 사람이 제어 가능). 뷰어의 "제어 다시 얻기" → `ControlRequest` → 서버가 control 권한과 다른 제어자 유무를 다시 검사해 `regained`(제어 복귀) 또는 `busy`(holder 표시)/`forbidden`. 보기·파일 세션은 해당 없음.
 - 제어권 강제 회수: Admin이 `SessionRequest{takeover:true}`로 제어를 요청하면 기존 제어 세션과 **같은 사용자의 그 PC 파일 세션**을 `taken_over`로 종료(감사 `session.takeover`, detail `{sessionId, from}`)하고 새 세션을 염. 회수 판정과 새 세션 예약은 busy 검사와 같은 잠금 안에서 한 번에 처리. 끊긴 업로드는 나중에 `.rhpart`로 이어받기. Admin이 아니면 takeover 무시. 제어 `busy` 응답의 message는 `<login> 님이 제어 중입니다.` → Console은 Admin에게 강제 회수 확인 대화상자를 띄움.
@@ -205,10 +202,10 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
 - 권한 판정: Admin → control. 아니면 Permission 중 장비의 site 또는 customer에 해당하는 최고 level. 없으면 접근 불가(목록에서도 숨김).
 - 비밀값: `ConnectionStrings__Db`, `Kestrel__Certificates__Default__Path/Password`, `RemoteHub__BootstrapAdminPassword` 등 환경 변수/user-secrets.
-- 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성(다음 로그인 시 비밀번호 변경 강제).
+- 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성.
 
 ## 서버 재시작 (운영)
-- 관리자 토큰·세션·Presence는 메모리에만 있음 → 재시작하면 **모든 Console이 로그아웃**(다음 연결에서 401 → 열린 뷰어·파일 전송·관리 창이 닫히고 로그인 화면, 비밀번호+TOTP 재입력), 진행 중인 원격 세션·파일 전송은 끊김(업로드는 같은 파일을 다시 올리면 이어받기). Agent는 백오프(최대 60초) 후 재접속.
+- 관리자 토큰·세션·Presence는 메모리에만 있음 → 재시작하면 **모든 Console이 로그아웃**(다음 연결에서 401 → 열린 뷰어·파일 전송·관리 창이 닫히고 로그인 화면, 비밀번호 재입력), 진행 중인 원격 세션·파일 전송은 끊김(업로드는 같은 파일을 다시 올리면 이어받기). Agent는 백오프(최대 60초) 후 재접속.
 - 서버 업데이트·재부팅은 사용 시간 외(야간)에 공지 후 진행.
 - 시작 시 이전 실행에서 열린 채 남은 `Sessions` 행(`EndedAt` NULL)을 `server_restart`로 닫고 감사 `session.end`를 기록.
 
