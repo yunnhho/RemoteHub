@@ -73,20 +73,3 @@ public sealed class ClipboardSync
         return text;
     }
 }
-
-public static class OtpAuth
-{
-    /// <summary>Extracts the base32 secret from an otpauth:// URI, or null.</summary>
-    public static string? GetSecret(string? uri)
-    {
-        if (string.IsNullOrWhiteSpace(uri)) return null;
-        var q = uri.IndexOf('?');
-        if (q < 0) return null;
-        foreach (var part in uri[(q + 1)..].Split('&'))
-        {
-            var kv = part.Split('=', 2);
-            if (kv.Length == 2 && kv[0].Equals("secret", StringComparison.OrdinalIgnoreCase)) return Uri.UnescapeDataString(kv[1]);
-        }
-        return null;
-    }
-}

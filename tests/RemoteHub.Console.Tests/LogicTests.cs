@@ -296,15 +296,6 @@ public class ClipboardSyncTests
 public class MiscLogicTests
 {
     [Fact]
-    public void OtpAuth_ExtractsSecret()
-    {
-        OtpAuth.GetSecret("otpauth://totp/RemoteHub:me?secret=JBSWY3DPEHPK3PXP&issuer=RemoteHub").Should().Be("JBSWY3DPEHPK3PXP");
-        OtpAuth.GetSecret("otpauth://totp/x?issuer=a").Should().BeNull();
-        OtpAuth.GetSecret("nothing").Should().BeNull();
-        OtpAuth.GetSecret(null).Should().BeNull();
-    }
-
-    [Fact]
     public void RemotePath_Helpers()
     {
         RemotePath.Combine(@"C:\", "a").Should().Be(@"C:\a");

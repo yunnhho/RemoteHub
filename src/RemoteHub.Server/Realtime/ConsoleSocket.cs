@@ -23,9 +23,9 @@ public sealed class ConsoleSocket(
             return;
         }
         var me = await CurrentAdmin.AuthenticateAsync(ctx);
-        if (me is null || me.MustChangePassword)
+        if (me is null)
         {
-            ctx.Response.StatusCode = me is null ? StatusCodes.Status401Unauthorized : StatusCodes.Status403Forbidden;
+            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();

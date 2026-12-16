@@ -4,7 +4,6 @@ using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 using RemoteHub.Console.ViewModels;
 using RemoteHub.Protocol;
-using RemoteHub.Server.Security;
 
 namespace RemoteHub.E2E.Tests;
 
@@ -12,59 +11,26 @@ namespace RemoteHub.E2E.Tests;
 public sealed class LoginAndAdminTests(E2EServer server)
 {
     [Fact]
-    public async Task Bootstrap_admin_goes_through_totp_setup_and_forced_password_change()
+    public async Task Bootstrap_admin_logs_in_with_id_and_password_only()
     {
-        var f = server.Flow;
-        f.AfterLoginStep.Should().Be(LoginStep.TotpSetup, f.AfterLoginError);
-        f.TotpSetupUri.Should().StartWith("otpauth://totp/");
-        f.AfterConfirmStep.Should().Be(LoginStep.ChangePassword, "bootstrap admin must change the password: " + f.AfterConfirmError);
-        f.AfterChangeError.Should().BeEmpty();
-        f.Result!.Role.Should().Be("Admin");
-        f.Result.Login.Should().Be(E2EServer.BootstrapLogin);
+        server.Login!.Role.Should().Be("Admin");
+        server.Login.Login.Should().Be(E2EServer.BootstrapLogin);
 
         using var api = server.Api();
         var me = await api.GetAsync<JsonElement>("api/me");
         me.GetProperty("login").GetString().Should().Be(E2EServer.BootstrapLogin);
         me.GetProperty("role").GetString().Should().Be("Admin");
-        me.GetProperty("mustChangePassword").GetBoolean().Should().BeFalse();
-
-        // Second login: TOTP required → Console must recognise the server's {error:"totp_required"}.
-        using var anon = server.Api(token: "");
-        var ex = await FluentActions.Awaiting(() => anon.LoginAsync(E2EServer.BootstrapLogin, E2EServer.NewPassword, null))
-            .Should().ThrowAsync<ApiException>();
-        ex.Which.Code.Should().Be("totp_required");
-        var step = Totp.StepAt(DateTimeOffset.UtcNow) + 1; // confirm consumed the current step (replay protection)
-        var ok = await anon.LoginAsync(E2EServer.BootstrapLogin, E2EServer.NewPassword, Totp.Code(server.AdminTotpSecret, step));
-        ok.Token.Should().NotBeNullOrEmpty();
-        ok.MustChangePassword.Should().BeFalse();
     }
 
     [Fact]
-    public async Task Admin_created_user_must_set_up_totp_and_change_password_before_using_the_api()
+    public async Task Admin_created_user_can_use_the_api_right_after_login()
     {
         using var admin = server.Api();
         var login = E2EServer.Unique("new");
         await admin.SendAsync(HttpMethod.Post, "api/admin/users", new { login, password = "initial-pass-1", role = "User" });
 
         using var api = server.Api(token: "");
-        var r = await api.LoginAsync(login, "initial-pass-1", null);
-        r.TotpSetupRequired.Should().BeTrue();
-        r.MustChangePassword.Should().BeTrue();
-        var secret = Base32.Decode(RemoteHub.Console.Logic.OtpAuth.GetSecret(r.TotpSetupUri)!);
-        var confirmed = await api.ConfirmTotpAsync(r.PendingToken!, Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow)));
-        confirmed.Token.Should().NotBeNullOrEmpty();
-        confirmed.MustChangePassword.Should().BeTrue();
-        api.Token = confirmed.Token;
-
-        var denied = await FluentActions.Awaiting(() => api.GetDevicesAsync()).Should().ThrowAsync<ApiException>();
-        denied.Which.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-        denied.Which.Code.Should().Be("password_change_required");
-        denied.Which.Message.Should().Contain("비밀번호");
-        (await api.GetAsync<JsonElement>("api/me")).GetProperty("mustChangePassword").GetBoolean().Should().BeTrue();
-
-        var weak = await FluentActions.Awaiting(() => api.ChangePasswordAsync("initial-pass-1", "short")).Should().ThrowAsync<ApiException>();
-        weak.Which.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        await api.ChangePasswordAsync("initial-pass-1", "second-pass-22");
+        api.Token = (await api.LoginAsync(login, "initial-pass-1")).Token;
         (await api.GetDevicesAsync()).Should().BeEmpty("a User without permissions sees no devices");
     }
 
@@ -155,8 +121,6 @@ public sealed class LoginAndAdminTests(E2EServer server)
         var user = vm.Users.Single(u => u.Login == login);
         user.Id.Should().NotBeNullOrEmpty();
         user.Role.Should().Be("User");
-        user.TotpEnrolled.Should().BeFalse();
-        vm.Users.Single(u => u.Login == E2EServer.BootstrapLogin).TotpEnrolled.Should().BeTrue("root enrolled TOTP");
 
         vm.SelectedUser = user;
         await TestUtil.Eventually(() => !vm.IsBusy, "permissions load");
@@ -175,12 +139,12 @@ public sealed class LoginAndAdminTests(E2EServer server)
         // lockout → unlock
         using (var anon = server.Api(token: ""))
             for (var i = 0; i < 5; i++)
-                await FluentActions.Awaiting(() => anon.LoginAsync(login, "wrong-password-x", null)).Should().ThrowAsync<ApiException>();
+                await FluentActions.Awaiting(() => anon.LoginAsync(login, "wrong-password-x")).Should().ThrowAsync<ApiException>();
         await vm.RefreshUsersCommand.ExecuteAsync(null);
         vm.Users.Single(u => u.Login == login).Locked.Should().BeTrue();
         using (var anon = server.Api(token: ""))
         {
-            var locked = await FluentActions.Awaiting(() => anon.LoginAsync(login, "operator-pass-1", null)).Should().ThrowAsync<ApiException>();
+            var locked = await FluentActions.Awaiting(() => anon.LoginAsync(login, "operator-pass-1")).Should().ThrowAsync<ApiException>();
             // A locked account answers like a wrong password (no account enumeration); the list above shows the lock.
             locked.Which.Code.Should().Be("invalid_credentials");
         }
@@ -193,7 +157,6 @@ public sealed class LoginAndAdminTests(E2EServer server)
         await TestUtil.Eventually(() => !vm.IsBusy, "permissions load");
         dialogs.Prompts.Enqueue("reset-pass-123");
         await vm.ResetPasswordCommand.ExecuteAsync(null);
-        await vm.ResetTotpCommand.ExecuteAsync(null);
 
         // permissions get + put
         vm.PermScope = "site";

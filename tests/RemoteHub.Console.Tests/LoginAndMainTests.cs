@@ -13,9 +13,10 @@ public class LoginViewModelTests
     {
         var h = new FakeHandler();
         var path = Path.Combine(Path.GetTempPath(), "rh-login-" + Guid.NewGuid().ToString("N"), "console.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """{"serverUrl":"https://srv:8443"}""");
         var vm = new LoginViewModel(new SettingsStore(path), s => new ApiClient(h, s.BaseUri))
         {
-            ServerUrl = "https://srv:8443",
             Login = "admin",
             Password = "pw",
         };
@@ -25,46 +26,46 @@ public class LoginViewModelTests
     }
 
     [Fact]
-    public async Task Login_Success_RaisesLoggedIn_AndPersistsOnlyServerSettings()
+    public async Task Login_Success_RaisesLoggedIn_AndClearsThePassword()
     {
-        var (vm, h, results, path) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"token":"T","login":"admin","role":"Admin","mustChangePassword":false}""");
-        vm.CertPin = new string('a', 64);
+        var (vm, h, results, _) = Make();
+        h.Respond = _ => FakeHandler.Json("""{"token":"T","login":"admin","role":"Admin"}""");
 
         await vm.LoginCommand.ExecuteAsync(null);
 
         results.Should().ContainSingle();
         results[0].Api.Token.Should().Be("T");
         results[0].Role.Should().Be("Admin");
-        var saved = File.ReadAllText(path);
-        saved.Should().Contain("srv:8443").And.NotContain("pw").And.NotContain("\"T\"");
+        h.Requests[0].RequestUri!.Host.Should().Be("srv", "the server comes from console.json");
+        vm.Password.Should().BeEmpty();
         vm.ErrorMessage.Should().BeEmpty();
     }
 
     [Fact]
     public async Task Login_ValidationErrors()
     {
-        var (vm, _, results, _) = Make();
+        var (vm, h, results, path) = Make();
         vm.Password = "";
         await vm.LoginCommand.ExecuteAsync(null);
         vm.ErrorMessage.Should().Contain("입력");
 
         vm.Password = "pw";
-        vm.ServerUrl = "http://insecure";
+        File.WriteAllText(path, """{"serverUrl":"http://insecure"}""");
         await vm.LoginCommand.ExecuteAsync(null);
         vm.ErrorMessage.Should().Contain("https");
+
+        File.WriteAllText(path, "{broken");
+        await vm.LoginCommand.ExecuteAsync(null);
+        vm.ErrorMessage.Should().Contain("console.json");
+        vm.IsBusy.Should().BeFalse();
+        h.Requests.Should().BeEmpty();
         results.Should().BeEmpty();
     }
 
     [Fact]
-    public async Task Login_TotpRequired_And_BadCredentials_ShowKoreanMessages()
+    public async Task Login_BadCredentials_And_ServerErrors_ShowKoreanMessages()
     {
         var (vm, h, _, _) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"error":"totp_required"}""", HttpStatusCode.Unauthorized);
-        await vm.LoginCommand.ExecuteAsync(null);
-        vm.ErrorMessage.Should().Contain("TOTP");
-        vm.Step.Should().Be(LoginStep.Credentials);
-
         h.Respond = _ => FakeHandler.Json("""{"error":"invalid"}""", HttpStatusCode.Unauthorized);
         await vm.LoginCommand.ExecuteAsync(null);
         vm.ErrorMessage.Should().Contain("올바르지");
@@ -82,83 +83,6 @@ public class LoginViewModelTests
         h.Respond = _ => FakeHandler.Json("""{"login":"a","role":"User"}""");
         await vm.LoginCommand.ExecuteAsync(null);
         vm.ErrorMessage.Should().Contain("토큰");
-        results.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task TotpSetup_ShowsSecret_ThenConfirms()
-    {
-        var (vm, h, results, _) = Make();
-        h.Respond = r => r.RequestUri!.AbsolutePath.EndsWith("login")
-            ? FakeHandler.Json("""{"totpSetupRequired":true,"totpSetupUri":"otpauth://totp/x?secret=ABC234&issuer=R","pendingToken":"P","login":"admin","role":"Admin"}""")
-            : FakeHandler.Json("""{"token":"T2","login":"admin","role":"Admin"}""");
-
-        await vm.LoginCommand.ExecuteAsync(null);
-        vm.Step.Should().Be(LoginStep.TotpSetup);
-        vm.IsTotpSetupStep.Should().BeTrue();
-        vm.TotpSecret.Should().Be("ABC234");
-        vm.TotpSetupUri.Should().Contain("otpauth://");
-
-        await vm.ConfirmTotpCommand.ExecuteAsync(null);
-        vm.ErrorMessage.Should().Contain("6자리");
-
-        vm.TotpCode = "123456";
-        await vm.ConfirmTotpCommand.ExecuteAsync(null);
-        results.Should().ContainSingle().Which.Api.Token.Should().Be("T2");
-    }
-
-    [Fact]
-    public async Task TotpSetup_BackReturnsToCredentials()
-    {
-        var (vm, h, _, _) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"totpSetupRequired":true,"totpSetupUri":"otpauth://x?secret=S","pendingToken":"P","login":"a","role":"User"}""");
-        await vm.LoginCommand.ExecuteAsync(null);
-        vm.BackCommand.Execute(null);
-        vm.Step.Should().Be(LoginStep.Credentials);
-        vm.IsCredentialsStep.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task MustChangePassword_ForcesChangeBeforeCompleting()
-    {
-        var (vm, h, results, _) = Make();
-        h.Respond = r => r.RequestUri!.AbsolutePath.EndsWith("change-password")
-            ? new HttpResponseMessage(HttpStatusCode.OK)
-            : FakeHandler.Json("""{"token":"T","login":"admin","role":"Admin","mustChangePassword":true}""");
-
-        await vm.LoginCommand.ExecuteAsync(null);
-        vm.Step.Should().Be(LoginStep.ChangePassword);
-        results.Should().BeEmpty();
-
-        await vm.ChangePasswordCommand.ExecuteAsync(null);
-        vm.ErrorMessage.Should().Contain("새 비밀번호");
-
-        vm.NewPassword = "n1"; vm.ConfirmPassword = "n2";
-        await vm.ChangePasswordCommand.ExecuteAsync(null);
-        vm.ErrorMessage.Should().Contain("일치");
-
-        vm.ConfirmPassword = "n1"; vm.NewPassword = "n1"; vm.Password = "n1";
-        await vm.ChangePasswordCommand.ExecuteAsync(null);
-        vm.ErrorMessage.Should().Contain("달라야");
-
-        vm.Password = "pw";
-        await vm.ChangePasswordCommand.ExecuteAsync(null);
-        results.Should().ContainSingle();
-        h.Bodies.Last().Should().Contain("\"currentPassword\":\"pw\"").And.Contain("\"newPassword\":\"n1\"");
-        vm.Password.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task ChangePassword_ServerRejects_ShowsServerMessage()
-    {
-        var (vm, h, results, _) = Make();
-        h.Respond = r => r.RequestUri!.AbsolutePath.EndsWith("change-password")
-            ? FakeHandler.Json("""{"message":"너무 짧습니다"}""", HttpStatusCode.BadRequest)
-            : FakeHandler.Json("""{"token":"T","login":"a","role":"User","mustChangePassword":true}""");
-        await vm.LoginCommand.ExecuteAsync(null);
-        vm.NewPassword = "x"; vm.ConfirmPassword = "x";
-        await vm.ChangePasswordCommand.ExecuteAsync(null);
-        vm.ErrorMessage.Should().Be("너무 짧습니다");
         results.Should().BeEmpty();
     }
 }

@@ -146,10 +146,9 @@ public class AdminViewModelTests
 
         h.Dialogs.Prompts.Enqueue("Temp1!");
         await vm.ResetPasswordCommand.ExecuteAsync(null);
-        await vm.ResetTotpCommand.ExecuteAsync(null);
         await vm.UnlockUserCommand.ExecuteAsync(null);
         var paths = h.Http.Requests.Select(r => r.RequestUri!.AbsolutePath).ToList();
-        paths.Should().Contain("/api/admin/users/5/reset-password").And.Contain("/api/admin/users/5/reset-totp").And.Contain("/api/admin/users/5/unlock");
+        paths.Should().Contain("/api/admin/users/5/reset-password").And.Contain("/api/admin/users/5/unlock");
         vm.RefreshUsersCommand.Execute(null);
 
         vm.SelectedUser = null;

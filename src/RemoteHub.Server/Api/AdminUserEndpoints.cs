@@ -26,14 +26,13 @@ public static partial class AdminUserEndpoints
             var users = await db.AdminUsers.AsNoTracking().OrderBy(u => u.Login).ToListAsync();
             return Results.Ok(users.Select(u => new
             {
-                u.Id, u.Login, u.Role, u.Disabled, u.MustChangePassword, totpEnrolled = u.TotpSecretProtected != null,
+                u.Id, u.Login, u.Role, u.Disabled,
                 locked = Lockout.IsLocked(u, now), u.LockedUntil, u.CreatedAt,
             }));
         });
         admin.MapPost("/users", CreateAsync);
         admin.MapPut("/users/{id:int}", UpdateAsync);
         admin.MapPost("/users/{id:int}/reset-password", ResetPasswordAsync);
-        admin.MapPost("/users/{id:int}/reset-totp", ResetTotpAsync);
         admin.MapPost("/users/{id:int}/unlock", UnlockAsync);
         admin.MapGet("/users/{id:int}/permissions", async (int id, AppDb db) =>
             await db.AdminUsers.AnyAsync(u => u.Id == id)
@@ -51,7 +50,7 @@ public static partial class AdminUserEndpoints
         var u = new AdminUser
         {
             Login = req.Login, PasswordHash = Passwords.Hash(req.Password!), Role = req.Role!,
-            MustChangePassword = true, CreatedAt = clock.GetUtcNow(),
+            CreatedAt = clock.GetUtcNow(),
         };
         db.AdminUsers.Add(u);
         if (await AdminOrgEndpoints.SaveOrConflictAsync(db, "login_taken", audit, me.Login, "admin.user.create", null,
@@ -80,20 +79,8 @@ public static partial class AdminUserEndpoints
         var u = await db.AdminUsers.FindAsync(id);
         if (u is null) return Api.NotFound();
         u.PasswordHash = Passwords.Hash(req.NewPassword!);
-        u.MustChangePassword = true;
         Lockout.RegisterSuccess(u);
         await audit.SaveAuditedAsync(db, me.Login, "admin.user.reset_password", null, () => new { u.Id, u.Login });
-        await kicker.KickAsync(u.Id);
-        return Results.NoContent();
-    }
-
-    private static async Task<IResult> ResetTotpAsync(int id, CurrentAdmin me, AppDb db, Audit audit, UserKicker kicker)
-    {
-        var u = await db.AdminUsers.FindAsync(id);
-        if (u is null) return Api.NotFound();
-        u.TotpSecretProtected = null;
-        u.TotpLastStep = 0;
-        await audit.SaveAuditedAsync(db, me.Login, "admin.user.reset_totp", null, () => new { u.Id, u.Login });
         await kicker.KickAsync(u.Id);
         return Results.NoContent();
     }

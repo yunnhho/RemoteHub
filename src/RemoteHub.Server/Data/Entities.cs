@@ -52,14 +52,10 @@ public class AdminUser
     public int Id { get; set; }
     public string Login { get; set; } = "";
     public string PasswordHash { get; set; } = "";
-    /// <summary>Data Protection ciphertext; null = TOTP not enrolled yet.</summary>
-    public string? TotpSecretProtected { get; set; }
-    public long TotpLastStep { get; set; }
     public string Role { get; set; } = "User";
     public int FailedCount { get; set; }
     public DateTimeOffset? LockedUntil { get; set; }
     public bool Disabled { get; set; }
-    public bool MustChangePassword { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public List<Permission> Permissions { get; set; } = [];
 }

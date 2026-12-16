@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace RemoteHub.Console.Services;
 
-/// <summary>Only server URL and certificate pin are persisted. Never passwords or tokens.</summary>
+/// <summary>Which server to use: console.json, deployed with the Console and not editable in the UI. Never passwords or tokens.</summary>
 public sealed class ConsoleSettings
 {
     public string ServerUrl { get; set; } = "https://localhost:8443";
@@ -46,6 +46,7 @@ public sealed class SettingsStore
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RemoteHub", "console.json");
     }
 
+    /// <summary>Missing file = defaults. Throws <see cref="InvalidDataException"/> (Korean message) when the file cannot be used.</summary>
     public ConsoleSettings Load()
     {
         try
@@ -55,14 +56,7 @@ public sealed class SettingsStore
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            return new ConsoleSettings(); // corrupt/unreadable settings fall back to defaults
+            throw new InvalidDataException("서버 설정 파일을 읽을 수 없습니다: " + _path, ex);
         }
-    }
-
-    public void Save(ConsoleSettings settings)
-    {
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
-        File.WriteAllText(_path, JsonSerializer.Serialize(
-            new ConsoleSettings { ServerUrl = settings.ServerUrl.Trim(), CertPin = settings.NormalizedPin }, Json.Options));
     }
 }

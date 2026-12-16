@@ -55,9 +55,9 @@ public static class Bootstrap
         db.AdminUsers.Add(new AdminUser
         {
             Login = login.Trim(), PasswordHash = Passwords.Hash(password), Role = Roles.Admin,
-            MustChangePassword = true, CreatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = DateTimeOffset.UtcNow,
         });
         await db.SaveChangesAsync();
-        log.LogInformation("Bootstrap admin {Login} created (password change required at first login).", login);
+        log.LogInformation("Bootstrap admin {Login} created.", login);
     }
 }

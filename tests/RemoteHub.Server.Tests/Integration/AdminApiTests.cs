@@ -72,7 +72,7 @@ public class AdminApiTests(ServerFixture f)
         (await admin.PostAsJsonAsync("/api/admin/users", new { login, password = "long-enough-1", role = "User" })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
         var list = await admin.GetFromJsonAsync<JsonElement>("/api/admin/users");
-        list.EnumerateArray().Should().Contain(u => u.GetProperty("login").GetString() == login && u.GetProperty("mustChangePassword").GetBoolean());
+        list.EnumerateArray().Should().Contain(u => u.GetProperty("login").GetString() == login);
 
         (await admin.PutAsJsonAsync($"/api/admin/users/{me.Id}", new { role = "User", disabled = false })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}", new { role = "Nope", disabled = false })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -82,8 +82,6 @@ public class AdminApiTests(ServerFixture f)
         (await admin.PostAsJsonAsync($"/api/admin/users/{id}/reset-password", new { newPassword = "x" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await admin.PostAsJsonAsync($"/api/admin/users/{id}/reset-password", new { newPassword = "brand-new-pass" })).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await admin.PostAsJsonAsync("/api/admin/users/999999/reset-password", new { newPassword = "brand-new-pass" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
-        (await admin.PostAsync($"/api/admin/users/{id}/reset-totp", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
-        (await admin.PostAsync("/api/admin/users/999999/reset-totp", null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await admin.PostAsync("/api/admin/users/999999/unlock", null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         var (customerId, siteId) = await f.CreateSiteAsync();
@@ -99,11 +97,9 @@ public class AdminApiTests(ServerFixture f)
         perms.Should().HaveCount(2);
         (await admin.GetAsync("/api/admin/users/999999/permissions")).StatusCode.Should().Be(HttpStatusCode.NotFound);
 
-        // New/reset users must change password before using the API.
-        await using var db = f.Db();
-        var stored = await db.AdminUsers.FindAsync(id);
-        stored!.MustChangePassword.Should().BeTrue();
-        stored.TotpSecretProtected.Should().BeNull();
+        // The reset password works as is: no forced change.
+        var token = await f.LoginAsync(new TestUser(id, login, "brand-new-pass", ""));
+        (await f.Client(token).GetAsync("/api/devices")).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]

@@ -1,5 +1,5 @@
 // Dev-only test bed against the local dev server (https://localhost:8443, DB RemoteHub_Dev). See docs/TESTING.md.
-//  1. Seeds the test Admin "tester" with a fixed password and a pre-enrolled TOTP secret (directly in the dev DB).
+//  1. Seeds the test Admin "tester" with a fixed password (directly in the dev DB).
 //  2. Creates 3 customers / 5 sites and 20 fake PCs (2 stay offline) that heartbeat and answer thumbnail requests.
 //  3. Enrolls and runs this PC's real Agent (--console) so view/control/files can be tried on a real screen.
 // Fake PC identities are kept in %LOCALAPPDATA%\RemoteHub\devsim\state.json, so reruns reuse the same devices.
@@ -9,7 +9,6 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
@@ -22,7 +21,6 @@ using RemoteHub.Server.Security;
 const string ServerUrl = "https://localhost:8443";
 const string TesterLogin = "tester";
 const string TesterPassword = "Tester-Dev-2026";
-var testerSecret = "RemoteHub-DevSim-Key"u8.ToArray(); // 20 bytes → Base32 shown in the manual
 
 var reset = args.Contains("--reset");
 var withAgent = !args.Contains("--no-agent");
@@ -72,16 +70,8 @@ try
     var runs = pcs.Where(p => !p.Offline).Select(p => RunFakeAsync(p, state[p.Name], jpegs[p.Name], stop.Token)).ToList();
 
     PrintBanner();
-    string lastCode = "";
     while (!stop.IsCancellationRequested)
     {
-        var code = Totp.Code(testerSecret, Totp.StepAt(DateTimeOffset.UtcNow));
-        if (code != lastCode)
-        {
-            var left = 30 - DateTimeOffset.UtcNow.ToUnixTimeSeconds() % 30;
-            Log($"tester TOTP 코드: {code}  ({left}초 남음)");
-            lastCode = code;
-        }
         if (agent is { HasExited: true }) { Log($"이 PC Agent가 종료됨(exit {agent.ExitCode}). {Path.Combine(simDir, "agent.log")} 확인"); agent = null; }
         try { await Task.Delay(1000, stop.Token); } catch (OperationCanceledException) { }
     }
@@ -115,36 +105,26 @@ async Task WaitForServerAsync()
     }
 }
 
-// Straight into the dev DB: the server only lets a user enroll TOTP with a secret it generates, and the manual needs
-// a fixed one. The secret is encrypted with the server's own Data Protection keys (same folder, same app name).
+// Straight into the dev DB, so no bootstrap admin credentials are needed.
 async Task SeedTesterAsync()
 {
-    var keys = new DirectoryInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteHub", "keys"));
-    var protector = new TotpProtector(DataProtectionProvider.Create(keys, b => b.SetApplicationName("RemoteHub.Server").ProtectKeysWithDpapi()));
-
     await using var db = new AppDb(Db());
     var user = await db.AdminUsers.SingleOrDefaultAsync(u => u.Login == TesterLogin);
     if (user is null) db.AdminUsers.Add(user = new AdminUser { Login = TesterLogin, CreatedAt = DateTimeOffset.UtcNow });
     user.PasswordHash = Passwords.Hash(TesterPassword);
-    user.TotpSecretProtected = protector.Protect(testerSecret);
-    user.TotpLastStep = 0;
     user.Role = Roles.Admin;
     user.FailedCount = 0;
     user.LockedUntil = null;
     user.Disabled = false;
-    user.MustChangePassword = false;
     await db.SaveChangesAsync();
-    Log($"테스트 계정 {TesterLogin} 준비 (Admin, TOTP 등록됨)");
+    Log($"테스트 계정 {TesterLogin} 준비 (Admin)");
 }
 
 async Task<ApiClient> LoginAsync()
 {
     var api = ApiClient.Create(new ConsoleSettings { ServerUrl = ServerUrl, CertPin = pin });
-    var r = await api.LoginAsync(TesterLogin, TesterPassword, Totp.Code(testerSecret, Totp.StepAt(DateTimeOffset.UtcNow)));
+    var r = await api.LoginAsync(TesterLogin, TesterPassword);
     api.Token = r.Token ?? throw new InvalidOperationException("로그인 응답에 토큰이 없습니다.");
-    // That login used the current TOTP step; clear it so the person can log in with the same code right away.
-    await using var db = new AppDb(Db());
-    await db.AdminUsers.Where(u => u.Login == TesterLogin).ExecuteUpdateAsync(s => s.SetProperty(u => u.TotpLastStep, 0));
     return api;
 }
 
@@ -351,7 +331,6 @@ void PrintBanner()
 {
     Log("────────────────────────────────────────────────────────");
     Log($"준비 완료. Console 로그인: {TesterLogin} / {TesterPassword}");
-    Log($"TOTP 비밀키(인증 앱 등록용): {Totp.Base32(testerSecret)}  — 아래 코드가 30초마다 갱신됩니다");
     Log("종료: Ctrl+C (이 PC Agent도 함께 종료)");
     Log("────────────────────────────────────────────────────────");
 }

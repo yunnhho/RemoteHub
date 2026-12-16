@@ -46,19 +46,11 @@ public sealed class ApiClient : IDisposable
     }
 
     // ---- auth ----
-    public Task<LoginResponse> LoginAsync(string login, string password, string? totp, CancellationToken ct = default) =>
-        SendAsync<LoginResponse>(HttpMethod.Post, "api/auth/login",
-            new { login, password, totp = string.IsNullOrWhiteSpace(totp) ? null : totp.Trim() }, ct, authFailureIsExpiry: false);
-
-    public Task<TotpConfirmResponse> ConfirmTotpAsync(string pendingToken, string code, CancellationToken ct = default) =>
-        SendAsync<TotpConfirmResponse>(HttpMethod.Post, "api/auth/totp/confirm",
-            new { pendingToken, code = code.Trim() }, ct, authFailureIsExpiry: false);
+    public Task<LoginResponse> LoginAsync(string login, string password, CancellationToken ct = default) =>
+        SendAsync<LoginResponse>(HttpMethod.Post, "api/auth/login", new { login, password }, ct, authFailureIsExpiry: false);
 
     /// <summary>An expired token on logout is not an expiry event: the user is leaving anyway.</summary>
     public Task LogoutAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Post, "api/auth/logout", null, ct, authFailureIsExpiry: false);
-
-    public Task ChangePasswordAsync(string current, string next, CancellationToken ct = default) =>
-        SendAsync(HttpMethod.Post, "api/auth/change-password", new { currentPassword = current, newPassword = next }, ct);
 
     // ---- queries ----
     public Task<List<TreeCustomer>> GetTreeAsync(CancellationToken ct = default) => GetAsync<List<TreeCustomer>>("api/tree", ct);
@@ -99,7 +91,7 @@ public sealed class ApiClient : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            throw new ApiException(0, "network", "서버에 연결할 수 없습니다. 주소와 인증서 지문을 확인하세요. (" + ex.Message + ")");
+            throw new ApiException(0, "network", "서버에 연결할 수 없습니다. 서버 설정 파일(%APPDATA%\\RemoteHub\\console.json)의 주소와 인증서 지문을 확인하세요. (" + ex.Message + ")");
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -128,17 +120,14 @@ public sealed class ApiClient : IDisposable
             }
         }
         catch (JsonException) { /* non-JSON error body: fall back to status text */ }
-        return new ApiException(resp.StatusCode, code, KoreanMessage(resp.StatusCode, code, message));
+        return new ApiException(resp.StatusCode, code, KoreanMessage(resp.StatusCode, message));
     }
 
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
-    internal static string KoreanMessage(HttpStatusCode status, string code, string serverMessage)
+    internal static string KoreanMessage(HttpStatusCode status, string serverMessage)
     {
-        if (code == "totp_required") return "TOTP 인증 코드를 입력하세요.";
-        if (code == "locked") return "로그인 실패가 반복되어 계정이 잠겨 있습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.";
-        if (code == "password_change_required") return "비밀번호를 변경해야 계속할 수 있습니다.";
         return status switch
         {
             HttpStatusCode.Unauthorized => "인증에 실패했거나 세션이 만료되었습니다.",

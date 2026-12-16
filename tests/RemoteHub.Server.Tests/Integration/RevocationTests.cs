@@ -140,7 +140,7 @@ public class RevocationTests(ServerFixture f)
         var l = await SetupAsync(Roles.User, (_, site) => new Grant("site", site, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
-        var second = await f.LoginAsync(l.User, stepOffset: 1);
+        var second = await f.LoginAsync(l.User);
         await l.Console.SendAsync(MsgType.SessionRequest, new SessionRequest { RequestId = "r", DeviceId = l.DeviceId.ToString(), Kind = SessionKind.Stream, Mode = SessionMode.View });
         var resp = (await l.Console.ExpectAsync(MsgType.SessionResponse)).Unpack(SessionResponse.Parser);
         (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + second)).Should().Be(401);
@@ -153,7 +153,7 @@ public class RevocationTests(ServerFixture f)
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var s = await OpenAsync(l, SessionKind.File, SessionMode.Control);
-        var other = await f.LoginAsync(l.User, stepOffset: 1);
+        var other = await f.LoginAsync(l.User);
 
         (await f.Client(other).PostAsJsonAsync("/api/auth/change-password", new { currentPassword = l.User.Password, newPassword = "brand-new-password-1" }))
             .StatusCode.Should().Be(HttpStatusCode.NoContent);

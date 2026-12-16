@@ -13,7 +13,7 @@ namespace RemoteHub.Server;
 /// </summary>
 public sealed class Housekeeping(
     Presence presence, Notifier notifier, SessionManager sessions, ConsoleRegistry consoles, AdminTokenStore tokens,
-    ThumbnailBroker thumbnails, UserKicker kicker, OneTimeTokens<PendingTotp> pendingTotp, IDbContextFactory<AppDb> dbFactory,
+    ThumbnailBroker thumbnails, UserKicker kicker, IDbContextFactory<AppDb> dbFactory,
     Audit audit, IConfiguration config, ILogger<Housekeeping> log) : BackgroundService
 {
     private static readonly TimeSpan FastTick = TimeSpan.FromSeconds(5);
@@ -67,7 +67,6 @@ public sealed class Housekeeping(
         foreach (var c in consoles.All) tokens.ValidateHash(c.TokenHash, touch: true); // open console = token in use
         tokens.Sweep();
         thumbnails.Sweep();
-        pendingTotp.Sweep();
         await kicker.DropInvalidTokensAsync(); // expired/revoked admin tokens: close consoles, end their relay sessions
     }
 

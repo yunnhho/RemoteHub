@@ -25,25 +25,24 @@ public sealed class FakeHandler : HttpMessageHandler
 public class SettingsTests
 {
     [Fact]
-    public void Store_RoundTrips_AndMissingFileGivesDefaults()
+    public void Store_ReadsFile_AndMissingFileGivesDefaults()
     {
-        var path = Path.Combine(Path.GetTempPath(), "rh-" + Guid.NewGuid().ToString("N"), "console.json");
+        var path = Path.Combine(Path.GetTempPath(), "rh-" + Guid.NewGuid().ToString("N") + ".json");
         var store = new SettingsStore(path);
         store.Load().ServerUrl.Should().Contain("https://");
 
-        store.Save(new ConsoleSettings { ServerUrl = " https://srv:443 ", CertPin = "ab:cd" });
+        File.WriteAllText(path, """{ "serverUrl": "https://srv:443", "certPin": "ab:cd" }""");
         var loaded = store.Load();
         loaded.ServerUrl.Should().Be("https://srv:443");
-        loaded.CertPin.Should().Be("ABCD");
-        File.ReadAllText(path).Should().NotContain("password").And.NotContain("token");
+        loaded.NormalizedPin.Should().Be("ABCD");
     }
 
     [Fact]
-    public void Store_CorruptFile_FallsBackToDefaults()
+    public void Store_CorruptFile_IsReportedWithItsPath()
     {
         var path = Path.Combine(Path.GetTempPath(), "rh-" + Guid.NewGuid().ToString("N") + ".json");
         File.WriteAllText(path, "{not json");
-        new SettingsStore(path).Load().ServerUrl.Should().StartWith("https://");
+        new SettingsStore(path).Invoking(s => s.Load()).Should().Throw<InvalidDataException>().WithMessage("*" + Path.GetFileName(path));
     }
 
     [Fact]
@@ -83,21 +82,11 @@ public class ApiClientTests
     public async Task Login_PostsCamelCaseAndParsesResponse()
     {
         var (c, h) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"token":"T","totpSetupRequired":false,"login":"admin","role":"Admin","mustChangePassword":true}""");
-        var r = await c.LoginAsync("admin", "pw", " 123456 ");
+        h.Respond = _ => FakeHandler.Json("""{"token":"T","login":"admin","role":"Admin"}""");
+        var r = await c.LoginAsync("admin", "pw");
         r.Token.Should().Be("T");
-        r.MustChangePassword.Should().BeTrue();
         h.Requests[0].RequestUri!.AbsolutePath.Should().Be("/api/auth/login");
-        h.Bodies[0].Should().Contain("\"login\":\"admin\"").And.Contain("\"totp\":\"123456\"");
-    }
-
-    [Fact]
-    public async Task Login_WithoutTotp_OmitsField()
-    {
-        var (c, h) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"login":"a","role":"User"}""");
-        await c.LoginAsync("a", "b", "");
-        h.Bodies[0].Should().NotContain("totp");
+        h.Bodies[0].Should().Contain("\"login\":\"admin\"").And.Contain("\"password\":\"pw\"");
     }
 
     [Fact]
@@ -116,10 +105,10 @@ public class ApiClientTests
         var (c, h) = Make();
         int fired = 0;
         c.Unauthorized += () => fired++;
-        h.Respond = _ => FakeHandler.Json("""{"error":"totp_required"}""", HttpStatusCode.Unauthorized);
+        h.Respond = _ => FakeHandler.Json("""{"error":"invalid_credentials"}""", HttpStatusCode.Unauthorized);
 
-        var ex = await Assert.ThrowsAsync<ApiException>(() => c.LoginAsync("a", "b", null));
-        ex.Code.Should().Be("totp_required");
+        var ex = await Assert.ThrowsAsync<ApiException>(() => c.LoginAsync("a", "b"));
+        ex.Code.Should().Be("invalid_credentials");
         fired.Should().Be(0);
 
         await Assert.ThrowsAsync<ApiException>(() => c.GetTreeAsync());
@@ -149,16 +138,10 @@ public class ApiClientTests
     {
         var (c, h) = Make();
         h.Respond = _ => FakeHandler.Json("""{"error":"weak_password","message":"비밀번호가 너무 짧습니다"}""", HttpStatusCode.BadRequest);
-        var ex = await Assert.ThrowsAsync<ApiException>(() => c.ChangePasswordAsync("a", "b"));
+        var ex = await Assert.ThrowsAsync<ApiException>(() => c.SendAsync(HttpMethod.Post, "api/admin/users", new { }));
         ex.Message.Should().Be("비밀번호가 너무 짧습니다");
         ex.Code.Should().Be("weak_password");
     }
-
-    [Theory]
-    [InlineData(HttpStatusCode.Unauthorized, "locked", "잠겨")]
-    [InlineData(HttpStatusCode.Forbidden, "password_change_required", "비밀번호를 변경")]
-    public void ServerErrorCodes_GetSpecificKoreanText(HttpStatusCode status, string code, string expected) =>
-        ApiClient.KoreanMessage(status, code, "").Should().Contain(expected);
 
     [Fact]
     public async Task NetworkFailure_BecomesApiException()
@@ -206,14 +189,10 @@ public class ApiClientTests
     }
 
     [Fact]
-    public async Task ConfirmTotp_AndMultipart()
+    public async Task Multipart_ParsesResponse()
     {
         var (c, h) = Make();
-        h.Respond = r => r.RequestUri!.AbsolutePath.EndsWith("confirm")
-            ? FakeHandler.Json("""{"token":"T2","login":"a","role":"Admin"}""")
-            : FakeHandler.Json("""{"id":1,"version":"1.0","rolloutPercent":10}""");
-        (await c.ConfirmTotpAsync("p", "123456")).Token.Should().Be("T2");
-        h.Bodies[0].Should().Contain("\"pendingToken\":\"p\"");
+        h.Respond = _ => FakeHandler.Json("""{"id":1,"version":"1.0","rolloutPercent":10}""");
 
         using var form = new MultipartFormDataContent { { new StringContent("1.0"), "version" } };
         (await c.SendMultipartAsync<ReleaseDto>("api/admin/releases", form)).Version.Should().Be("1.0");

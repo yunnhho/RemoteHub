@@ -2,7 +2,6 @@ using System.Net;
 using System.Security.Authentication;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using RemoteHub.Server;
 using RemoteHub.Server.Api;
@@ -25,16 +24,8 @@ var connectionString = config.GetConnectionString("Db")
 builder.Services.AddDbContextFactory<AppDb>(o => o.UseSqlServer(connectionString));
 builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContext());
 
-var keysPath = config["RemoteHub:DataProtectionKeysPath"] is { Length: > 0 } p ? p
-    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteHub", "keys");
-var dataProtection = builder.Services.AddDataProtection().SetApplicationName("RemoteHub.Server")
-    .PersistKeysToFileSystem(new DirectoryInfo(keysPath));
-if (OperatingSystem.IsWindows()) dataProtection.ProtectKeysWithDpapi();
-
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AdminTokenStore>();
-builder.Services.AddSingleton(sp => new OneTimeTokens<PendingTotp>(sp.GetRequiredService<TimeProvider>(), TimeSpan.FromMinutes(10)));
-builder.Services.AddSingleton<TotpProtector>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<Audit>();
 builder.Services.AddSingleton<Presence>();

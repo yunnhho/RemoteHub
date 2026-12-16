@@ -89,7 +89,7 @@
                         <WrapPanel DockPanel.Dock="Top">
                             <TextBlock Text="아이디" VerticalAlignment="Center"/>
                             <TextBox Width="110" Text="{Binding NewUserLogin, UpdateSourceTrigger=PropertyChanged}"/>
-                            <TextBlock Text="초기 비밀번호" VerticalAlignment="Center"/>
+                            <TextBlock Text="비밀번호" VerticalAlignment="Center"/>
                             <PasswordBox x:Name="NewUserPasswordBox" Width="110" Margin="2" PasswordChanged="OnNewUserPasswordChanged"/>
                             <ComboBox Width="70" ItemsSource="{x:Static vm:AdminViewModel.Roles}" SelectedItem="{Binding NewUserRole}"/>
                             <Button Content="계정 생성" Command="{Binding CreateUserCommand}"/>
@@ -98,7 +98,6 @@
                             <Button Content="역할 전환" Command="{Binding ToggleRoleCommand}"/>
                             <Button Content="비활성/활성" Command="{Binding ToggleDisabledCommand}"/>
                             <Button Content="비밀번호 초기화" Command="{Binding ResetPasswordCommand}"/>
-                            <Button Content="TOTP 초기화" Command="{Binding ResetTotpCommand}"/>
                             <Button Content="잠금 해제" Command="{Binding UnlockUserCommand}"/>
                             <Button Content="새로고침" Command="{Binding RefreshUsersCommand}"/>
                         </WrapPanel>
@@ -108,7 +107,6 @@
                                 <DataGridTextColumn Header="역할" Binding="{Binding Role}" Width="70"/>
                                 <DataGridCheckBoxColumn Header="비활성" Binding="{Binding Disabled}" Width="55"/>
                                 <DataGridCheckBoxColumn Header="잠김" Binding="{Binding Locked}" Width="45"/>
-                                <DataGridCheckBoxColumn Header="TOTP" Binding="{Binding TotpEnrolled}" Width="50"/>
                             </DataGrid.Columns>
                         </DataGrid>
                     </DockPanel>

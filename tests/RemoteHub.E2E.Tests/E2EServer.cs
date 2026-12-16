@@ -8,7 +8,6 @@ using Microsoft.Data.SqlClient;
 using RemoteHub.Console.Services;
 using RemoteHub.Console.ViewModels;
 using RemoteHub.Protocol.Transport;
-using RemoteHub.Server.Security;
 
 namespace RemoteHub.E2E.Tests;
 
@@ -20,7 +19,7 @@ public sealed class E2ECollection : ICollectionFixture<E2EServer>
 
 /// <summary>
 /// The real server on real Kestrel (HTTPS, self-signed cert generated here, free localhost port) with a throwaway
-/// SQL Server database. The bootstrap admin goes through the real Console login flow once (TOTP + password change).
+/// SQL Server database. The bootstrap admin goes through the real Console login flow once.
 /// </summary>
 public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
 {
@@ -34,7 +33,6 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
 
     public const string BootstrapLogin = "root";
     public const string BootstrapPassword = "bootstrap-password-1";
-    public const string NewPassword = "changed-password-22";
 
     private readonly string _workDir = Path.Combine(Path.GetTempPath(), "RemoteHubE2E", Guid.NewGuid().ToString("N"));
     private readonly string _pfxPath;
@@ -46,10 +44,9 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
     public string Pin { get; }
     public ConsoleSettings Settings => new() { ServerUrl = BaseUrl, CertPin = Pin };
 
-    /// <summary>Admin token after the full bootstrap login flow.</summary>
+    /// <summary>Admin token after the bootstrap login.</summary>
     public string AdminToken { get; private set; } = "";
-    public byte[] AdminTotpSecret { get; private set; } = [];
-    public LoginFlowRecord Flow { get; } = new();
+    public LoginResult? Login { get; private set; }
 
     public string WorkDir => _workDir;
 
@@ -85,7 +82,6 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("ConnectionStrings:Db", ConnectionString);
         builder.UseSetting("RemoteHub:BootstrapAdmin", BootstrapLogin);
         builder.UseSetting("RemoteHub:BootstrapAdminPassword", BootstrapPassword);
-        builder.UseSetting("RemoteHub:DataProtectionKeysPath", Path.Combine(_workDir, "keys"));
         builder.UseSetting("RemoteHub:LoginRateLimitPerMinute", "1000");
         builder.UseSetting("Updates:SpreadSeconds", "0");
         builder.UseSetting("Updates:PublicKeyXml", ReleaseKey.ToXmlString(false));
@@ -101,36 +97,20 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
         await BootstrapLoginAsync();
     }
 
-    /// <summary>Real LoginViewModel: credentials → TOTP setup → confirm → forced password change.</summary>
+    /// <summary>Real LoginViewModel with a deployed console.json.</summary>
     private async Task BootstrapLoginAsync()
     {
-        var store = new SettingsStore(Path.Combine(_workDir, "console.json"));
-        store.Save(Settings);
-        var vm = new LoginViewModel(store);
-        LoginResult? result = null;
-        vm.LoggedIn += r => result = r;
+        var path = Path.Combine(_workDir, "console.json");
+        await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(Settings));
+        var vm = new LoginViewModel(new SettingsStore(path));
+        vm.LoggedIn += r => Login = r;
 
         vm.Login = BootstrapLogin;
         vm.Password = BootstrapPassword;
         await vm.LoginCommand.ExecuteAsync(null);
-        Flow.AfterLoginStep = vm.Step;
-        Flow.AfterLoginError = vm.ErrorMessage;
-        Flow.TotpSetupUri = vm.TotpSetupUri;
-        AdminTotpSecret = Base32.Decode(vm.TotpSecret);
-
-        vm.TotpCode = Totp.Code(AdminTotpSecret, Totp.StepAt(DateTimeOffset.UtcNow));
-        await vm.ConfirmTotpCommand.ExecuteAsync(null);
-        Flow.AfterConfirmStep = vm.Step;
-        Flow.AfterConfirmError = vm.ErrorMessage;
-
-        vm.NewPassword = NewPassword;
-        vm.ConfirmPassword = NewPassword;
-        await vm.ChangePasswordCommand.ExecuteAsync(null);
-        Flow.AfterChangeError = vm.ErrorMessage;
-        Flow.Result = result;
-        if (result is null) throw new InvalidOperationException("bootstrap login failed: " + vm.ErrorMessage);
-        AdminToken = result.Api.Token!;
-        result.Api.Dispose();
+        if (Login is null) throw new InvalidOperationException("bootstrap login failed: " + vm.ErrorMessage);
+        AdminToken = Login.Api.Token!;
+        Login.Api.Dispose();
     }
 
     /// <summary>A fresh authenticated ApiClient going through cert pinning.</summary>
@@ -157,36 +137,4 @@ public sealed class E2EServer : WebApplicationFactory<Program>, IAsyncLifetime
     }
 
     public static string Unique(string prefix) => $"{prefix}-{Guid.NewGuid():N}"[..(prefix.Length + 9)];
-}
-
-public sealed class LoginFlowRecord
-{
-    public LoginStep AfterLoginStep { get; set; }
-    public string AfterLoginError { get; set; } = "";
-    public string TotpSetupUri { get; set; } = "";
-    public LoginStep AfterConfirmStep { get; set; }
-    public string AfterConfirmError { get; set; } = "";
-    public string AfterChangeError { get; set; } = "";
-    public LoginResult? Result { get; set; }
-}
-
-public static class Base32
-{
-    public static byte[] Decode(string s)
-    {
-        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        var bytes = new List<byte>();
-        int buffer = 0, bits = 0;
-        foreach (var c in s.TrimEnd('=').ToUpperInvariant())
-        {
-            buffer = (buffer << 5) | alphabet.IndexOf(c);
-            bits += 5;
-            if (bits >= 8)
-            {
-                bytes.Add((byte)(buffer >> (bits - 8)));
-                bits -= 8;
-            }
-        }
-        return bytes.ToArray();
-    }
 }
