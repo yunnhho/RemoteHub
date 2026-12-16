@@ -166,7 +166,7 @@ namespace RemoteHub.Agent.Helper
 
         private async Task ApplySettingsAsync(StreamSettings s, CancellationToken ct)
         {
-            _pump.Configure(s.Quality, s.MaxFps);
+            _pump.Configure(s.Quality);
             if (s.RequestKeyFrame) _pump.RequestKeyFrame();
             bool switched;
             lock (_gate)

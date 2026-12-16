@@ -19,13 +19,10 @@ namespace RemoteHub.Server.Data.Migrations
                         .Annotation("SqlServer:Identity", "1, 1"),
                     Login = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
                     PasswordHash = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
-                    TotpSecretProtected = table.Column<string>(type: "nvarchar(max)", nullable: true),
-                    TotpLastStep = table.Column<long>(type: "bigint", nullable: false),
                     Role = table.Column<string>(type: "nvarchar(20)", maxLength: 20, nullable: false),
                     FailedCount = table.Column<int>(type: "int", nullable: false),
                     LockedUntil = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: true),
                     Disabled = table.Column<bool>(type: "bit", nullable: false),
-                    MustChangePassword = table.Column<bool>(type: "bit", nullable: false),
                     CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false)
                 },
                 constraints: table =>
@@ -170,7 +167,8 @@ namespace RemoteHub.Server.Data.Migrations
                     LastSeen = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: true),
                     TokenHash = table.Column<string>(type: "nvarchar(64)", maxLength: 64, nullable: false),
                     Revoked = table.Column<bool>(type: "bit", nullable: false),
-                    CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false)
+                    CreatedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false),
+                    HardwareId = table.Column<string>(type: "nvarchar(64)", maxLength: 64, nullable: true)
                 },
                 constraints: table =>
                 {
@@ -272,6 +270,26 @@ namespace RemoteHub.Server.Data.Migrations
                 table: "Sites",
                 columns: new[] { "CustomerId", "Name" },
                 unique: true);
+
+            // Append-only audit log: UPDATE always fails. DELETE only succeeds inside the retention purge batch
+            // (Audit.PurgeAsync), which sets SESSION_CONTEXT 'audit_purge_before'; the cutoff must be at least
+            // one day in the past and every deleted row must be older than it.
+            migrationBuilder.Sql("""
+                CREATE TRIGGER dbo.TR_AuditLogs_AppendOnly ON dbo.AuditLogs
+                AFTER UPDATE, DELETE
+                AS
+                BEGIN
+                    SET NOCOUNT ON;
+                    IF NOT EXISTS (SELECT 1 FROM deleted) RETURN;
+                    IF EXISTS (SELECT 1 FROM inserted)
+                        THROW 51000, 'AuditLogs is append-only: UPDATE is not allowed.', 1;
+                    DECLARE @before datetimeoffset = TRY_CONVERT(datetimeoffset, SESSION_CONTEXT(N'audit_purge_before'));
+                    IF @before IS NULL OR @before > DATEADD(day, -1, SYSDATETIMEOFFSET())
+                        THROW 51001, 'AuditLogs is append-only: DELETE is only allowed for the retention purge.', 1;
+                    IF EXISTS (SELECT 1 FROM deleted WHERE At >= @before)
+                        THROW 51002, 'AuditLogs purge may only delete rows older than the retention cutoff.', 1;
+                END
+                """);
         }
 
         /// <inheritdoc />

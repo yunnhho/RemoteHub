@@ -48,7 +48,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.NewCustomerName = custName;
         await vm.AddCustomerCommand.ExecuteAsync(null);
         var cust = vm.Customers.Single(c => c.Name == custName);
-        cust.Id.Should().NotBeNullOrEmpty();
+        cust.Id.Should().BePositive();
         vm.SelectedCustomer = cust;
         var custRenamed = custName + "-r";
         dialogs.Prompts.Enqueue(custRenamed);
@@ -83,7 +83,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         await vm.CreateCodeCommand.ExecuteAsync(null);
         var codeRows = vm.Codes.Where(c => c.SiteId == site.Id).ToList();
         codeRows.Should().HaveCount(2);
-        codeRows.Should().OnlyContain(c => c.Id.Length > 0 && c.SiteName == site.Name && c.ExpiresAt > DateTimeOffset.UtcNow);
+        codeRows.Should().OnlyContain(c => c.Id > 0 && c.SiteName == site.Name && c.ExpiresAt > DateTimeOffset.UtcNow);
         codeRows.Count(c => c.Used).Should().Be(1, "the consumed code must show as used");
         vm.SelectedCode = codeRows.Single(c => !c.Used);
         await vm.DeleteCodeCommand.ExecuteAsync(null);
@@ -119,7 +119,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.NewUserRole = "User";
         await vm.CreateUserCommand.ExecuteAsync(null);
         var user = vm.Users.Single(u => u.Login == login);
-        user.Id.Should().NotBeNullOrEmpty();
+        user.Id.Should().BePositive();
         user.Role.Should().Be("User");
 
         vm.SelectedUser = user;
@@ -185,7 +185,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.ReleaseRollout = 0;
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         var rel = vm.Releases.Single(r => r.Version == version);
-        rel.Id.Should().NotBeNullOrEmpty();
+        rel.Id.Should().BePositive();
         rel.CreatedAt.Should().NotBeNull();
         rel.RolloutPercent.Should().Be(0);
         vm.SelectedRelease = rel;
@@ -208,7 +208,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.AuditAction = "admin.customer.*";
         await vm.SearchAuditCommand.ExecuteAsync(null);
         vm.Audit.Should().Contain(a => a.Action == "admin.customer.create" && a.Detail!.Contains(custName));
-        vm.Audit.Should().OnlyContain(a => a.Action!.StartsWith("admin.customer.") && a.Actor == E2EServer.BootstrapLogin && a.At != null && a.Id != null);
+        vm.Audit.Should().OnlyContain(a => a.Action!.StartsWith("admin.customer.") && a.Actor == E2EServer.BootstrapLogin && a.At != null && a.Id > 0);
         vm.AuditAction = "device.revoke";
         vm.AuditDevice = agent.DeviceId;
         await vm.SearchAuditCommand.ExecuteAsync(null);
@@ -235,7 +235,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
     {
         using var api = server.Api();
         var c = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = E2EServer.Unique("tc") });
-        var s = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = Json.IdValue(c.Id), name = E2EServer.Unique("ts") });
+        var s = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = E2EServer.Unique("ts") });
         s.CustomerId.Should().Be(c.Id);
         var tree = await api.GetTreeAsync();
         tree.Single(x => x.Id == c.Id).Sites.Single().Id.Should().Be(s.Id);

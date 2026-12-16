@@ -22,9 +22,9 @@ public sealed class DeviceDto
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    public string SiteId { get; set; } = "";
+    public int SiteId { get; set; }
     public string SiteName { get; set; } = "";
-    public string CustomerId { get; set; } = "";
+    public int CustomerId { get; set; }
     public string CustomerName { get; set; } = "";
     public string? Line { get; set; }
     public string? Os { get; set; }
@@ -47,14 +47,14 @@ public sealed class DeviceDto
 
 public sealed class TreeSite
 {
-    public string Id { get; set; } = "";
+    public int Id { get; set; }
     public string Name { get; set; } = "";
     public List<string> Lines { get; set; } = new();
 }
 
 public sealed class TreeCustomer
 {
-    public string Id { get; set; } = "";
+    public int Id { get; set; }
     public string Name { get; set; } = "";
     public List<TreeSite> Sites { get; set; } = new();
 }
@@ -69,22 +69,22 @@ public sealed class LoginResponse
 public sealed class PermissionDto
 {
     public string Scope { get; set; } = "site";
-    public string ScopeId { get; set; } = "";
+    public int ScopeId { get; set; }
     public string Level { get; set; } = "view";
 }
 
 public sealed class NamedItem
 {
-    public string Id { get; set; } = "";
+    public int Id { get; set; }
     public string Name { get; set; } = "";
-    public string CustomerId { get; set; } = "";
+    public int CustomerId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public string CustomerName { get; set; } = "";
     public override string ToString() => Name;
 }
 
 public sealed class UserDto
 {
-    public string Id { get; set; } = "";
+    public int Id { get; set; }
     public string Login { get; set; } = "";
     public string Role { get; set; } = "User";
     public bool Disabled { get; set; }
@@ -93,8 +93,8 @@ public sealed class UserDto
 
 public sealed class EnrollCodeDto
 {
-    public string Id { get; set; } = "";
-    public string? SiteId { get; set; }
+    public int Id { get; set; }
+    public int? SiteId { get; set; }
     public string? SiteName { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
     public DateTimeOffset? UsedAt { get; set; }
@@ -104,7 +104,7 @@ public sealed class EnrollCodeDto
 
 public sealed class ReleaseDto
 {
-    public string Id { get; set; } = "";
+    public int Id { get; set; }
     public string Version { get; set; } = "";
     public int RolloutPercent { get; set; }
     public DateTimeOffset? CreatedAt { get; set; }
@@ -112,7 +112,7 @@ public sealed class ReleaseDto
 
 public sealed class AuditEntryDto
 {
-    public string? Id { get; set; }
+    public long Id { get; set; }
     public DateTimeOffset? At { get; set; }
     public string? Actor { get; set; }
     public string? Action { get; set; }

@@ -85,10 +85,10 @@ namespace RemoteHub.Agent.Helper.Tests
         {
             var rig = new Rig();
             var s = rig.Session(true);
-            await s.HandleAsync(Env(MsgType.StreamSettings, new StreamSettings { Monitor = 7, Quality = StreamQuality.Low, MaxFps = 5 }), CancellationToken.None);
+            await s.HandleAsync(Env(MsgType.StreamSettings, new StreamSettings { Monitor = 7, Quality = StreamQuality.Low }), CancellationToken.None);
             Assert.Equal("P", rig.Pump.Monitor.Name);
             Assert.Equal(40, rig.Pump.Rate.Quality);
-            Assert.Equal(5, rig.Pump.Rate.Fps);
+            Assert.Equal(RateController.LowFpsCap, rig.Pump.Rate.Fps);
             Assert.Empty(rig.Transport.SentOf(MsgType.MonitorList, MonitorList.Parser));
         }
 

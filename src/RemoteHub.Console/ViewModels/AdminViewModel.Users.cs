@@ -29,7 +29,7 @@ public sealed partial class AdminViewModel
 
     private async Task LoadUsersAsync() => Replace(Users, await Api.GetAsync<List<UserDto>>("api/admin/users"));
 
-    private static string UserPath(UserDto u, string suffix = "") => "api/admin/users/" + Uri.EscapeDataString(u.Id) + suffix;
+    private static string UserPath(UserDto u, string suffix = "") => "api/admin/users/" + u.Id + suffix;
 
     private UserDto RequireUser() => SelectedUser ?? throw new ApiException(0, "invalid", "계정을 선택하세요.");
 
@@ -123,13 +123,13 @@ public sealed partial class AdminViewModel
     private Task SavePermissionsAsync() => Run(async () =>
     {
         var u = RequireUser();
-        var body = Permissions.Select(p => new { scope = p.Scope, scopeId = Json.IdValue(p.ScopeId), level = p.Level }).ToList();
+        var body = Permissions.Select(p => new { scope = p.Scope, scopeId = p.ScopeId, level = p.Level }).ToList();
         await Api.SendAsync(HttpMethod.Put, UserPath(u, "/permissions"), body);
     }, "권한을 저장했습니다.");
 
     public string DescribeTarget(PermissionDto p)
     {
         var list = p.Scope == "customer" ? Customers : Sites;
-        return list.FirstOrDefault(x => x.Id == p.ScopeId)?.Name ?? p.ScopeId;
+        return list.FirstOrDefault(x => x.Id == p.ScopeId)?.Name ?? p.ScopeId.ToString();
     }
 }

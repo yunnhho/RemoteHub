@@ -74,7 +74,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.Property(x => x.Action).HasMaxLength(64);
             e.HasIndex(x => x.At);
             e.HasIndex(x => new { x.DeviceId, x.At });
-            // Append-only: enforced by trigger TR_AuditLogs_AppendOnly (see migration AuditAppendOnly).
+            // Append-only: enforced by trigger TR_AuditLogs_AppendOnly (see migration Initial).
             e.ToTable(t => t.HasTrigger("TR_AuditLogs_AppendOnly"));
         });
         b.Entity<AgentRelease>(e =>

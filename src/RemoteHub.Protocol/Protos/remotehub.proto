@@ -302,7 +302,7 @@ enum StreamQuality {
 message StreamSettings {
   int32 monitor = 1;
   StreamQuality quality = 2;
-  int32 max_fps = 3;        // 0 = agent default
+  reserved 3;               // was max_fps
   bool request_key_frame = 4;
 }
 

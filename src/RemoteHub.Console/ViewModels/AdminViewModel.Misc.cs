@@ -52,7 +52,7 @@ public sealed partial class AdminViewModel
         if (CodeSite == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 사이트를 선택하세요.");
         if (CodeExpiresHours <= 0) throw new ApiException(0, "invalid", "만료 시간은 1시간 이상이어야 합니다.");
         var r = await Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes",
-            new { siteId = Json.IdValue(CodeSite.Id), expiresHours = CodeExpiresHours });
+            new { siteId = CodeSite.Id, expiresHours = CodeExpiresHours });
         IssuedCode = r.Code ?? "";
         IssuedCodeNote = "지금 한 번만 표시됩니다. 복사해서 안전한 곳에 전달하세요. 만료: " + r.ExpiresAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
         await LoadCodesAsync();
@@ -71,7 +71,7 @@ public sealed partial class AdminViewModel
     {
         var c = SelectedCode ?? throw new ApiException(0, "invalid", "삭제할 코드를 선택하세요.");
         if (!_dialogs.Confirm("선택한 등록 코드를 삭제하시겠습니까?", "삭제")) return;
-        await Api.SendAsync(HttpMethod.Delete, "api/admin/enroll-codes/" + Uri.EscapeDataString(c.Id), null);
+        await Api.SendAsync(HttpMethod.Delete, "api/admin/enroll-codes/" + c.Id, null);
         await LoadCodesAsync();
     }, "등록 코드를 삭제했습니다.");
 
@@ -156,7 +156,7 @@ public sealed partial class AdminViewModel
         var text = _dialogs.Prompt("배포 비율 변경", "배포 비율 (0~100%)", r.RolloutPercent.ToString());
         if (text == null) return;
         if (!int.TryParse(text, out var pct) || pct is < 0 or > 100) throw new ApiException(0, "invalid", "배포 비율은 0~100 사이의 정수여야 합니다.");
-        await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + Uri.EscapeDataString(r.Id), new { rolloutPercent = pct });
+        await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { rolloutPercent = pct });
         await LoadReleasesAsync();
     }, "배포 비율을 변경했습니다.");
 

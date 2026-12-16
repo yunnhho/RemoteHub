@@ -160,7 +160,7 @@ public sealed class SessionManager(
     {
         try
         {
-            await push.OfferWhenIdleAsync(state);
+            await push.OfferLatestAsync(state);
         }
         catch (Exception ex)
         {

@@ -351,7 +351,7 @@ public class DeviceRowTests
     {
         var d = new DeviceDto
         {
-            Id = "1", Name = "PC-A", SiteId = "s1", SiteName = "본사", CustomerId = "c1", CustomerName = "ACME",
+            Id = "1", Name = "PC-A", SiteId = 1, SiteName = "본사", CustomerId = 1, CustomerName = "ACME",
             Line = "L1", Online = false, Permission = "control", Os = "Win10", LoggedInUser = "kim",
             IpAddresses = { "10.0.0.5" },
             Disks = { new DiskDto { Name = "C:\\", TotalBytes = 100, FreeBytes = 25 }, new DiskDto { Name = "D:\\", TotalBytes = 100, FreeBytes = 90 } },
@@ -432,9 +432,9 @@ public class DeviceRowTests
         DeviceFilter.Matches(r, "kim 10.0", false, null).Should().BeTrue();
         DeviceFilter.Matches(r, "nomatch", false, null).Should().BeFalse();
         DeviceFilter.Matches(Row(), null, true, null).Should().BeFalse();
-        DeviceFilter.Matches(r, null, true, new TreeSelection("c1", "s1", "L1")).Should().BeTrue();
-        DeviceFilter.Matches(r, null, false, new TreeSelection("c2")).Should().BeFalse();
-        DeviceFilter.Matches(r, null, false, new TreeSelection("c1", "s2")).Should().BeFalse();
-        DeviceFilter.Matches(r, null, false, new TreeSelection("c1", "s1", "L9")).Should().BeFalse();
+        DeviceFilter.Matches(r, null, true, new TreeSelection(1, 1, "L1")).Should().BeTrue();
+        DeviceFilter.Matches(r, null, false, new TreeSelection(2)).Should().BeFalse();
+        DeviceFilter.Matches(r, null, false, new TreeSelection(1, 2)).Should().BeFalse();
+        DeviceFilter.Matches(r, null, false, new TreeSelection(1, 1, "L9")).Should().BeFalse();
     }
 }
