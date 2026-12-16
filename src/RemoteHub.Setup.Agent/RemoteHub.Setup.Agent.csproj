@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>RemoteHubAgentSetup</AssemblyName>
+    <RootNamespace>RemoteHub.Setup.Agent</RootNamespace>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteHub.Setup.Core\RemoteHub.Setup.Core.csproj" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.ServiceProcess" />
+  </ItemGroup>
+  <!-- SHA-256 list of the payload folder, passed by tools/build-setup.ps1 -->
+  <ItemGroup Condition="'$(PayloadManifest)' != ''">
+    <EmbeddedResource Include="$(PayloadManifest)" LogicalName="payload.sha256" />
+  </ItemGroup>
+</Project>

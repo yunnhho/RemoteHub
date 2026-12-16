@@ -204,6 +204,12 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 비밀값: `ConnectionStrings__Db`, `Kestrel__Certificates__Default__Path/Password`, `RemoteHub__BootstrapAdminPassword` 등 환경 변수/user-secrets.
 - 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성.
 
+## 서버 설치 (`--setup`)
+- 서버 setup이 관리자 권한으로 `RemoteHub.Server.exe --setup`을 실행하고 입력을 stdin JSON으로 넘김(비밀번호가 명령줄에 남지 않음). 결과는 stdout 마지막 줄의 JSON `{ok, certPin, adminCreated, error}`.
+- 순서: 입력 검증 → (업데이트면 `usp_BackupBeforeUpdate`) → 마이그레이션 → 서비스 계정 권한(`usp_GrantServiceAccount`) → 사용자가 없을 때만 최초 Admin → 인증서 → 설정 파일. 설정 파일이 있으면 설치된 것으로 보고, 기존 값은 바꾸지 않음.
+- `%ProgramData%\RemoteHub Server\appsettings.json`은 Windows 서비스로 실행될 때만 읽음. DACL은 SYSTEM·Administrators 전체, 서비스 계정 읽기. 다른 계정이 미리 만든 폴더면 거부.
+- DB 초기화는 `BootstrapService`(hosted service)가 Kestrel보다 먼저 실행. 설계: `docs/superpowers/specs/2026-12-16-setup-design.md`.
+
 ## 서버 재시작 (운영)
 - 관리자 토큰·세션·Presence는 메모리에만 있음 → 재시작하면 **모든 Console이 로그아웃**(다음 연결에서 401 → 열린 뷰어·파일 전송·관리 창이 닫히고 로그인 화면, 비밀번호 재입력), 진행 중인 원격 세션·파일 전송은 끊김(업로드는 같은 파일을 다시 올리면 이어받기). Agent는 백오프(최대 60초) 후 재접속.
 - 서버 업데이트·재부팅은 사용 시간 외(야간)에 공지 후 진행.
@@ -219,6 +225,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - MSI public property 중 `CERT_PIN`, `ENROLL_CODE`, `UNINSTALL_PASSWORD`는 Hidden(로그에 값 미기록).
 - `%ProgramData%\RemoteHub\agent.json`: `{serverUrl, certPin, enrollCode?}`
 - `%ProgramData%\RemoteHub\device.dat`: DPAPI(LocalMachine) 암호화 `{deviceId, deviceToken}`
+- `%ProgramData%\RemoteHub\status.json`: 마지막 연결 결과 `{state, error, at}` (토큰·코드 없음). 클라이언트 setup이 설치 성공 여부를 판단할 때 읽음
 - `%ProgramData%\RemoteHub\protect.dat`: 보호 비밀번호 해시 또는 `none`(보호 없음)
 - `%ProgramData%\RemoteHub\upgrade.pending`: 서비스가 시작한 업데이트 표식(제거 비밀번호 면제용, 30분 유효, 서비스 시작 시 삭제)
 - `%ProgramData%\RemoteHub\updates\<guid>\`: 업데이트 MSI 임시 폴더

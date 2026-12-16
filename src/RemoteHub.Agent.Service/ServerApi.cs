@@ -14,6 +14,13 @@ using RemoteHub.Protocol.Transport;
 
 namespace RemoteHub.Agent.Service
 {
+    /// <summary>The server answered the enrollment request with an error status (401 = wrong, used or expired code).</summary>
+    public sealed class EnrollException : HttpRequestException
+    {
+        public EnrollException(int statusCode, string message) : base(message) { StatusCode = statusCode; }
+        public int StatusCode { get; private set; }
+    }
+
     /// <summary>HTTPS calls to the server: enrollment and update download. Cert pin and proxy from agent.json.</summary>
     public static class ServerApi
     {
@@ -32,7 +39,7 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>POST /api/agent/enroll {code, machineName, os} → {deviceId, deviceToken}.</summary>
-        /// <exception cref="HttpRequestException">non-success status (message carries the status code)</exception>
+        /// <exception cref="EnrollException">non-success status</exception>
         public static async Task<DeviceCredentials> EnrollAsync(AgentSettings settings, string machineName, string os, CancellationToken ct)
         {
             var body = Json.Serialize(new Dictionary<string, object> { { "code", settings.EnrollCode }, { "machineName", machineName }, { "os", os } });
@@ -40,7 +47,7 @@ namespace RemoteHub.Agent.Service
             using (var resp = await http.PostAsync("api/agent/enroll", new StringContent(body, Encoding.UTF8, "application/json"), ct).ConfigureAwait(false))
             {
                 var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!resp.IsSuccessStatusCode) throw new HttpRequestException("enroll failed: HTTP " + (int)resp.StatusCode + " " + Truncate(text));
+                if (!resp.IsSuccessStatusCode) throw new EnrollException((int)resp.StatusCode, "enroll failed: HTTP " + (int)resp.StatusCode + " " + Truncate(text));
                 var d = Json.Parse(text);
                 var id = Json.GetString(d, "deviceId");
                 var token = Json.GetString(d, "deviceToken");

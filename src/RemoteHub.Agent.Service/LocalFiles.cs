@@ -23,6 +23,8 @@ namespace RemoteHub.Agent.Service
         public string AgentJson { get { return Path.Combine(BaseDir, "agent.json"); } }
         public string DeviceDat { get { return Path.Combine(BaseDir, "device.dat"); } }
         public string ProtectDat { get { return Path.Combine(BaseDir, "protect.dat"); } }
+        /// <summary>Result of the last connection attempt, see <see cref="AgentStatus"/>.</summary>
+        public string StatusJson { get { return Path.Combine(BaseDir, "status.json"); } }
         public string LogDir { get { return Path.Combine(BaseDir, "logs"); } }
         public string UpdateDir { get { return Path.Combine(BaseDir, "updates"); } }
         /// <summary>Unfinished upload parts, see <see cref="PartRegistry"/>.</summary>

@@ -52,12 +52,30 @@ public static class Bootstrap
         }
         if (Passwords.Validate(password) is not null)
             throw new InvalidOperationException($"RemoteHub:BootstrapAdminPassword must be at least {Passwords.MinLength} characters.");
+        await CreateFirstAdminAsync(db, login, password);
+        log.LogInformation("Bootstrap admin {Login} created.", login);
+    }
+
+    /// <summary>False (and no change) when any user exists.</summary>
+    public static async Task<bool> CreateFirstAdminAsync(AppDb db, string login, string password)
+    {
+        if (await db.AdminUsers.AnyAsync()) return false;
         db.AdminUsers.Add(new AdminUser
         {
             Login = login.Trim(), PasswordHash = Passwords.Hash(password), Role = Roles.Admin,
             CreatedAt = DateTimeOffset.UtcNow,
         });
         await db.SaveChangesAsync();
-        log.LogInformation("Bootstrap admin {Login} created.", login);
+        return true;
     }
+}
+
+/// <summary>
+/// Runs <see cref="Bootstrap.InitializeAsync"/> before Kestrel starts listening. A hosted service rather than a call before Run:
+/// as a Windows service the process must reach the service manager within 30 s, and the database may still be starting after a reboot.
+/// </summary>
+public sealed class BootstrapService(IServiceProvider services) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Bootstrap.InitializeAsync(services);
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
