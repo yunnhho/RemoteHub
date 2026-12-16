@@ -44,6 +44,38 @@ public class WsClientRawTests
     }
 
     [Fact]
+    public async Task CancellingASendInProgress_DoesNotCutTheFrame()
+    {
+        var big = new byte[30 * 1024 * 1024];
+        var startReading = new TaskCompletionSource();
+        (int, byte[]?) second = default, third = default;
+        using var server = new RawWsServer(async s =>
+        {
+            await startReading.Task;
+            await RawWsServer.ReadFrameAsync(s);
+            second = await RawWsServer.ReadFrameAsync(s);
+            third = await RawWsServer.ReadFrameAsync(s);
+        });
+        using var ws = await WsClient.ConnectAsync(server.Uri, NoHeaders, null!, default);
+        using var cts = new CancellationTokenSource();
+
+        var filler = ws.SendAsync(big, default); // Windows may buffer one send of any size; the next one blocks until the server reads
+        await Task.Delay(200);
+        var sending = ws.SendAsync(big, cts.Token);
+        await Task.Delay(200);
+        filler.IsCompletedSuccessfully.Should().BeTrue("the cancelled send must be the one writing");
+        sending.IsCompleted.Should().BeFalse("the cancel must hit a send in progress");
+        cts.Cancel();
+        startReading.SetResult();
+        try { await sending; } catch (OperationCanceledException) { }
+        await ws.SendAsync([1, 2, 3], default);
+
+        await server.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        second.Item2!.Length.Should().Be(big.Length);
+        third.Item2.Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
     public async Task CloseFrame_IsEchoed_AndReceiveReturnsNull()
     {
         (int, byte[]) reply = default;
