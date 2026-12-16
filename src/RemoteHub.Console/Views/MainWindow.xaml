@@ -30,7 +30,7 @@
             <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
             <CheckBox DockPanel.Dock="Right" Content="온라인만" IsChecked="{Binding OnlineOnly}" VerticalAlignment="Center" Margin="8,0"/>
             <TextBlock DockPanel.Dock="Left" Text="검색" VerticalAlignment="Center" Margin="4,0"/>
-            <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" ToolTip="이름, 사용자, IP, OS, 고객사, 사이트, 라인"/>
+            <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" ToolTip="이름, 사용자, IP, OS, 고객사, 현장, 라인"/>
         </DockPanel>
         <Grid>
             <Grid.ColumnDefinitions>

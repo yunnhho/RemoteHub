@@ -145,7 +145,7 @@ async Task<Dictionary<(string Customer, string Site), int>> EnsureSitesAsync(Api
         }
         result[(customerName, siteName)] = s.Id;
     }
-    Log($"고객사 {result.Keys.Select(k => k.Customer).Distinct().Count()}곳, 사이트 {result.Count}곳 준비");
+    Log($"고객사 {result.Keys.Select(k => k.Customer).Distinct().Count()}곳, 현장 {result.Count}곳 준비");
     return result;
 }
 

@@ -164,7 +164,8 @@ public class AdminViewModelTests
         await vm.LoadAllAsync();
         vm.SelectedUser = vm.Users[0];
         await Harness.WaitUntil(() => vm.Permissions.Count == 1);
-        vm.DescribeTarget(vm.Permissions[0]).Should().Be("본사");
+        vm.DescribeTarget(vm.Permissions[0]).Should().Be("ACME / 본사");
+        new[] { "customer", "site", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("고객사", "현장", "제어", "보기");
 
         vm.PermScope = "customer";
         vm.PermTarget.Should().NotBeNull();

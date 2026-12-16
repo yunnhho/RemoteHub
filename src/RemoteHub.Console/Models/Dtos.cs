@@ -79,6 +79,8 @@ public sealed class NamedItem
     public string Name { get; set; } = "";
     public int CustomerId { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public string CustomerName { get; set; } = "";
+    /// <summary>Sites of different customers often share a name ("1공장").</summary>
+    public string FullName => CustomerName.Length == 0 ? Name : CustomerName + " / " + Name;
     public override string ToString() => Name;
 }
 

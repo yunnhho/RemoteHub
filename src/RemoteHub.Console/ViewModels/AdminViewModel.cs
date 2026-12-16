@@ -116,30 +116,30 @@ public sealed partial class AdminViewModel : ObservableObject
     private Task AddSiteAsync() => Run(async () =>
     {
         if (NewSiteCustomer == null || string.IsNullOrWhiteSpace(NewSiteName))
-            throw new ApiException(0, "invalid", "고객사를 선택하고 사이트 이름을 입력하세요.");
+            throw new ApiException(0, "invalid", "고객사를 선택하고 현장 이름을 입력하세요.");
         await Api.SendAsync(HttpMethod.Post, "api/admin/sites", new { customerId = NewSiteCustomer.Id, name = NewSiteName.Trim() });
         NewSiteName = "";
         await LoadCustomersAndSitesAsync();
-    }, "사이트를 추가했습니다.");
+    }, "현장을 추가했습니다.");
 
     [RelayCommand]
     private Task RenameSiteAsync() => Run(async () =>
     {
-        var s = SelectedSite ?? throw new ApiException(0, "invalid", "사이트를 선택하세요.");
-        var name = _dialogs.Prompt("사이트 이름 변경", "새 이름", s.Name);
+        var s = SelectedSite ?? throw new ApiException(0, "invalid", "현장을 선택하세요.");
+        var name = _dialogs.Prompt("현장 이름 변경", "새 이름", s.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
         await Api.SendAsync(HttpMethod.Put, "api/admin/sites/" + s.Id, new { customerId = s.CustomerId, name = name.Trim() });
         await LoadCustomersAndSitesAsync();
-    }, "사이트 이름을 변경했습니다.");
+    }, "현장 이름을 변경했습니다.");
 
     [RelayCommand]
     private Task DeleteSiteAsync() => Run(async () =>
     {
-        var s = SelectedSite ?? throw new ApiException(0, "invalid", "사이트를 선택하세요.");
-        if (!_dialogs.Confirm("사이트 '" + s.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
+        var s = SelectedSite ?? throw new ApiException(0, "invalid", "현장을 선택하세요.");
+        if (!_dialogs.Confirm("현장 '" + s.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/sites/" + s.Id, null);
         await LoadCustomersAndSitesAsync();
-    }, "사이트를 삭제했습니다.");
+    }, "현장을 삭제했습니다.");
 
     // ---- devices ----
     private async Task LoadDevicesAsync() => Replace(Devices, await Api.GetDevicesAsync());
@@ -175,7 +175,7 @@ public sealed partial class AdminViewModel : ObservableObject
     private Task MoveDeviceAsync() => Run(async () =>
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        var site = DeviceTargetSite ?? throw new ApiException(0, "invalid", "이동할 사이트를 선택하세요.");
+        var site = DeviceTargetSite ?? throw new ApiException(0, "invalid", "이동할 현장을 선택하세요.");
         await SaveDeviceAsync(d, d.Name, site.Id, d.Line ?? "");
         await LoadDevicesAsync();
     }, "장비를 이동했습니다.");

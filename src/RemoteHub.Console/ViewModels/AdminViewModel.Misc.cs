@@ -49,7 +49,7 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private Task CreateCodeAsync() => Run(async () =>
     {
-        if (CodeSite == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 사이트를 선택하세요.");
+        if (CodeSite == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 현장을 선택하세요.");
         if (CodeExpiresHours <= 0) throw new ApiException(0, "invalid", "만료 시간은 1시간 이상이어야 합니다.");
         var r = await Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes",
             new { siteId = CodeSite.Id, expiresHours = CodeExpiresHours });

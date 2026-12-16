@@ -127,9 +127,19 @@ public sealed partial class AdminViewModel
         await Api.SendAsync(HttpMethod.Put, UserPath(u, "/permissions"), body);
     }, "권한을 저장했습니다.");
 
+    /// <summary>Korean label of a <see cref="Scopes"/> or <see cref="Levels"/> value (the server keeps the English codes).</summary>
+    public static string Label(string code) => code switch
+    {
+        "customer" => "고객사",
+        "site" => "현장",
+        "control" => "제어",
+        "view" => "보기",
+        _ => code,
+    };
+
     public string DescribeTarget(PermissionDto p)
     {
         var list = p.Scope == "customer" ? Customers : Sites;
-        return list.FirstOrDefault(x => x.Id == p.ScopeId)?.Name ?? p.ScopeId.ToString();
+        return list.FirstOrDefault(x => x.Id == p.ScopeId)?.FullName ?? p.ScopeId.ToString();
     }
 }
