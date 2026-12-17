@@ -35,7 +35,7 @@
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel>
-        <Menu DockPanel.Dock="Top">
+        <Menu DockPanel.Dock="Top" Background="#E9EDF2" Padding="6,3">
             <MenuItem Header="보기">
                 <MenuItem Header="고객사별 모니터링..." Command="{Binding OpenMonitoringCommand}"/>
             </MenuItem>
@@ -58,10 +58,14 @@
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
                 <Button DockPanel.Dock="Right" Content="고객사별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
-                <Grid DockPanel.Dock="Left" Width="320" Margin="0,0,10,0">
-                    <TextBox x:Name="Search" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" VerticalContentAlignment="Center"
+                <Border DockPanel.Dock="Left" Width="320" Height="32" Margin="0,0,10,0" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="10,0,4,0">
+                <DockPanel>
+                    <Path DockPanel.Dock="Left" Width="14" Height="14" Stretch="Uniform" Stroke="{StaticResource Muted}" StrokeThickness="1.6" Margin="0,0,6,0"
+                          Data="M11,4 A7,7 0 1 1 10.99,4 Z M16,16 L20.5,20.5" VerticalAlignment="Center"/>
+                <Grid>
+                    <TextBox x:Name="Search" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" BorderThickness="0" Margin="0" Padding="0" VerticalContentAlignment="Center"
                              ToolTip="이름, 사용자, IP, OS, 고객사, 현장, 라인" AutomationProperties.Name="검색"/>
-                    <TextBlock Text="이름, 사용자, IP, 고객사, 라인으로 검색" Foreground="#94A3B8" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <TextBlock Text="이름, 사용자, IP, 고객사, 라인으로 검색" Foreground="#94A3B8" Margin="2,0" VerticalAlignment="Center" IsHitTestVisible="False">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -72,6 +76,8 @@
                         </TextBlock.Style>
                     </TextBlock>
                 </Grid>
+                </DockPanel>
+                </Border>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <RadioButton Style="{StaticResource Chip}" GroupName="Status" IsChecked="{Binding FilterAll}">
                         <TextBlock><Run Text="전체 "/><Run Text="{Binding AllCount, Mode=OneWay}"/></TextBlock>
@@ -98,6 +104,13 @@
             <!-- customer / site / line tree with device counts -->
             <TreeView x:Name="Tree" ItemsSource="{Binding TreeRoots}" SelectedItemChanged="OnTreeSelectionChanged" BorderThickness="0" Padding="4,6"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <TreeView.Resources>
+                    <!-- soft selection like the chips, instead of the system blue -->
+                    <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#EFF6FF"/>
+                    <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#2563EB"/>
+                    <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#EFF6FF"/>
+                    <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#2563EB"/>
+                </TreeView.Resources>
                 <TreeView.ItemContainerStyle>
                     <Style TargetType="TreeViewItem">
                         <Setter Property="IsExpanded" Value="True"/>
@@ -116,6 +129,15 @@
 
             <DataGrid Grid.Column="2" ItemsSource="{Binding FilteredDevices}" SelectedItem="{Binding SelectedDevice}" BorderThickness="0"
                       AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" CanUserSortColumns="True">
+                <!-- someone connected: faint blue row; offline: grey text -->
+                <DataGrid.RowStyle>
+                    <Style TargetType="DataGridRow">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsConnected}" Value="True"><Setter Property="Background" Value="#F5F9FF"/></DataTrigger>
+                            <DataTrigger Binding="{Binding Online}" Value="False"><Setter Property="Foreground" Value="{StaticResource Muted}"/></DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </DataGrid.RowStyle>
                 <DataGrid.Columns>
                     <DataGridTemplateColumn Header="상태" SortMemberPath="StatusLabel" Width="95">
                         <DataGridTemplateColumn.CellTemplate>
@@ -198,18 +220,28 @@
                         <ItemsControl ItemsSource="{Binding Tiles}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Button CommandParameter="{Binding}" Margin="0,0,0,8" Padding="0" Cursor="Hand" HorizontalContentAlignment="Stretch"
+                                    <Button CommandParameter="{Binding}" Margin="0,0,0,8" Cursor="Hand"
                                             Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                             ToolTip="이 모니터로 접속합니다">
-                                        <StackPanel>
-                                            <Border Background="#1E293B" Height="140">
-                                                <Image Source="{Binding Jpeg, Converter={StaticResource Bytes2Img}}" Stretch="Uniform"/>
-                                            </Border>
-                                            <TextBlock Margin="6,4">
-                                                <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold"/>
-                                                <Run Text="{Binding Resolution, Mode=OneWay}" Foreground="#64748B"/>
-                                            </TextBlock>
-                                        </StackPanel>
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="Bd" Height="150" CornerRadius="8" Background="#1E293B" BorderBrush="#1E293B" BorderThickness="2">
+                                                    <Grid>
+                                                        <Image Source="{Binding Jpeg, Converter={StaticResource Bytes2Img}}" Stretch="Uniform"/>
+                                                        <Border VerticalAlignment="Bottom" Background="#B30F172A" CornerRadius="0,0,6,6" Padding="8,4">
+                                                            <TextBlock Foreground="#E2E8F0">
+                                                                <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold"/>
+                                                                <Run Text="{Binding Resolution, Mode=OneWay}" Foreground="#94A3B8"/>
+                                                            </TextBlock>
+                                                        </Border>
+                                                    </Grid>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/></Trigger>
+                                                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/></Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
                                     </Button>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
