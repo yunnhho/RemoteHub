@@ -48,6 +48,9 @@ namespace RemoteHub.Agent.Service
                 }
             }
             catch (OperationCanceledException) { }
+            // Stopping disposes the connection, so the pending receive fails with ObjectDisposedException or IOException. Thrown from OnStop,
+            // it would make Windows keep the disconnected service "running" and fail an MSI update or removal (1921).
+            catch (Exception ex) when (ct.IsCancellationRequested) { Log.Info("connection ended by stop: " + ex.GetType().Name); }
             finally
             {
                 if (_runtime != null) _runtime.StopAll();

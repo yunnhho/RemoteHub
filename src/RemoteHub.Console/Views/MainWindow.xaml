@@ -70,7 +70,7 @@
                         <DataGridTextColumn Header="IP" Binding="{Binding IpText}" Width="120"/>
                         <DataGridTextColumn Header="OS" Binding="{Binding Os}" Width="160"/>
                         <DataGridTextColumn Header="에이전트" Binding="{Binding AgentVersion}" Width="70"/>
-                        <DataGridTextColumn Header="마지막 접속" Binding="{Binding LastSeen, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" SortMemberPath="LastSeen" Width="140"/>
+                        <DataGridTextColumn Header="마지막 접속" Binding="{Binding LastSeen.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" SortMemberPath="LastSeen" Width="140"/>
                         <DataGridTextColumn Header="경고" Binding="{Binding WarningText}" Width="70" Foreground="Firebrick"/>
                         <DataGridTextColumn Header="활성 세션" Binding="{Binding SessionsText}" Width="*"/>
                     </DataGrid.Columns>

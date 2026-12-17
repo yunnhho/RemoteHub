@@ -73,6 +73,39 @@ namespace RemoteHub.Agent.Service.Tests
             }
         }
 
+        /// <summary>An exception here reaches ServiceBase.OnStop: Windows then keeps the service "running" and an MSI update or removal fails (1921).</summary>
+        [Fact]
+        public async Task Host_StoppedWhileConnected_EndsWithoutError()
+        {
+            using (var dir = new TempDir())
+            {
+                var heartbeat = new TaskCompletionSource<bool>();
+                var release = new TaskCompletionSource<bool>();
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    await ws.ReceiveAsync(new ArraySegment<byte>(new byte[4096]), CancellationToken.None);
+                    heartbeat.TrySetResult(true);
+                    await release.Task;
+                }))
+                using (var cts = new CancellationTokenSource())
+                {
+                    var paths = new AgentPaths(dir.Path);
+                    new AgentSettings { ServerUrl = server.Url }.Save(paths.AgentJson);
+                    DeviceStore.Save(paths.DeviceDat, new DeviceCredentials("d", "t"));
+                    var run = new AgentHost(paths).RunAsync(cts.Token);
+                    Assert.Same(heartbeat.Task, await Task.WhenAny(heartbeat.Task, Task.Delay(15000)));
+                    await Task.Delay(500); // now idle, waiting for the next message: the normal state when Windows stops the service
+
+                    cts.Cancel();
+                    Assert.Same(run, await Task.WhenAny(run, Task.Delay(10000)));
+                    release.TrySetResult(true);
+
+                    Assert.Null(run.Exception);
+                }
+            }
+        }
+
         [Fact]
         public void Write_FailureIsNotFatal()
         {

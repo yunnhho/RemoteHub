@@ -84,6 +84,13 @@ app.UseAdminAuth();
 // Ping every 30 s; no Pong within 15 s aborts the socket, so a half-open peer (sleeping laptop, dropped Wi-Fi) is
 // dropped instead of lingering until its send buffer fills. Our WsClient answers pings (Agent, Helper, Console).
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30), KeepAliveTimeout = TimeSpan.FromSeconds(15) });
+// Agents and Consoles keep their sockets open for days: without this a stop waits 30 s for them and then crashes the service.
+app.Use(async (ctx, next) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest) { await next(ctx); return; }
+    using var stopping = app.Lifetime.ApplicationStopping.Register(ctx.Abort);
+    await next(ctx);
+});
 
 var api = app.MapGroup("/api");
 AuthEndpoints.Map(api);

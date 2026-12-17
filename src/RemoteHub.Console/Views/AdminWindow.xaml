@@ -171,7 +171,7 @@
                     <DataGrid ItemsSource="{Binding Codes}" SelectedItem="{Binding SelectedCode}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="현장" Binding="{Binding SiteName}" Width="*"/>
-                            <DataGridTextColumn Header="만료" Binding="{Binding ExpiresAt, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="150"/>
+                            <DataGridTextColumn Header="만료" Binding="{Binding ExpiresAt.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="150"/>
                             <DataGridCheckBoxColumn Header="사용됨" Binding="{Binding Used, Mode=OneWay}" Width="60"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -200,7 +200,7 @@
                     </StackPanel>
                     <DataGrid ItemsSource="{Binding Audit}" AutoGenerateColumns="False" IsReadOnly="True">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="시각" Binding="{Binding At, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
+                            <DataGridTextColumn Header="시각" Binding="{Binding At.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
                             <DataGridTextColumn Header="수행자" Binding="{Binding Actor}" Width="100"/>
                             <DataGridTextColumn Header="동작" Binding="{Binding Action}" Width="170"/>
                             <DataGridTextColumn Header="장비 ID" Binding="{Binding DeviceId}" Width="120"/>
@@ -237,7 +237,7 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="버전" Binding="{Binding Version}" Width="140"/>
                             <DataGridTextColumn Header="배포 비율(%)" Binding="{Binding RolloutPercent}" Width="100"/>
-                            <DataGridTextColumn Header="등록일" Binding="{Binding CreatedAt, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="*"/>
+                            <DataGridTextColumn Header="등록일" Binding="{Binding CreatedAt.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
