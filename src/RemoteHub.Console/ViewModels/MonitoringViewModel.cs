@@ -34,6 +34,8 @@ public sealed partial class MonitoringTile : ObservableObject
 public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
 {
     public const int PageSize = 9;
+    /// <summary>First entry of the customer list: every PC of every customer. Real customer ids start at 1.</summary>
+    public static readonly CustomerItem All = new(0, "전체");
     public const int ThumbnailWidth = 640;
     public static IReadOnlyList<int> RefreshChoices { get; } = [10, 30, 60];
     public static IReadOnlyList<int> RotateChoices { get; } = [15, 30, 60];
@@ -70,7 +72,7 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
         _dialogs = dialogs;
         _devices.CollectionChanged += OnDevicesChanged;
         SyncCustomers();
-        SelectedCustomer = Customers.FirstOrDefault();
+        SelectedCustomer = Customers.Skip(1).FirstOrDefault() ?? Customers.FirstOrDefault(); // first real customer, as before "전체" existed
     }
 
     public void Dispose()
@@ -95,7 +97,7 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
     private void SyncCustomers()
     {
         var wanted = _devices.GroupBy(d => d.CustomerId).Select(g => new CustomerItem(g.Key, g.First().CustomerName))
-            .OrderBy(c => c.Name, StringComparer.CurrentCulture).ToList();
+            .OrderBy(c => c.Name, StringComparer.CurrentCulture).Prepend(All).ToList();
         for (int i = Customers.Count - 1; i >= 0; i--)
             if (!wanted.Contains(Customers[i])) Customers.RemoveAt(i);
         for (int i = 0; i < wanted.Count; i++)
@@ -116,8 +118,9 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
 
     private void LayOut()
     {
-        _customerDevices = _devices.Where(d => d.CustomerId == _customerId)
-            .OrderBy(d => d.SiteName, StringComparer.CurrentCulture)
+        _customerDevices = _devices.Where(d => _customerId == All.Id || d.CustomerId == _customerId)
+            .OrderBy(d => d.CustomerName, StringComparer.CurrentCulture)
+            .ThenBy(d => d.SiteName, StringComparer.CurrentCulture)
             .ThenBy(d => d.Line, StringComparer.CurrentCulture)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture).ToList();
         if (_customerDevices.Count == 0 && _devices.Count == 0) return; // mid-reload: keep what is shown
@@ -230,6 +233,6 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
     {
         if (tile == null) return;
         if (!tile.Device.Online) { _dialogs.Error("장비가 오프라인입니다."); return; }
-        _windows.OpenViewer(_session, tile.Device, SessionMode.View, tile.PrimaryIndex);
+        _windows.OpenViewer(_session, tile.Device, tile.Device.OpenMode, tile.PrimaryIndex);
     }
 }

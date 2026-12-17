@@ -17,7 +17,7 @@ public class AdminViewModelTests
                 "/api/admin/sites" => FakeHandler.Json("""[{"id":10,"customerId":1,"name":"본사"}]"""),
                 "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC","siteId":10,"permission":"control"}]"""),
                 "/api/admin/users" => FakeHandler.Json("""[{"id":5,"login":"kim","role":"User"}]"""),
-                "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"site","scopeId":10,"level":"view"}]"""),
+                "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"customer","scopeId":1,"level":"view"}]"""),
                 "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"siteName":"본사"}]"""),
                 "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","deviceId":null,"action":"session.start","detail":"x"}]"""),
                 "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
@@ -162,28 +162,30 @@ public class AdminViewModelTests
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
+        vm.HasSelectedUser.Should().BeFalse();
+        vm.PermissionHeader.Should().Contain("먼저 선택");
+        vm.AddPermissionCommand.Execute(null);                       // no account picked: nothing added
+        vm.StatusText.Should().Contain("계정");
+        vm.Permissions.Should().BeEmpty();
+
         vm.SelectedUser = vm.Users[0];
+        vm.HasSelectedUser.Should().BeTrue();
+        vm.PermissionHeader.Should().Contain("kim");
         await Harness.WaitUntil(() => vm.Permissions.Count == 1);
-        vm.DescribeTarget(vm.Permissions[0]).Should().Be("ACME / 본사");
+        vm.DescribeTarget(vm.Permissions[0]).Should().Be("ACME");
         new[] { "customer", "site", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("고객사", "현장", "제어", "보기");
 
-        vm.PermScope = "customer";
         vm.PermTarget.Should().NotBeNull();
         vm.PermLevel = "control";
-        vm.AddPermissionCommand.Execute(null);
-        vm.AddPermissionCommand.Execute(null);                       // duplicate replaces
-        vm.Permissions.Should().HaveCount(2);
-        vm.DescribeTarget(vm.Permissions[1]).Should().Be("ACME");
-
-        vm.SelectedPermission = vm.Permissions[0];
-        vm.RemovePermissionCommand.Execute(null);
+        vm.AddPermissionCommand.Execute(null);                       // same customer: replaces the view grant
+        vm.Permissions.Should().ContainSingle().Which.Level.Should().Be("control");
         await vm.SavePermissionsCommand.ExecuteAsync(null);
         var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
         h.Http.Bodies[i].Should().Contain("\"scope\":\"customer\"").And.Contain("\"scopeId\":1").And.Contain("control");
 
         vm.PermTarget = null;
         vm.AddPermissionCommand.Execute(null);
-        vm.StatusText.Should().Contain("대상");
+        vm.StatusText.Should().Contain("고객사");
     }
 
     [Fact]

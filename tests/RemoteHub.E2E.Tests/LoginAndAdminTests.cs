@@ -159,21 +159,15 @@ public sealed class LoginAndAdminTests(E2EServer server)
         await vm.ResetPasswordCommand.ExecuteAsync(null);
 
         // permissions get + put
-        vm.PermScope = "site";
-        vm.PermTarget = vm.PermissionTargets.Single(t => t.Id == site.Id);
-        vm.PermLevel = "control";
-        vm.AddPermissionCommand.Execute(null);
-        vm.PermScope = "customer";
-        vm.PermTarget = vm.PermissionTargets.Single(t => t.Id == cust.Id);
+        vm.PermTarget = vm.Customers.Single(t => t.Id == cust.Id);
         vm.PermLevel = "view";
         vm.AddPermissionCommand.Execute(null);
         await vm.SavePermissionsCommand.ExecuteAsync(null);
         vm.SelectedUser = null;
         vm.SelectedUser = vm.Users.Single(u => u.Login == login);
-        await TestUtil.Eventually(() => vm.Permissions.Count == 2, "permissions reload");
-        vm.Permissions.Should().ContainEquivalentOf(new PermissionDto { Scope = "site", ScopeId = site.Id, Level = "control" });
+        await TestUtil.Eventually(() => vm.Permissions.Count == 1, "permissions reload");
         vm.Permissions.Should().ContainEquivalentOf(new PermissionDto { Scope = "customer", ScopeId = cust.Id, Level = "view" });
-        vm.DescribeTarget(vm.Permissions.First(p => p.Scope == "site")).Should().Be(cust.Name + " / " + site.Name);
+        vm.DescribeTarget(vm.Permissions[0]).Should().Be(cust.Name);
 
         // ---- releases ----
         var pkg = Path.Combine(server.WorkDir, "agent.msi");

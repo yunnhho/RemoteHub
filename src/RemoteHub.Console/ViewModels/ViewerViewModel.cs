@@ -13,6 +13,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     private readonly AppSession _session;
     private readonly DeviceRow _device;
     private readonly IDialogService _dialogs;
+    private readonly IWindowService? _windows;
     private readonly ITileDecoder _decoder;
     private readonly Func<DateTimeOffset> _now;
     private readonly RebootWatcher _reboot = new();
@@ -57,11 +58,12 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     public event Action<string>? ApplyClipboardText;
 
     public ViewerViewModel(AppSession session, DeviceRow device, SessionMode mode, int monitor,
-        IDialogService dialogs, ITileDecoder? decoder = null, Func<DateTimeOffset>? now = null)
+        IDialogService dialogs, ITileDecoder? decoder = null, Func<DateTimeOffset>? now = null, IWindowService? windows = null)
     {
         _session = session;
         _device = device;
         _dialogs = dialogs;
+        _windows = windows;
         _decoder = decoder ?? new JpegTileDecoder();
         _now = now ?? (() => DateTimeOffset.Now);
         _monitor = monitor;
@@ -253,6 +255,11 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     }
 
     // ---- commands ----
+    /// <summary>The 제어 / 보기 segment: switches only when the other side is clicked.</summary>
+    [RelayCommand]
+    private Task SetModeAsync(string mode) =>
+        (mode == "control") == IsControl ? Task.CompletedTask : ToggleModeAsync();
+
     [RelayCommand]
     private async Task ToggleModeAsync()
     {
@@ -261,6 +268,13 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         _switching = true;
         try { await ConnectAsync(target, _monitor); }
         finally { _switching = false; }
+    }
+
+    [RelayCommand]
+    private void OpenFiles()
+    {
+        if (!_device.CanControl) { _dialogs.Error("파일 전송에는 제어 권한이 필요합니다."); return; }
+        _windows?.OpenFiles(_session, _device);
     }
 
     [RelayCommand]

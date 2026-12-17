@@ -78,8 +78,20 @@ public partial class App : Application, IWindowService
     }
 
     // ---- IWindowService ----
-    public void OpenViewer(AppSession session, DeviceRow device, SessionMode mode, int monitor) =>
-        new ViewerWindow(new ViewerViewModel(session, device, mode, monitor, _dialogs)).Show();
+    private readonly HashSet<string> _viewerDevices = new();
+
+    /// <summary>One remote window per PC: a second one would fight the first for the session.</summary>
+    public void OpenViewer(AppSession session, DeviceRow device, SessionMode mode, int monitor)
+    {
+        if (!_viewerDevices.Add(device.Id))
+        {
+            _dialogs.Error("'" + device.Name + "' PC는 이미 원격 접속 창이 열려 있습니다.\n열려 있는 창을 사용하세요.", "중복 접속");
+            return;
+        }
+        var window = new ViewerWindow(new ViewerViewModel(session, device, mode, monitor, _dialogs, windows: this));
+        window.Closed += (_, _) => _viewerDevices.Remove(device.Id);
+        window.Show();
+    }
 
     public void OpenFiles(AppSession session, DeviceRow device) =>
         new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs)).Show();

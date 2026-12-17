@@ -17,7 +17,7 @@ public class LocalTimeTests
         var main = new MainWindow(null!);
         var admin = new AdminWindow(null!);
 
-        CellText(main, "마지막 접속", new DeviceRow(new DeviceDto { LastSeen = Utc })).Should().Be(Utc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"));
+        LastSeenText(main, new DeviceRow(new DeviceDto { LastSeen = Utc })).Should().Be(Utc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"));
         CellText(admin, "시각", new AuditEntryDto { At = Utc }).Should().Be(Utc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"));
         CellText(admin, "만료", new EnrollCodeDto { ExpiresAt = Utc }).Should().Be(Utc.LocalDateTime.ToString("yyyy-MM-dd HH:mm"));
         CellText(admin, "등록일", new ReleaseDto { CreatedAt = Utc }).Should().Be(Utc.LocalDateTime.ToString("yyyy-MM-dd HH:mm"));
@@ -25,7 +25,16 @@ public class LocalTimeTests
 
     [Fact]
     public void LastSeen_IsBlank_WhenNeverSeen() => RunSta(() =>
-        CellText(new MainWindow(null!), "마지막 접속", new DeviceRow(new DeviceDto())).Should().BeEmpty());
+        LastSeenText(new MainWindow(null!), new DeviceRow(new DeviceDto())).Should().BeEmpty());
+
+    /// <summary>마지막 접속 of the main window's detail pane, bound to <paramref name="row"/>.</summary>
+    private static string LastSeenText(MainWindow window, DeviceRow row)
+    {
+        var shown = (TextBlock)window.FindName("LastSeenText");
+        var cell = new TextBlock { DataContext = row };
+        BindingOperations.SetBinding(cell, TextBlock.TextProperty, BindingOperations.GetBinding(shown, TextBlock.TextProperty));
+        return cell.Text;
+    }
 
     private static string CellText(System.Windows.DependencyObject window, string header, object row)
     {

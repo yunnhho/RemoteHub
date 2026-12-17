@@ -8,12 +8,16 @@ using RemoteHub.Protocol;
 
 namespace RemoteHub.Console.ViewModels;
 
-public sealed class TreeNodeVm
+public sealed partial class TreeNodeVm : ObservableObject
 {
     public string Name { get; }
     public TreeSelection? Selection { get; }
     public ObservableCollection<TreeNodeVm> Children { get; } = new();
+    /// <summary>Devices under this node, ignoring search and status filters.</summary>
+    [ObservableProperty] private int _count;
     public TreeNodeVm(string name, TreeSelection? selection) { Name = name; Selection = selection; }
+
+    public IEnumerable<TreeNodeVm> SelfAndDescendants() => Children.SelectMany(c => c.SelfAndDescendants()).Prepend(this);
 }
 
 public sealed partial class MonitorTile : ObservableObject
@@ -48,7 +52,11 @@ public sealed partial class MainViewModel : ObservableObject
     public ObservableCollection<MonitorTile> Tiles { get; } = new();
 
     [ObservableProperty] private string _searchText = "";
-    [ObservableProperty] private bool _onlineOnly;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(FilterAll)), NotifyPropertyChangedFor(nameof(FilterOnline)), NotifyPropertyChangedFor(nameof(FilterConnected))]
+    private StatusFilter _statusFilter;
+    [ObservableProperty] private int _allCount;
+    [ObservableProperty] private int _onlineCount;
+    [ObservableProperty] private int _connectedCount;
     [ObservableProperty] private DeviceRow? _selectedDevice;
     [ObservableProperty] private string _statusText = "";
     [ObservableProperty] private string _connectionText = "서버 연결 중…";
@@ -70,19 +78,35 @@ public sealed partial class MainViewModel : ObservableObject
             ConnectionText = up ? "서버 연결됨" : "서버 연결 끊김 - 재연결 중…");
     }
 
+    // the three filter chips are radio buttons: one bool each
+    public bool FilterAll { get => StatusFilter == StatusFilter.All; set { if (value) StatusFilter = StatusFilter.All; } }
+    public bool FilterOnline { get => StatusFilter == StatusFilter.Online; set { if (value) StatusFilter = StatusFilter.Online; } }
+    public bool FilterConnected { get => StatusFilter == StatusFilter.Connected; set { if (value) StatusFilter = StatusFilter.Connected; } }
+
     partial void OnSearchTextChanged(string value) => ApplyFilter();
-    partial void OnOnlineOnlyChanged(bool value) => ApplyFilter();
+    partial void OnStatusFilterChanged(StatusFilter value) => ApplyFilter();
 
     /// <summary>Incremental sync of <see cref="FilteredDevices"/> so selection and sort order survive live updates.</summary>
     public void ApplyFilter()
     {
-        var wanted = Devices.Where(d => DeviceFilter.Matches(d, SearchText, OnlineOnly, _selection)).ToList();
+        var wanted = Devices.Where(d => DeviceFilter.Matches(d, SearchText, StatusFilter, _selection)).ToList();
         var keep = new HashSet<DeviceRow>(wanted);
         for (int i = FilteredDevices.Count - 1; i >= 0; i--)
             if (!keep.Contains(FilteredDevices[i])) FilteredDevices.RemoveAt(i);
         var present = new HashSet<DeviceRow>(FilteredDevices);
         foreach (var d in wanted)
             if (!present.Contains(d)) FilteredDevices.Add(d);
+        UpdateCounts();
+    }
+
+    /// <summary>Chip and tree counts. ponytail: nodes x devices per push, fine for ~50 PCs.</summary>
+    private void UpdateCounts()
+    {
+        AllCount = Devices.Count;
+        OnlineCount = Devices.Count(d => d.Online);
+        ConnectedCount = Devices.Count(d => d.IsConnected);
+        foreach (var node in TreeRoots.SelectMany(r => r.SelfAndDescendants()))
+            node.Count = Devices.Count(d => DeviceFilter.Matches(d, null, StatusFilter.All, node.Selection));
     }
 
     partial void OnSelectedDeviceChanged(DeviceRow? value)
@@ -185,19 +209,20 @@ public sealed partial class MainViewModel : ObservableObject
         finally { IsLoadingThumbnails = false; }
     }
 
+    /// <summary>A monitor thumbnail of the selected PC: open on that monitor.</summary>
     [RelayCommand]
-    private void OpenControl(MonitorTile? tile) => Open(SessionMode.Control, tile);
+    private void Open(MonitorTile? tile) => OpenOn(SelectedDevice, tile?.Index);
 
+    /// <summary>A row's 접속 button: the row's PC (not the selection), on its primary monitor.</summary>
     [RelayCommand]
-    private void OpenView(MonitorTile? tile) => Open(SessionMode.View, tile);
+    private void OpenDevice(DeviceRow? row) => OpenOn(row, null);
 
-    private void Open(SessionMode mode, MonitorTile? tile)
+    /// <summary>Control mode when permitted, else view; the window switches modes itself.</summary>
+    private void OpenOn(DeviceRow? dev, int? monitor)
     {
-        var dev = SelectedDevice;
         if (dev == null) return;
         if (!dev.Online) { _dialogs.Error("장비가 오프라인입니다."); return; }
-        if (mode == SessionMode.Control && !dev.CanControl) { _dialogs.Error("이 장비에 대한 제어 권한이 없습니다. (보기 전용)"); return; }
-        _windows.OpenViewer(_session, dev, mode, tile?.Index ?? 0);
+        _windows.OpenViewer(_session, dev, dev.OpenMode, monitor ?? dev.PrimaryMonitor);
     }
 
     [RelayCommand]

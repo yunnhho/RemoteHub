@@ -14,10 +14,12 @@ public sealed partial class DeviceRow : ObservableObject
     public string CustomerName { get; }
     public string Permission { get; }
     public bool CanControl => Permission == "control";
+    /// <summary>A remote window opens in control mode when the account may control the PC, else in view mode.</summary>
+    public SessionMode OpenMode => CanControl ? SessionMode.Control : SessionMode.View;
 
     [ObservableProperty] private string _name;
     [ObservableProperty] private string _line;
-    [ObservableProperty] private bool _online;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsConnected)), NotifyPropertyChangedFor(nameof(StatusLabel))] private bool _online;
     [ObservableProperty] private double _cpuPercent;
     [ObservableProperty] private double _memPercent;
     [ObservableProperty] private double _diskUsedPercent;
@@ -26,10 +28,16 @@ public sealed partial class DeviceRow : ObservableObject
     [ObservableProperty] private string _os;
     [ObservableProperty] private string _agentVersion;
     [ObservableProperty] private DateTimeOffset? _lastSeen;
-    [ObservableProperty] private string _sessionsText;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsConnected)), NotifyPropertyChangedFor(nameof(StatusLabel))] private string _sessionsText;
     [ObservableProperty] private List<MonitorDto> _monitors;
     /// <summary>"복제 의심" when another PC with this device's token was refused (cloned image), else empty.</summary>
     [ObservableProperty] private string _warningText;
+
+    /// <summary>Someone (any console) has a remote session open on this online PC.</summary>
+    public bool IsConnected => Online && SessionsText.Length > 0;
+    public string StatusLabel => !Online ? "○ 오프라인" : IsConnected ? "◆ 접속 중" : "● 온라인";
+    /// <summary>The monitor a remote window opens on when none is picked.</summary>
+    public int PrimaryMonitor => Monitors.FirstOrDefault(m => m.Primary)?.Index ?? 0;
 
     public const string CloneSuspectedText = "복제 의심";
     public const string HardwareIdMissingText = "식별값 없음";
@@ -84,11 +92,14 @@ public sealed partial class DeviceRow : ObservableObject
 
 public sealed record TreeSelection(int? CustomerId = null, int? SiteId = null, string? Line = null);
 
+public enum StatusFilter { All, Online, Connected }
+
 public static class DeviceFilter
 {
-    public static bool Matches(DeviceRow r, string? search, bool onlineOnly, TreeSelection? sel)
+    public static bool Matches(DeviceRow r, string? search, StatusFilter status, TreeSelection? sel)
     {
-        if (onlineOnly && !r.Online) return false;
+        if (status == StatusFilter.Online && !r.Online) return false;
+        if (status == StatusFilter.Connected && !r.IsConnected) return false;
         if (sel != null)
         {
             if (sel.CustomerId != null && r.CustomerId != sel.CustomerId) return false;

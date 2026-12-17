@@ -34,15 +34,6 @@ public sealed class BytesToImageConverter : IValueConverter
 }
 
 [ExcludeFromCodeCoverage]
-public sealed class OnlineTextConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
-        value is true ? "● 온라인" : "○ 오프라인";
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
-}
-
-[ExcludeFromCodeCoverage]
 public sealed class PermissionLabelConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => AdminViewModel.Label(value as string ?? "");
