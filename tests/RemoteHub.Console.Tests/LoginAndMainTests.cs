@@ -123,6 +123,8 @@ public class MainViewModelTests
         var root = vm.TreeRoots.Single();
         root.Children.Select(c => c.Name).Should().Equal("ACME", "Beta");
         root.Children[0].Children[0].Children.Select(c => c.Name).Should().Equal("L1", "L2");
+        root.Count.Should().Be(3);
+        root.Children.Select(c => c.Count).Should().Equal(1, 2);
         vm.IsAdmin.Should().BeTrue();
         vm.UserText.Should().Contain("Admin");
         vm.StatusText.Should().Contain("3");
@@ -136,9 +138,15 @@ public class MainViewModelTests
         vm.SearchText = "pc-b";
         vm.FilteredDevices.Select(d => d.Id).Should().Equal("d2");
         vm.SearchText = "";
-        vm.OnlineOnly = true;
+        vm.FilterOnline = true;
         vm.FilteredDevices.Select(d => d.Id).Should().BeEquivalentTo(new[] { "d1", "d3" });
-        vm.OnlineOnly = false;
+        vm.FilterConnected = true;
+        vm.FilteredDevices.Should().BeEmpty();
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d3", Online = true, ActiveSessions = { "kim(view)" } });
+        vm.FilteredDevices.Select(d => d.Id).Should().Equal("d3");
+        (vm.AllCount, vm.OnlineCount, vm.ConnectedCount).Should().Be((3, 2, 1));
+        vm.FilterAll = true;
+        vm.FilterConnected.Should().BeFalse();
 
         vm.SelectTreeNode(vm.TreeRoots[0].Children[1]);          // Beta
         vm.FilteredDevices.Select(d => d.Id).Should().BeEquivalentTo(new[] { "d2", "d3" });
@@ -153,7 +161,7 @@ public class MainViewModelTests
     {
         var (h, vm) = await MakeAsync();
         using var _ = h;
-        vm.OnlineOnly = true;
+        vm.StatusFilter = StatusFilter.Online;
         vm.FilteredDevices.Should().HaveCount(2);
 
         vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Online = false });
@@ -220,26 +228,21 @@ public class MainViewModelTests
     }
 
     [Fact]
-    public async Task OpenControlAndView_RespectPermissionAndOnline()
+    public async Task Open_UsesControlWhenPermitted_ElseView_AndRefusesOffline()
     {
         var (h, vm) = await MakeAsync();
         using var _ = h;
-        vm.OpenControlCommand.Execute(null);                                     // nothing selected
+        vm.OpenCommand.Execute(null);                                            // nothing selected
         h.Windows.Viewers.Should().BeEmpty();
 
-        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d1");
-        var tile = vm.Tiles[1];
-        vm.OpenControlCommand.Execute(tile);
-        vm.OpenViewCommand.Execute(null);
-        h.Windows.Viewers.Should().Equal(("d1", SessionMode.Control, 1), ("d1", SessionMode.View, 0));
-
-        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d3");                 // online, view only
-        vm.OpenControlCommand.Execute(vm.Tiles[0]);
-        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("보기 전용");
+        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d1");                 // control permission
+        vm.OpenCommand.Execute(vm.Tiles[1]);                                     // the clicked monitor
+        vm.OpenDeviceCommand.Execute(vm.Devices.First(d => d.Id == "d3"));      // a row's button: that row, not the selection
+        h.Windows.Viewers.Should().Equal(("d1", SessionMode.Control, 1), ("d3", SessionMode.View, 0));
 
         vm.SelectedDevice = vm.Devices.First(d => d.Id == "d2");                 // offline
-        vm.OpenViewCommand.Execute(vm.Tiles[0]);
-        h.Dialogs.Errors.Should().HaveCount(2);
+        vm.OpenCommand.Execute(vm.Tiles[0]);
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("오프라인");
     }
 
     [Fact]

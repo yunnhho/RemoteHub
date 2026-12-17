@@ -4,9 +4,35 @@
         xmlns:v="clr-namespace:RemoteHub.Console.Views"
         Title="RemoteHub 관리 콘솔" Width="1360" Height="820" WindowStartupLocation="CenterScreen">
     <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Theme.xaml"/></ResourceDictionary.MergedDictionaries>
         <BooleanToVisibilityConverter x:Key="B2V"/>
         <v:BytesToImageConverter x:Key="Bytes2Img"/>
-        <v:OnlineTextConverter x:Key="OnlineText"/>
+        <!-- 상태 text in the table and the detail pane: green online, blue someone connected, grey offline -->
+        <Style x:Key="StatusText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource StatusOnline}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsConnected}" Value="True"><Setter Property="Foreground" Value="{StaticResource StatusConnected}"/></DataTrigger>
+                <DataTrigger Binding="{Binding Online}" Value="False"><Setter Property="Foreground" Value="{StaticResource StatusOffline}"/></DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Usage" TargetType="ProgressBar">
+            <Setter Property="Height" Value="6"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="#E2E8F0"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+        </Style>
+        <!-- CPU/메모리 of an offline PC are stale: show nothing -->
+        <Style x:Key="LiveOnly" TargetType="DockPanel">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Online}" Value="False"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SideButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Height" Value="32"/>
+        </Style>
+        </ResourceDictionary>
     </Window.Resources>
     <DockPanel>
         <Menu DockPanel.Dock="Top">
@@ -26,95 +52,194 @@
             <Separator/>
             <StatusBarItem><TextBlock Text="{Binding StatusText}"/></StatusBarItem>
         </StatusBar>
-        <DockPanel DockPanel.Dock="Top" Margin="4">
-            <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
-            <CheckBox DockPanel.Dock="Right" Content="온라인만" IsChecked="{Binding OnlineOnly}" VerticalAlignment="Center" Margin="8,0"/>
-            <TextBlock DockPanel.Dock="Left" Text="검색" VerticalAlignment="Center" Margin="4,0"/>
-            <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" ToolTip="이름, 사용자, IP, OS, 고객사, 현장, 라인"/>
-        </DockPanel>
+
+        <!-- command bar: search, status chips, window buttons -->
+        <Border DockPanel.Dock="Top" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="10,8">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
+                <Button DockPanel.Dock="Right" Content="고객사별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
+                <Grid DockPanel.Dock="Left" Width="320" Margin="0,0,10,0">
+                    <TextBox x:Name="Search" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" VerticalContentAlignment="Center"
+                             ToolTip="이름, 사용자, IP, OS, 고객사, 현장, 라인" AutomationProperties.Name="검색"/>
+                    <TextBlock Text="이름, 사용자, IP, 고객사, 라인으로 검색" Foreground="#94A3B8" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=Search}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <RadioButton Style="{StaticResource Chip}" GroupName="Status" IsChecked="{Binding FilterAll}">
+                        <TextBlock><Run Text="전체 "/><Run Text="{Binding AllCount, Mode=OneWay}"/></TextBlock>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource Chip}" GroupName="Status" IsChecked="{Binding FilterOnline}">
+                        <TextBlock><Run Text="온라인 "/><Run Text="{Binding OnlineCount, Mode=OneWay}"/></TextBlock>
+                    </RadioButton>
+                    <RadioButton Style="{StaticResource Chip}" GroupName="Status" IsChecked="{Binding FilterConnected}">
+                        <TextBlock><Run Text="접속 중 "/><Run Text="{Binding ConnectedCount, Mode=OneWay}"/></TextBlock>
+                    </RadioButton>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="230"/>
+                <ColumnDefinition Width="210"/>
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="300"/>
             </Grid.ColumnDefinitions>
-            <TreeView x:Name="Tree" ItemsSource="{Binding TreeRoots}" SelectedItemChanged="OnTreeSelectionChanged">
+
+            <!-- customer / site / line tree with device counts -->
+            <TreeView x:Name="Tree" ItemsSource="{Binding TreeRoots}" SelectedItemChanged="OnTreeSelectionChanged" BorderThickness="0" Padding="4,6"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <TreeView.ItemContainerStyle>
                     <Style TargetType="TreeViewItem">
                         <Setter Property="IsExpanded" Value="True"/>
+                        <Setter Property="Padding" Value="2,3"/>
                     </Style>
                 </TreeView.ItemContainerStyle>
                 <TreeView.ItemTemplate>
                     <HierarchicalDataTemplate ItemsSource="{Binding Children}">
-                        <TextBlock Text="{Binding Name}"/>
+                        <TextBlock>
+                            <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding Count, Mode=OneWay}" Foreground="{StaticResource Muted}"/>
+                        </TextBlock>
                     </HierarchicalDataTemplate>
                 </TreeView.ItemTemplate>
             </TreeView>
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"/>
-            <Grid Grid.Column="2">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*"/>
-                    <RowDefinition Height="5"/>
-                    <RowDefinition Height="270"/>
-                </Grid.RowDefinitions>
-                <DataGrid ItemsSource="{Binding FilteredDevices}" SelectedItem="{Binding SelectedDevice}"
-                          AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" CanUserSortColumns="True"
-                          GridLinesVisibility="Horizontal" HeadersVisibility="Column">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="이름" Binding="{Binding Name}" Width="140"/>
-                        <DataGridTextColumn Header="상태" Binding="{Binding Online, Converter={StaticResource OnlineText}}" SortMemberPath="Online" Width="85"/>
-                        <DataGridTextColumn Header="CPU" Binding="{Binding CpuPercent, StringFormat={}{0:0}%}" SortMemberPath="CpuPercent" Width="55"/>
-                        <DataGridTextColumn Header="MEM" Binding="{Binding MemPercent, StringFormat={}{0:0}%}" SortMemberPath="MemPercent" Width="55"/>
-                        <DataGridTextColumn Header="디스크" Binding="{Binding DiskUsedPercent, StringFormat={}{0:0}%}" SortMemberPath="DiskUsedPercent" Width="60"/>
-                        <DataGridTextColumn Header="로그인 사용자" Binding="{Binding LoggedInUser}" Width="120"/>
-                        <DataGridTextColumn Header="IP" Binding="{Binding IpText}" Width="120"/>
-                        <DataGridTextColumn Header="OS" Binding="{Binding Os}" Width="160"/>
-                        <DataGridTextColumn Header="에이전트" Binding="{Binding AgentVersion}" Width="70"/>
-                        <DataGridTextColumn Header="마지막 접속" Binding="{Binding LastSeen.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" SortMemberPath="LastSeen" Width="140"/>
-                        <DataGridTextColumn Header="경고" Binding="{Binding WarningText}" Width="70" Foreground="Firebrick"/>
-                        <DataGridTextColumn Header="활성 세션" Binding="{Binding SessionsText}" Width="*"/>
-                    </DataGrid.Columns>
-                </DataGrid>
-                <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch"/>
-                <GroupBox Grid.Row="2" Header="장비 상세" Margin="2">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Right" Width="120">
-                            <Button Content="썸네일 새로고침" Command="{Binding RefreshThumbnailsCommand}"/>
-                            <Button Content="파일 전송" Command="{Binding OpenFilesCommand}"/>
-                            <Button Content="터미널" Command="{Binding OpenTerminalCommand}" Visibility="{Binding IsAdmin, Converter={StaticResource B2V}}"/>
-                            <Button Content="재부팅" Command="{Binding RebootCommand}"/>
-                            <Button Content="로그오프" Command="{Binding LogoffCommand}"/>
-                            <ProgressBar IsIndeterminate="True" Height="4" Margin="2,8"
-                                         Visibility="{Binding IsLoadingThumbnails, Converter={StaticResource B2V}}"/>
-                        </StackPanel>
-                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                            <ItemsControl ItemsSource="{Binding Tiles}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Width="250" Margin="4">
-                                            <Border BorderBrush="Gray" BorderThickness="1" Background="#222" Height="140">
+            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="#F1F5F9"/>
+
+            <DataGrid Grid.Column="2" ItemsSource="{Binding FilteredDevices}" SelectedItem="{Binding SelectedDevice}" BorderThickness="0"
+                      AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" CanUserSortColumns="True">
+                <DataGrid.Columns>
+                    <DataGridTemplateColumn Header="상태" SortMemberPath="StatusLabel" Width="95">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate><TextBlock Text="{Binding StatusLabel}" Style="{StaticResource StatusText}"/></DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="이름" Binding="{Binding Name}" Width="140" FontWeight="SemiBold"/>
+                    <DataGridTextColumn Header="고객사 / 현장" SortMemberPath="CustomerName" Width="170">
+                        <DataGridTextColumn.Binding>
+                            <MultiBinding StringFormat="{}{0} / {1} {2}">
+                                <Binding Path="CustomerName"/>
+                                <Binding Path="SiteName"/>
+                                <Binding Path="Line"/>
+                            </MultiBinding>
+                        </DataGridTextColumn.Binding>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="사용자" Binding="{Binding LoggedInUser}" Width="110"/>
+                    <DataGridTemplateColumn Header="CPU" SortMemberPath="CpuPercent" Width="100">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <DockPanel Style="{StaticResource LiveOnly}">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding CpuPercent, StringFormat={}{0:0}%}" Width="34" TextAlignment="Right"/>
+                                    <ProgressBar Style="{StaticResource Usage}" Value="{Binding CpuPercent, Mode=OneWay}"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn Header="메모리" SortMemberPath="MemPercent" Width="100">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <DockPanel Style="{StaticResource LiveOnly}">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding MemPercent, StringFormat={}{0:0}%}" Width="34" TextAlignment="Right"/>
+                                    <ProgressBar Style="{StaticResource Usage}" Value="{Binding MemPercent, Mode=OneWay}"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="에이전트" Binding="{Binding AgentVersion}" Width="70"/>
+                    <DataGridTemplateColumn Header="작업" Width="*" MinWidth="70">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Button Content="접속" Style="{StaticResource PrimaryButton}" Padding="12,2" HorizontalAlignment="Left"
+                                        IsEnabled="{Binding Online}" CommandParameter="{Binding}"
+                                        Command="{Binding DataContext.OpenDeviceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                        ToolTip="제어 모드로 엽니다 (제어 권한이 없으면 보기)"/>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch" Background="#F1F5F9"/>
+
+            <!-- detail pane of the selected PC -->
+            <Grid Grid.Column="4">
+                <TextBlock Text="왼쪽 표에서 장비를 선택하세요" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedDevice}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,10">
+                    <ScrollViewer.Style>
+                        <Style TargetType="ScrollViewer">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding SelectedDevice}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ScrollViewer.Style>
+                    <StackPanel>
+                        <DockPanel DataContext="{Binding SelectedDevice}" Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" Style="{StaticResource StatusText}" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+
+                        <!-- one thumbnail per monitor: clicking it connects to that monitor -->
+                        <ItemsControl ItemsSource="{Binding Tiles}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button CommandParameter="{Binding}" Margin="0,0,0,8" Padding="0" Cursor="Hand" HorizontalContentAlignment="Stretch"
+                                            Command="{Binding DataContext.OpenCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            ToolTip="이 모니터로 접속합니다">
+                                        <StackPanel>
+                                            <Border Background="#1E293B" Height="140">
                                                 <Image Source="{Binding Jpeg, Converter={StaticResource Bytes2Img}}" Stretch="Uniform"/>
                                             </Border>
-                                            <TextBlock>
-                                                <Run Text="{Binding Title, Mode=OneWay}" FontWeight="Bold"/>
-                                                <Run Text="{Binding Resolution, Mode=OneWay}"/>
+                                            <TextBlock Margin="6,4">
+                                                <Run Text="{Binding Title, Mode=OneWay}" FontWeight="SemiBold"/>
+                                                <Run Text="{Binding Resolution, Mode=OneWay}" Foreground="#64748B"/>
                                             </TextBlock>
-                                            <StackPanel Orientation="Horizontal">
-                                                <Button Content="제어 접속" IsEnabled="{Binding CanControl}" CommandParameter="{Binding}"
-                                                        Command="{Binding DataContext.OpenControlCommand, RelativeSource={RelativeSource AncestorType=Window}}"/>
-                                                <Button Content="보기 접속" CommandParameter="{Binding}"
-                                                        Command="{Binding DataContext.OpenViewCommand, RelativeSource={RelativeSource AncestorType=Window}}"/>
-                                            </StackPanel>
                                         </StackPanel>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
-                    </DockPanel>
-                </GroupBox>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <ProgressBar IsIndeterminate="True" Height="4" Margin="0,0,0,8"
+                                     Visibility="{Binding IsLoadingThumbnails, Converter={StaticResource B2V}}"/>
+
+                        <Grid DataContext="{Binding SelectedDevice}" Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <TextBlock Text="IP" Foreground="#475569"/><TextBlock Grid.Column="1" Text="{Binding IpText}" TextWrapping="Wrap"/>
+                            <TextBlock Grid.Row="1" Text="OS" Foreground="#475569"/><TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Os}" TextWrapping="Wrap"/>
+                            <TextBlock Grid.Row="2" Text="마지막 접속" Foreground="#475569"/>
+                            <TextBlock x:Name="LastSeenText" Grid.Row="2" Grid.Column="1" Text="{Binding LastSeen.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}"/>
+                            <TextBlock Grid.Row="3" Text="활성 세션" Foreground="#475569"/><TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SessionsText}" TextWrapping="Wrap"/>
+                        </Grid>
+
+                        <Button Content="접속" Style="{StaticResource PrimaryButton}" Height="40" FontSize="14" Margin="0,0,0,6"
+                                Command="{Binding OpenDeviceCommand}" CommandParameter="{Binding SelectedDevice}"
+                                ToolTip="주 모니터로 엽니다. 다른 모니터는 위 썸네일을 누르세요."/>
+                        <UniformGrid Columns="2">
+                            <Button Style="{StaticResource SideButton}" Content="파일 전송" Command="{Binding OpenFilesCommand}"/>
+                            <Button Style="{StaticResource SideButton}" Content="터미널" Command="{Binding OpenTerminalCommand}"
+                                    Visibility="{Binding IsAdmin, Converter={StaticResource B2V}}"/>
+                            <Button Style="{StaticResource SideButton}" Content="재부팅" Command="{Binding RebootCommand}"/>
+                            <Button Style="{StaticResource SideButton}" Content="로그오프" Command="{Binding LogoffCommand}"/>
+                            <Button Style="{StaticResource SideButton}" Content="썸네일 새로고침" Command="{Binding RefreshThumbnailsCommand}"/>
+                        </UniformGrid>
+                    </StackPanel>
+                </ScrollViewer>
             </Grid>
         </Grid>
     </DockPanel>

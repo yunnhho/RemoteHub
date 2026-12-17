@@ -9,18 +9,16 @@ namespace RemoteHub.Console.ViewModels;
 public sealed partial class AdminViewModel
 {
     public static string[] Roles { get; } = { "User", "Admin" };
-    public static string[] Scopes { get; } = { "customer", "site" };
     public static string[] Levels { get; } = { "view", "control" };
 
     public ObservableCollection<UserDto> Users { get; } = new();
     public ObservableCollection<PermissionDto> Permissions { get; } = new();
-    public ObservableCollection<NamedItem> PermissionTargets { get; } = new();
 
-    [ObservableProperty] private UserDto? _selectedUser;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasSelectedUser)), NotifyPropertyChangedFor(nameof(PermissionHeader))]
+    private UserDto? _selectedUser;
     [ObservableProperty] private string _newUserLogin = "";
     [ObservableProperty] private string _newUserRole = "User";
     [ObservableProperty] private PermissionDto? _selectedPermission;
-    [ObservableProperty] private string _permScope = "site";
     [ObservableProperty] private NamedItem? _permTarget;
     [ObservableProperty] private string _permLevel = "view";
 
@@ -33,20 +31,17 @@ public sealed partial class AdminViewModel
 
     private UserDto RequireUser() => SelectedUser ?? throw new ApiException(0, "invalid", "계정을 선택하세요.");
 
-    partial void OnSelectedUserChanged(UserDto? value) => _ = LoadPermissionsAsync(value);
-    partial void OnPermScopeChanged(string value) => RefreshPermissionTargets();
+    /// <summary>The permission editor works on one account: disabled until one is picked.</summary>
+    public bool HasSelectedUser => SelectedUser != null;
+    public string PermissionHeader => SelectedUser == null ? "왼쪽 목록에서 계정을 먼저 선택하세요" : "선택한 계정: " + SelectedUser.Login;
 
-    private void RefreshPermissionTargets()
-    {
-        Replace(PermissionTargets, PermScope == "customer" ? Customers : Sites);
-        PermTarget = PermissionTargets.FirstOrDefault();
-    }
+    partial void OnSelectedUserChanged(UserDto? value) => _ = LoadPermissionsAsync(value);
 
     private Task LoadPermissionsAsync(UserDto? u)
     {
         Permissions.Clear();
         if (u == null) return Task.CompletedTask;
-        RefreshPermissionTargets();
+        PermTarget = Customers.FirstOrDefault();
         return Run(async () => Replace(Permissions, await Api.GetAsync<List<PermissionDto>>(UserPath(u, "/permissions"))));
     }
 
@@ -107,10 +102,11 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private void AddPermission()
     {
-        if (PermTarget == null) { StatusText = "권한을 부여할 대상을 선택하세요."; return; }
-        var existing = Permissions.FirstOrDefault(p => p.Scope == PermScope && p.ScopeId == PermTarget.Id);
+        if (SelectedUser == null) { StatusText = "권한을 부여할 계정을 먼저 선택하세요."; return; }
+        if (PermTarget == null) { StatusText = "권한을 부여할 고객사를 선택하세요."; return; }
+        var existing = Permissions.FirstOrDefault(p => p.ScopeId == PermTarget.Id);
         if (existing != null) Permissions.Remove(existing);
-        Permissions.Add(new PermissionDto { Scope = PermScope, ScopeId = PermTarget.Id, Level = PermLevel });
+        Permissions.Add(new PermissionDto { Scope = "customer", ScopeId = PermTarget.Id, Level = PermLevel });
     }
 
     [RelayCommand]
@@ -127,7 +123,7 @@ public sealed partial class AdminViewModel
         await Api.SendAsync(HttpMethod.Put, UserPath(u, "/permissions"), body);
     }, "권한을 저장했습니다.");
 
-    /// <summary>Korean label of a <see cref="Scopes"/> or <see cref="Levels"/> value (the server keeps the English codes).</summary>
+    /// <summary>Korean label of a scope or <see cref="Levels"/> value (the server keeps the English codes).</summary>
     public static string Label(string code) => code switch
     {
         "customer" => "고객사",
@@ -137,9 +133,6 @@ public sealed partial class AdminViewModel
         _ => code,
     };
 
-    public string DescribeTarget(PermissionDto p)
-    {
-        var list = p.Scope == "customer" ? Customers : Sites;
-        return list.FirstOrDefault(x => x.Id == p.ScopeId)?.FullName ?? p.ScopeId.ToString();
-    }
+    public string DescribeTarget(PermissionDto p) =>
+        Customers.FirstOrDefault(x => x.Id == p.ScopeId)?.FullName ?? p.ScopeId.ToString();
 }

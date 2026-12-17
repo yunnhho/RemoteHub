@@ -58,7 +58,7 @@ public sealed class ConsoleSocket(
     {
         var devices = await db.Devices.AsNoTracking()
             .Select(d => new { d.Id, d.SiteId, d.Site!.CustomerId, d.LastSeen }).ToListAsync();
-        foreach (var d in devices.Where(d => client.LevelFor(d.SiteId, d.CustomerId) != AccessLevel.None))
+        foreach (var d in devices.Where(d => client.LevelFor(d.CustomerId) != AccessLevel.None))
         {
             var state = presence.Get(d.Id);
             var status = state is not null ? presence.StatusOf(state, d.LastSeen)
@@ -106,7 +106,7 @@ public sealed class ConsoleSocket(
         if (!Guid.TryParse(deviceId, out var id)) return (Guid.Empty, AccessLevel.None, "not_found");
         var d = await db.Devices.AsNoTracking().Where(x => x.Id == id)
             .Select(x => new { x.SiteId, x.Site!.CustomerId, x.Revoked }).FirstOrDefaultAsync();
-        var level = d is null ? AccessLevel.None : c.LevelFor(d.SiteId, d.CustomerId);
+        var level = d is null ? AccessLevel.None : c.LevelFor(d.CustomerId);
         if (level == AccessLevel.None) return (id, level, "not_found");
         return d!.Revoked ? (id, AccessLevel.None, "revoked") : (id, level, null);
     }

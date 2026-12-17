@@ -13,7 +13,7 @@ public sealed class ConsoleClient(int userId, string login, bool isAdmin, IReadO
     public string TokenHash { get; } = tokenHash;
     public WsConn Conn { get; } = conn;
 
-    public AccessLevel LevelFor(int siteId, int customerId) => Rbac.Resolve(IsAdmin, Grants, siteId, customerId);
+    public AccessLevel LevelFor(int customerId) => Rbac.Resolve(IsAdmin, Grants, customerId);
 
     // Latest unsent status per device. One send loop per console: a slow console gets the newest status of each
     // device when it catches up instead of a growing pile of send tasks (bounded by the number of devices).
@@ -64,9 +64,9 @@ public sealed class ConsoleRegistry
     public void Remove(ConsoleClient c) => _clients.TryRemove(c, out _);
     public IEnumerable<ConsoleClient> ForUser(int userId) => All.Where(c => c.UserId == userId);
 
-    public void Push(DeviceStatus status, int siteId, int customerId)
+    public void Push(DeviceStatus status, int customerId)
     {
-        foreach (var c in _clients.Keys.Where(c => c.LevelFor(siteId, customerId) != AccessLevel.None)) c.Enqueue(status);
+        foreach (var c in _clients.Keys.Where(c => c.LevelFor(customerId) != AccessLevel.None)) c.Enqueue(status);
     }
 }
 
@@ -80,6 +80,6 @@ public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
     public void DeviceChanged(Guid deviceId)
     {
         var s = presence.Get(deviceId);
-        if (s is not null) consoles.Push(presence.StatusOf(s), s.SiteId, s.CustomerId);
+        if (s is not null) consoles.Push(presence.StatusOf(s), s.CustomerId);
     }
 }

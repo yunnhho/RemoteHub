@@ -24,7 +24,7 @@ public sealed record CurrentAdmin(int Id, string Login, string Role, IReadOnlyLi
     private const string ItemKey = "RemoteHub.CurrentAdmin";
 
     public bool IsAdmin => Role == Roles.Admin;
-    public AccessLevel LevelFor(int siteId, int customerId) => Rbac.Resolve(IsAdmin, Grants, siteId, customerId);
+    public AccessLevel LevelFor(int customerId) => Rbac.Resolve(IsAdmin, Grants, customerId);
 
     public static ValueTask<CurrentAdmin?> BindAsync(HttpContext ctx) =>
         ValueTask.FromResult(ctx.Items[ItemKey] as CurrentAdmin);

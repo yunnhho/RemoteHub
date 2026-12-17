@@ -5,8 +5,11 @@
         xmlns:vm="clr-namespace:RemoteHub.Console.ViewModels"
         Title="RemoteHub 고객사별 모니터링" Width="1440" Height="900" WindowStartupLocation="CenterScreen" Background="#111">
     <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Theme.xaml"/></ResourceDictionary.MergedDictionaries>
         <v:BytesToImageConverter x:Key="Bytes2Img"/>
         <BooleanToVisibilityConverter x:Key="B2V"/>
+        </ResourceDictionary>
     </Window.Resources>
     <DockPanel>
         <DockPanel DockPanel.Dock="Top" Background="#F0F0F0">
@@ -22,7 +25,7 @@
                 <ComboBox Width="70" ItemsSource="{x:Static vm:MonitoringViewModel.RotateChoices}" SelectedItem="{Binding RotateSeconds}" ItemStringFormat="{}{0}초"
                           IsEnabled="{Binding AutoRotate}"/>
             </StackPanel>
-            <TextBlock Text="타일을 더블클릭하면 보기 모드로 접속합니다" Foreground="#666" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="6,0,10,0"/>
+            <TextBlock Text="타일을 더블클릭하면 접속합니다" ToolTip="제어 권한이 있으면 제어, 없으면 보기로 엽니다" Foreground="#666" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="6,0,10,0"/>
         </DockPanel>
         <ItemsControl ItemsSource="{Binding Tiles}" Margin="4">
             <ItemsControl.ItemsPanel>
@@ -30,13 +33,24 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <Border Margin="4" Background="#1E1E1E" BorderBrush="#444" BorderThickness="1" Cursor="Hand"
+                    <Border Margin="4" Background="#1E1E1E" BorderThickness="2" Cursor="Hand"
                             MouseLeftButtonDown="OnTileMouseDown" ToolTip="{Binding Device.IpText}">
+                        <!-- same colours as the 상태 column of the main window -->
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="BorderBrush" Value="{StaticResource StatusOnline}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Device.IsConnected}" Value="True"><Setter Property="BorderBrush" Value="{StaticResource StatusConnected}"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Device.Online}" Value="False"><Setter Property="BorderBrush" Value="{StaticResource StatusOffline}"/></DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
                         <DockPanel>
                             <DockPanel DockPanel.Dock="Top" Background="#2A2A2A">
                                 <TextBlock DockPanel.Dock="Right" Foreground="#AAA" Margin="6,2" Text="{Binding UpdatedText}"/>
                                 <TextBlock Foreground="White" Margin="6,2" TextTrimming="CharacterEllipsis">
                                     <Run Text="{Binding Device.Name, Mode=OneWay}" FontWeight="Bold"/>
+                                    <Run Text="{Binding Device.CustomerName, Mode=OneWay}" Foreground="#AAA"/>
                                     <Run Text="{Binding Device.SiteName, Mode=OneWay}" Foreground="#AAA"/>
                                     <Run Text="{Binding Device.Line, Mode=OneWay}" Foreground="#AAA"/>
                                 </TextBlock>

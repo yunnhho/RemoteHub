@@ -23,8 +23,25 @@ public class ViewerViewModelTests
         var h = new Harness();
         await h.StartAsync();
         var clock = new[] { new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero) };
-        var vm = new ViewerViewModel(h.Session, Device(permission), mode, 0, h.Dialogs, new SolidDecoder(), () => clock[0]);
+        var vm = new ViewerViewModel(h.Session, Device(permission), mode, 0, h.Dialogs, new SolidDecoder(), () => clock[0], h.Windows);
         return (h, vm, clock);
+    }
+
+    [Fact]
+    public async Task OpenFiles_FromTheRemoteWindow_NeedsControlPermission()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _h = h;
+        using var _vm = vm;
+        vm.OpenFilesCommand.Execute(null);
+        h.Windows.Files.Should().Equal("d1");
+
+        var (h2, viewOnly, _) = await MakeAsync(SessionMode.View, "view");
+        using var _h2 = h2;
+        using var _v2 = viewOnly;
+        viewOnly.OpenFilesCommand.Execute(null);
+        h2.Windows.Files.Should().BeEmpty();
+        h2.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("제어 권한");
     }
 
     /// <summary>Next envelope from the console, skipping the periodic keep-alive Ping.</summary>

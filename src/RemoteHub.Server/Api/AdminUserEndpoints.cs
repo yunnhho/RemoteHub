@@ -102,10 +102,8 @@ public static partial class AdminUserEndpoints
         if (u is null) return Api.NotFound();
         var grants = req.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)).Distinct().ToList();
         if (!grants.All(Rbac.IsValidGrant)) return Api.BadRequest("invalid_permission");
-        var customerIds = grants.Where(g => g.Scope == Rbac.ScopeCustomer).Select(g => g.ScopeId).ToList();
-        var siteIds = grants.Where(g => g.Scope == Rbac.ScopeSite).Select(g => g.ScopeId).ToList();
-        if (await db.Customers.CountAsync(c => customerIds.Contains(c.Id)) != customerIds.Distinct().Count()
-            || await db.Sites.CountAsync(s => siteIds.Contains(s.Id)) != siteIds.Distinct().Count())
+        var customerIds = grants.Select(g => g.ScopeId).Distinct().ToList();
+        if (await db.Customers.CountAsync(c => customerIds.Contains(c.Id)) != customerIds.Count)
             return Api.BadRequest("invalid_scope_id");
 
         u.Permissions.Clear();

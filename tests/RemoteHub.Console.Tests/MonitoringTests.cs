@@ -65,7 +65,7 @@ public sealed class MonitoringTests
         using var _h = h;
         using var _vm = vm;
 
-        vm.Customers.Select(c => c.Name).Should().Equal("고객 1", "고객 2");
+        vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2");
         vm.SelectedCustomer!.Id.Should().Be(1);
         RequestedIds(h).Should().BeEquivalentTo(APage1Online, "only the visible page's online PCs; offline a05 is skipped");
         vm.PageCount.Should().Be(3);
@@ -80,10 +80,16 @@ public sealed class MonitoringTests
         vm.PrevPageCommand.Execute(null);
         vm.PageIndex.Should().Be(2, "previous on the first page wraps to the last");
 
-        vm.SelectedCustomer = vm.Customers[1];
+        vm.SelectedCustomer = vm.Customers[2];
         vm.PageIndex.Should().Be(0);
         vm.PageCount.Should().Be(1);
         vm.Tiles.Should().HaveCount(2);
+
+        vm.SelectedCustomer = vm.Customers[0];                       // 전체: 22 PCs, customer then site/line/name
+        vm.PageCount.Should().Be(3);
+        vm.NextPageCommand.Execute(null);
+        vm.NextPageCommand.Execute(null);
+        vm.Tiles.Select(t => t.Device.Id).Should().Equal("a18", "a19", "b1", "b2");
     }
 
     [Fact]
@@ -92,7 +98,7 @@ public sealed class MonitoringTests
         var (h, _, vm) = await MakeAsync(TwoMonitors);
         using var _h = h;
         using var _vm = vm;
-        vm.SelectedCustomer = vm.Customers[1];
+        vm.SelectedCustomer = vm.Customers[2];
         await Harness.WaitUntil(() => vm.Tiles.All(t => t.Jpeg != null));
         vm.Tiles[0].Jpeg.Should().Equal(new byte[] { 0, 0 });
         vm.Tiles[1].Jpeg.Should().Equal(new byte[] { 1, 1 }, "b2's primary monitor is index 1");
@@ -182,7 +188,7 @@ public sealed class MonitoringTests
         RequestedIds(h).Skip(8).Should().BeEquivalentTo(new[] { "a000", "a05" });
 
         devices.Add(Dev("c1", 3, 1, "L1", "C-PC1"));
-        vm.Customers.Select(c => c.Name).Should().Equal("고객 1", "고객 2", "고객 3");
+        vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2", "고객 3");
         vm.SelectedCustomer!.Id.Should().Be(1);
     }
 
@@ -213,7 +219,7 @@ public sealed class MonitoringTests
         h.Windows.Viewers.Should().BeEmpty();
         h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("오프라인");
 
-        vm.SelectedCustomer = vm.Customers[1];
+        vm.SelectedCustomer = vm.Customers[2];
         vm.OpenCommand.Execute(vm.Tiles[1]);
         h.Windows.Viewers.Should().Equal(("b2", SessionMode.View, 1));
     }

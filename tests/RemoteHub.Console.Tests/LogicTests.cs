@@ -424,17 +424,27 @@ public class DeviceRowTests
     }
 
     [Fact]
-    public void Filter_SearchOnlineAndTree()
+    public void Filter_SearchStatusAndTree()
     {
         var r = Row(d => d.Online = true);
-        DeviceFilter.Matches(r, null, false, null).Should().BeTrue();
-        DeviceFilter.Matches(r, "pc-a", false, null).Should().BeTrue();
-        DeviceFilter.Matches(r, "kim 10.0", false, null).Should().BeTrue();
-        DeviceFilter.Matches(r, "nomatch", false, null).Should().BeFalse();
-        DeviceFilter.Matches(Row(), null, true, null).Should().BeFalse();
-        DeviceFilter.Matches(r, null, true, new TreeSelection(1, 1, "L1")).Should().BeTrue();
-        DeviceFilter.Matches(r, null, false, new TreeSelection(2)).Should().BeFalse();
-        DeviceFilter.Matches(r, null, false, new TreeSelection(1, 2)).Should().BeFalse();
-        DeviceFilter.Matches(r, null, false, new TreeSelection(1, 1, "L9")).Should().BeFalse();
+        DeviceFilter.Matches(r, null, StatusFilter.All, null).Should().BeTrue();
+        DeviceFilter.Matches(r, "pc-a", StatusFilter.All, null).Should().BeTrue();
+        DeviceFilter.Matches(r, "kim 10.0", StatusFilter.All, null).Should().BeTrue();
+        DeviceFilter.Matches(r, "nomatch", StatusFilter.All, null).Should().BeFalse();
+        DeviceFilter.Matches(Row(), null, StatusFilter.Online, null).Should().BeFalse();
+        DeviceFilter.Matches(r, null, StatusFilter.Online, new TreeSelection(1, 1, "L1")).Should().BeTrue();
+        DeviceFilter.Matches(r, null, StatusFilter.All, new TreeSelection(2)).Should().BeFalse();
+        DeviceFilter.Matches(r, null, StatusFilter.All, new TreeSelection(1, 2)).Should().BeFalse();
+        DeviceFilter.Matches(r, null, StatusFilter.All, new TreeSelection(1, 1, "L9")).Should().BeFalse();
+
+        DeviceFilter.Matches(r, null, StatusFilter.Connected, null).Should().BeFalse();
+        r.StatusLabel.Should().Contain("온라인");
+        r.SessionsText = "admin(control)";
+        r.IsConnected.Should().BeTrue();
+        r.StatusLabel.Should().Contain("접속 중");
+        DeviceFilter.Matches(r, null, StatusFilter.Connected, null).Should().BeTrue();
+        r.Online = false;
+        r.IsConnected.Should().BeFalse("an offline PC has no live session");
+        r.StatusLabel.Should().Contain("오프라인");
     }
 }
