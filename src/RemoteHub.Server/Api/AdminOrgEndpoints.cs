@@ -119,8 +119,7 @@ public static class AdminOrgEndpoints
         if (s is null) return Api.NotFound();
         if (await db.Devices.AnyAsync(d => d.SiteId == id)) return Api.Conflict("has_children", "장비가 남아 있어 삭제할 수 없습니다.");
         db.Sites.Remove(s);
-        if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.site.delete", null, () => new { s.Id, s.Name },
-                () => db.Permissions.Where(p => p.Scope == Rbac.ScopeSite && p.ScopeId == id).ExecuteDeleteAsync()) is { } err)
+        if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.site.delete", null, () => new { s.Id, s.Name }) is { } err)
             return err;
         return Results.NoContent();
     }

@@ -47,12 +47,11 @@ public static class ConsoleEndpoints
         var lines = (await db.Devices.AsNoTracking().Where(d => d.Line != "").Select(d => new { d.SiteId, d.Line }).Distinct().ToListAsync())
             .ToLookup(x => x.SiteId, x => x.Line);
         var tree = customers
+            .Where(c => me.LevelFor(c.Id) != AccessLevel.None)
             .Select(c => new CustomerNode(c.Id, c.Name, c.Sites
-                .Where(s => me.LevelFor(s.Id, c.Id) != AccessLevel.None)
                 .OrderBy(s => s.Name)
                 .Select(s => new SiteNode(s.Id, s.Name, lines[s.Id].Order().ToList()))
                 .ToList()))
-            .Where(c => c.Sites.Count > 0 || me.IsAdmin || me.LevelFor(0, c.Id) != AccessLevel.None)
             .ToList();
         return Results.Ok(tree);
     }
@@ -60,7 +59,7 @@ public static class ConsoleEndpoints
     /// <summary>Null when the admin has no access to the device.</summary>
     public static DeviceDto? ToDto(Device d, CurrentAdmin me, Presence presence)
     {
-        var level = me.LevelFor(d.SiteId, d.Site!.CustomerId);
+        var level = me.LevelFor(d.Site!.CustomerId);
         if (level == AccessLevel.None) return null;
         var state = presence.Get(d.Id);
         Heartbeat? hb = null;

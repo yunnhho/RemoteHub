@@ -14,19 +14,17 @@ public static class Roles
 public static class Rbac
 {
     public const string ScopeCustomer = "customer";
-    public const string ScopeSite = "site";
     public const string LevelControl = "control";
     public const string LevelView = "view";
 
-    /// <summary>Admin → control. Otherwise the highest grant matching the device's site or customer; none → no access.</summary>
-    public static AccessLevel Resolve(bool isAdmin, IEnumerable<Grant> grants, int siteId, int customerId)
+    /// <summary>Admin → control. Otherwise the highest grant on the device's customer; none → no access.</summary>
+    public static AccessLevel Resolve(bool isAdmin, IEnumerable<Grant> grants, int customerId)
     {
         if (isAdmin) return AccessLevel.Control;
         var best = AccessLevel.None;
         foreach (var g in grants)
         {
-            var matches = (g.Scope == ScopeSite && g.ScopeId == siteId) || (g.Scope == ScopeCustomer && g.ScopeId == customerId);
-            if (!matches) continue;
+            if (g.Scope != ScopeCustomer || g.ScopeId != customerId) continue;
             var level = ParseLevel(g.Level);
             if (level > best) best = level;
         }
@@ -43,5 +41,5 @@ public static class Rbac
     public static string ToWire(AccessLevel level) => level == AccessLevel.Control ? LevelControl : LevelView;
 
     public static bool IsValidGrant(Grant g) =>
-        g.Scope is ScopeCustomer or ScopeSite && g.Level is LevelControl or LevelView && g.ScopeId > 0;
+        g.Scope == ScopeCustomer && g.Level is LevelControl or LevelView && g.ScopeId > 0;
 }

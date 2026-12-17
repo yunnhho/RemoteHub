@@ -21,7 +21,7 @@ public class SessionRelayTests(ServerFixture f)
         var admin = await f.CreateUserAsync(Roles.Admin);
         var (customerId, siteId) = await f.CreateSiteAsync();
         var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
-        var controller = await f.CreateUserAsync(Roles.User, new Grant("site", siteId, "control"));
+        var controller = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "control"));
         var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
         await agent.SendAsync(MsgType.Heartbeat, AgentTests.Beat());

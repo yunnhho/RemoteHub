@@ -65,10 +65,10 @@ public class AgentTests(ServerFixture f)
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
         var (customerId, siteId) = await f.CreateSiteAsync();
-        var (_, otherSite) = await f.CreateSiteAsync();
+        var (otherCustomer, _) = await f.CreateSiteAsync();
         var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId, line: "Line A");
         var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "view"));
-        var outsider = await f.CreateUserAsync(Roles.User, new Grant("site", otherSite, "control"));
+        var outsider = await f.CreateUserAsync(Roles.User, new Grant("customer", otherCustomer, "control"));
 
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         var config = (await agent.ExpectAsync(MsgType.AgentConfig)).Unpack(AgentConfig.Parser);

@@ -213,7 +213,7 @@ public sealed class SessionManager(
         {
             if (!users.TryGetValue(s.UserId, out var u) || u.Disabled || !devices.TryGetValue(s.DeviceId, out var d)) return true;
             var grants = u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level));
-            var level = Rbac.Resolve(u.Role == Roles.Admin, grants, d.SiteId, d.CustomerId);
+            var level = Rbac.Resolve(u.Role == Roles.Admin, grants, d.CustomerId);
             return SessionPolicy.Check(s.Kind, s.Mode, level, u.Role == Roles.Admin) is not null;
         }).ToList();
         await Task.WhenAll(revoked.Select(s => EndAsync(s, "revoked")));
@@ -318,6 +318,6 @@ public sealed class SessionManager(
         var d = await db.Devices.AsNoTracking().Where(x => x.Id == deviceId && !x.Revoked)
             .Select(x => new { x.SiteId, x.Site!.CustomerId }).FirstOrDefaultAsync();
         if (u is null || u.Disabled || d is null) return AccessLevel.None;
-        return Rbac.Resolve(u.Role == Roles.Admin, u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)), d.SiteId, d.CustomerId);
+        return Rbac.Resolve(u.Role == Roles.Admin, u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)), d.CustomerId);
     }
 }

@@ -87,14 +87,15 @@ public class AdminApiTests(ServerFixture f)
         var (customerId, siteId) = await f.CreateSiteAsync();
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "line", scopeId = 1, level = "view" } }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "site", scopeId = 999999, level = "view" } }))
+        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "customer", scopeId = 999999, level = "view" } }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await admin.PutAsJsonAsync("/api/admin/users/999999/permissions", Array.Empty<object>())).StatusCode.Should().Be(HttpStatusCode.NotFound);
-        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions",
-            new[] { new { scope = "site", scopeId = siteId, level = "control" }, new { scope = "customer", scopeId = customerId, level = "view" } }))
+        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "site", scopeId = siteId, level = "control" } }))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest); // per-customer grants only
+        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "customer", scopeId = customerId, level = "view" } }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         var perms = await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/users/{id}/permissions");
-        perms.Should().HaveCount(2);
+        perms.Should().HaveCount(1);
         (await admin.GetAsync("/api/admin/users/999999/permissions")).StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         // The reset password works as is: no forced change.
