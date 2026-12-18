@@ -68,7 +68,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private async Task<FileSession> OpenSessionAsync(CancellationToken ct)
     {
         var resp = await _session.Control.RequestSessionAsync(_device.Id, SessionKind.File, SessionMode.Control, 0, ct);
-        if (!resp.Ok) throw new FileTransferException(ErrorText.ToKorean(resp.Error));
+        if (!resp.Ok)
+        {
+            var message = ErrorText.ToKorean(resp.Error);
+            throw resp.Error?.Code == "offline" ? new DeviceOfflineException(message) : new FileTransferException(message);
+        }
         var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.File, ct);
         var fs = new FileSession(conn);
         fs.Start(_cts.Token);
@@ -241,9 +245,13 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         return t;
     }
 
+    public const string WaitingText = "장비 복구 대기 중… (연결되면 이어서 전송)";
+
     private async Task RunTransferAsync(TransferItem t, Func<IProgress<TransferProgress>, Task> work)
     {
         await _queue.WaitAsync(_cts.Token);
+        void OnWaiting() => t.Status = WaitingText;
+        _service.WaitingForDevice += OnWaiting; // one transfer at a time (_queue), so the event is about this one
         try
         {
             t.Status = "진행 중";
@@ -263,7 +271,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             t.IsFailed = true;
             t.Status = "실패: " + ex.Message;
         }
-        finally { _queue.Release(); }
+        finally
+        {
+            _service.WaitingForDevice -= OnWaiting;
+            _queue.Release();
+        }
     }
 
     [RelayCommand]

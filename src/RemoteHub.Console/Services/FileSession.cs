@@ -9,7 +9,7 @@ using RemoteHub.Protocol.Transport;
 namespace RemoteHub.Console.Services;
 
 /// <summary>Logical transfer failure (not worth an automatic retry): integrity, remote error, protocol violation.</summary>
-public sealed class FileTransferException : Exception
+public class FileTransferException : Exception
 {
     public FileTransferException(string message) : base(message) { }
 }
