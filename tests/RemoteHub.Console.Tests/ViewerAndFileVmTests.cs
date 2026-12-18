@@ -462,6 +462,28 @@ public class FileTransferViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task OfflineDevice_TransferShowsWaiting_ListShowsError_ClosingCancels()
+    {
+        using var h = new Harness();
+        h.Server.OnSession = r => new SessionResponse { RequestId = r.RequestId, Ok = false, Error = new Error { Code = "offline" } };
+        await h.StartAsync();
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs) { RemoteDir = @"C:\x" };
+        var file = Path.Combine(_local, "a.txt");
+        File.WriteAllText(file, "x");
+
+        await vm.RefreshRemoteAsync();
+        vm.StatusText.Should().Be("장비가 오프라인입니다.");
+
+        var upload = vm.UploadCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a.txt", FullPath = file } });
+        await Harness.WaitUntil(() => vm.Transfers.SingleOrDefault()?.Status == FileTransferViewModel.WaitingText);
+        vm.Transfers.Single().IsFailed.Should().BeFalse();
+
+        vm.Dispose();
+        await upload.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.Transfers.Single().Status.Should().Be("취소됨");
+    }
+
+    [Fact]
     public async Task Init_ListsLocalAndRemote_SortedDirsFirst()
     {
         var (vm, agent, _, h) = Make();

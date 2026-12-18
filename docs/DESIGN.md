@@ -159,7 +159,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - `SessionRequest{kind=FILE, mode=CONTROL}` (control 권한 필요) → Agent 서비스가 직접 `/ws/relay`에 Session 토큰으로 연결 (서비스 = SYSTEM 권한으로 파일 처리).
 - 업로드: `FileUploadBegin` → Agent는 `<path>.rhpart` 크기로 `FileUploadReady{resume_offset}` (`.rhpart` 옆 `<path>.rhpart.sha256`에 기록된 최종 SHA-256이 이번 업로드와 같을 때만 이어받기, 다르거나 기록이 없으면 `.rhpart`를 지우고 0부터. 완료·해시 불일치 시 기록 삭제) → Console `FileChunk`(1 MiB) 순차 전송, 매 chunk `FileChunkAck` 받고 다음 (stop-and-wait) → 마지막 ACK 후 Agent가 전체 SHA-256 계산·비교, `.rhpart`→최종 이름, `FileComplete`.
 - 다운로드: `FileDownloadBegin{offset}` → Agent `FileDownloadInfo{size,sha256}` 후 offset부터 chunk 전송, Console이 ACK → 끝나면 Console이 검증 후 `FileComplete`를 Agent로 보냄. Console은 로컬 `<local>.rhpart` 옆 `<local>.rhpart.sha256`에 원본 SHA-256을 기록하고, offset>0인데 기록이 없거나 이번 `FileDownloadInfo`의 해시와 다르면(원격 파일이 바뀜) `FileError{cancelled}`로 그 전송을 취소, 임시 파일을 지우고 0부터 다시 Begin. 완료·해시 불일치 시 기록 삭제.
-- 끊기면 Console이 새 FILE 세션을 열고 같은 경로로 다시 Begin → 이어받기.
+- 끊기면 Console이 새 FILE 세션을 열고 같은 경로로 다시 Begin → 이어받기. 장비가 `offline`이면 전송(폴더 전송 포함)은 "장비 복구 대기 중"으로 표시하고 3초마다 다시 요청하며 최대 10분 기다림(watchdog이 멈춘 Agent를 되살리는 데 약 6분). 목록·삭제 같은 단일 작업은 기다리지 않고 바로 오류.
 - 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별.
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).
 - Agent 업로드 안전장치: 시작 시 남은 크기만큼 디스크 여유 공간을 확인(부족하면 거부), 기존 파일은 완료 시 `File.Replace`로 한 번에 교체, 7일 동안 이어받지 않은 `.rhpart`는 서비스가 삭제(`parts.list` 기록 기준).

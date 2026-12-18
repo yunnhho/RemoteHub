@@ -3,20 +3,37 @@ using RemoteHub.Protocol;
 
 namespace RemoteHub.Console.Services;
 
+/// <summary>The server refused a FILE session because the PC is offline; a transfer waits for it to come back.</summary>
+public sealed class DeviceOfflineException : FileTransferException
+{
+    public DeviceOfflineException(string message) : base(message) { }
+}
+
 /// <summary>
 /// Owns the current <see cref="FileSession"/> and re-opens a new FILE session when it drops, re-issuing Begin so the
-/// transfer resumes from the remote/local .rhpart offset.
+/// transfer resumes from the remote/local .rhpart offset. While the PC is offline, transfers wait for it (up to
+/// <see cref="DefaultOfflineWait"/>); listing and single file operations fail at once, since the user is watching.
 /// </summary>
 public sealed class FileTransferService : IDisposable
 {
+    /// <summary>Covers the slowest automatic recovery: the watchdog restarts a hung agent after about 6 minutes.</summary>
+    public static readonly TimeSpan DefaultOfflineWait = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan DefaultOfflinePoll = TimeSpan.FromSeconds(3);
+    private readonly TimeSpan _offlineWait, _offlinePoll;
     private readonly Func<CancellationToken, Task<FileSession>> _open;
     private readonly Func<int, TimeSpan> _backoff;
     private readonly int _maxAttempts;
     private FileSession? _session;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public FileTransferService(Func<CancellationToken, Task<FileSession>> open, int maxAttempts = 5, Func<int, TimeSpan>? backoff = null)
+    /// <summary>Raised on every refused attempt while a transfer waits for an offline PC.</summary>
+    public event Action? WaitingForDevice;
+
+    public FileTransferService(Func<CancellationToken, Task<FileSession>> open, int maxAttempts = 5, Func<int, TimeSpan>? backoff = null,
+        TimeSpan? offlineWait = null, TimeSpan? offlinePoll = null)
     {
+        _offlineWait = offlineWait ?? DefaultOfflineWait;
+        _offlinePoll = offlinePoll ?? DefaultOfflinePoll;
         _open = open;
         _maxAttempts = maxAttempts;
         _backoff = backoff ?? (a => TimeSpan.FromSeconds(Math.Min(10, a + 1)));
@@ -37,14 +54,29 @@ public sealed class FileTransferService : IDisposable
         finally { _gate.Release(); }
     }
 
-    private async Task<T> WithRetryAsync<T>(Func<FileSession, Task<T>> op, CancellationToken ct)
+    /// <summary>The wait starts over with each outage: it is measured from the first refusal.</summary>
+    private async Task<FileSession> SessionWhenOnlineAsync(CancellationToken ct)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return await SessionAsync(ct); }
+            catch (DeviceOfflineException) when (waited.Elapsed < _offlineWait)
+            {
+                WaitingForDevice?.Invoke();
+                await Task.Delay(_offlinePoll, ct);
+            }
+        }
+    }
+
+    private async Task<T> WithRetryAsync<T>(Func<FileSession, Task<T>> op, CancellationToken ct, bool waitForDevice = false)
     {
         for (int attempt = 0; ; attempt++)
         {
             FileSession? session = null;
             try
             {
-                session = await SessionAsync(ct);
+                session = await (waitForDevice ? SessionWhenOnlineAsync(ct) : SessionAsync(ct));
                 return await op(session);
             }
             catch (Exception ex) when (IsRetryable(ex, opening: session == null) && attempt + 1 < _maxAttempts && !ct.IsCancellationRequested)
@@ -58,17 +90,19 @@ public sealed class FileTransferService : IDisposable
     private static bool IsRetryable(Exception ex, bool opening) =>
         ex is FileSessionClosedException or System.Net.Sockets.SocketException || (opening && ex is IOException);
 
-    public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
-        WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct);
+    /// <param name="waitForDevice">True for a step of a folder transfer: wait for an offline PC instead of failing.</param>
+    public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct, bool waitForDevice = false) =>
+        WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct, waitForDevice);
 
-    public Task OpAsync(FileOpKind kind, string path, string newPath, bool recursive, CancellationToken ct) =>
-        WithRetryAsync(async s => { await s.OpAsync(kind, path, newPath, recursive, ct); return 0; }, ct);
+    /// <inheritdoc cref="ListAsync"/>
+    public Task OpAsync(FileOpKind kind, string path, string newPath, bool recursive, CancellationToken ct, bool waitForDevice = false) =>
+        WithRetryAsync(async s => { await s.OpAsync(kind, path, newPath, recursive, ct); return 0; }, ct, waitForDevice);
 
     public Task UploadAsync(string local, string remote, bool overwrite, IProgress<TransferProgress>? p, CancellationToken ct) =>
-        WithRetryAsync(async s => { await s.UploadAsync(local, remote, overwrite, p, ct); return 0; }, ct);
+        WithRetryAsync(async s => { await s.UploadAsync(local, remote, overwrite, p, ct); return 0; }, ct, waitForDevice: true);
 
     public Task DownloadAsync(string remote, string local, IProgress<TransferProgress>? p, CancellationToken ct) =>
-        WithRetryAsync(async s => { await s.DownloadAsync(remote, local, p, ct); return 0; }, ct);
+        WithRetryAsync(async s => { await s.DownloadAsync(remote, local, p, ct); return 0; }, ct, waitForDevice: true);
 
     /// <summary>Uploads a local folder as <paramref name="remoteParent"/>\folderName (MKDIR each dir, then each file).</summary>
     public async Task UploadFolderAsync(string localDir, string remoteParent, bool overwrite, IProgress<TransferProgress>? p, CancellationToken ct)
@@ -96,8 +130,8 @@ public sealed class FileTransferService : IDisposable
 
     private async Task MakeDirAsync(string remoteDir, CancellationToken ct)
     {
-        try { await OpAsync(FileOpKind.Mkdir, remoteDir, "", false, ct); }
-        catch (FileTransferException) { /* already exists is fine; a real failure surfaces on the file upload */ }
+        try { await OpAsync(FileOpKind.Mkdir, remoteDir, "", false, ct, waitForDevice: true); }
+        catch (FileTransferException ex) when (ex is not DeviceOfflineException) { /* already exists is fine; a real failure surfaces on the file upload */ }
     }
 
     /// <summary>Downloads <paramref name="remoteDir"/> into <paramref name="localParent"/>\folderName using a recursive listing.</summary>
@@ -105,7 +139,7 @@ public sealed class FileTransferService : IDisposable
     {
         var localRoot = SafeLocal(localParent, RemotePath.FileName(remoteDir));
         Directory.CreateDirectory(localRoot);
-        var entries = await ListAsync(remoteDir, true, ct);
+        var entries = await ListAsync(remoteDir, true, ct, waitForDevice: true);
         long total = entries.Where(e => !e.IsDirectory).Sum(e => (long)e.Size), done = 0;
 
         foreach (var e in entries.Where(e => e.IsDirectory))

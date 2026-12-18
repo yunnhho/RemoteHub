@@ -376,6 +376,58 @@ public class FileTransferTests : IDisposable
     }
 
     [Fact]
+    public async Task Service_WaitsForOfflineDevice_ThenResumesUpload()
+    {
+        // Arrange: the agent dies after 1 chunk; more refusals follow than there are retry attempts
+        var agents = new List<FakeFileAgent>();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        int opens = 0, waits = 0;
+        var svc = new FileTransferService(async _ =>
+        {
+            var n = opens++;
+            if (n is >= 1 and <= 5) throw new DeviceOfflineException("offline");
+            var (c, a) = MemoryTransport.CreatePair();
+            var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F" + n));
+            s.Start(cts.Token);
+            var agent = new FakeFileAgent(a);
+            if (n == 0) agent.DropAfterChunks = 1;
+            else
+            {
+                await agents[0].Loop;
+                foreach (var kv in agents[0].Partials) agent.Partials[kv.Key] = kv.Value;
+            }
+            agent.Start(cts.Token);
+            agents.Add(agent);
+            return s;
+        }, 2, _ => TimeSpan.Zero, offlinePoll: TimeSpan.FromMilliseconds(1));
+        svc.WaitingForDevice += () => waits++;
+        var data = Data(ProtocolInfo.FileChunkSize * 2 + 10);
+
+        // Act
+        await svc.UploadAsync(WriteLocal("off.bin", data), @"C:\off", true, null, cts.Token);
+
+        // Assert
+        waits.Should().Be(5);
+        agents[1].Files[@"C:\off"].Should().Equal(data);
+        agents[1].ChunksReceived.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Service_OfflineDevice_TransferGivesUpAfterTheWait_ListFailsAtOnce()
+    {
+        int opens = 0;
+        var svc = new FileTransferService(_ => { opens++; throw new DeviceOfflineException("offline"); }, 5, _ => TimeSpan.Zero,
+            TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(5));
+
+        await Assert.ThrowsAsync<DeviceOfflineException>(() => svc.ListAsync("", false, CancellationToken.None));
+        opens.Should().Be(1);
+
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "offline-folder")).FullName;
+        await Assert.ThrowsAsync<DeviceOfflineException>(() => svc.UploadFolderAsync(folder, @"C:\d", true, null, CancellationToken.None));
+        opens.Should().BeGreaterThan(2);
+    }
+
+    [Fact]
     public async Task Service_DoesNotRetryLogicalErrors()
     {
         int opens = 0;
