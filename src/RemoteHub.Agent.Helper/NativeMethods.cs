@@ -28,6 +28,13 @@ namespace RemoteHub.Agent.Helper
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+        // ---- display power ----
+        public const uint ES_SYSTEM_REQUIRED = 0x00000001, ES_DISPLAY_REQUIRED = 0x00000002, ES_CONTINUOUS = 0x80000000;
+
+        /// <summary>Per thread; ES_CONTINUOUS holds until the thread exits or calls again. Returns 0 on failure.</summary>
+        [DllImport("kernel32.dll")]
+        public static extern uint SetThreadExecutionState(uint esFlags);
+
         // ---- desktop switching ----
         public const uint GENERIC_ALL = 0x10000000;
 
