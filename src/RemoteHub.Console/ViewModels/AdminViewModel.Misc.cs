@@ -10,6 +10,8 @@ namespace RemoteHub.Console.ViewModels;
 public sealed partial class AdminViewModel
 {
     public const int AuditPageSize = 100;
+    /// <summary>A new release goes to a few PCs first; raise it once they are fine.</summary>
+    public const int DefaultRollout = 10;
 
     public ObservableCollection<EnrollCodeDto> Codes { get; } = new();
     public ObservableCollection<AuditEntryDto> Audit { get; } = new();
@@ -38,7 +40,7 @@ public sealed partial class AdminViewModel
     [ObservableProperty] private string _releaseVersion = "";
     [ObservableProperty] private string _releasePackagePath = "";
     [ObservableProperty] private string _releaseSignature = "";
-    [ObservableProperty] private int _releaseRollout = 100;
+    [ObservableProperty] private int _releaseRollout = DefaultRollout;
     [ObservableProperty] private ReleaseDto? _selectedRelease;
 
     /// <summary>Set from the PasswordBox code-behind.</summary>
@@ -85,15 +87,13 @@ public sealed partial class AdminViewModel
         void Add(string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) q.Add(k + "=" + Uri.EscapeDataString(v.Trim())); }
         Add("from", from?.ToUniversalTime().ToString("o"));
         Add("to", to?.AddDays(1).ToUniversalTime().ToString("o")); // inclusive end date
-        Add("deviceId", device); Add("actor", actor); Add("action", action);
+        Add(Guid.TryParse(device.Trim(), out _) ? "deviceId" : "deviceName", device); Add("actor", actor); Add("action", action);
         q.Add("skip=" + skip); q.Add("take=" + take);
         return "api/admin/audit?" + string.Join("&", q);
     }
 
     private async Task LoadAuditPageAsync()
     {
-        if (!string.IsNullOrWhiteSpace(AuditDevice) && !Guid.TryParse(AuditDevice.Trim(), out _))
-            throw new ApiException(0, "invalid", "장비 ID는 GUID 형식이어야 합니다. (예: 0f8fad5b-d9cb-469f-a165-70867728950e)");
         var rows = await Api.GetAsync<List<AuditEntryDto>>(
             BuildAuditQuery(AuditFrom, AuditTo, AuditDevice, AuditActor, AuditAction, AuditPage * AuditPageSize, AuditPageSize));
         Replace(Audit, rows);
@@ -148,7 +148,7 @@ public sealed partial class AdminViewModel
         form.Add(new StringContent(ReleaseSignature.Trim()), "signature");
         form.Add(new StringContent(ReleaseRollout.ToString()), "rolloutPercent");
         await Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
-        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = "";
+        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ""; ReleaseRollout = DefaultRollout;
         await LoadReleasesAsync();
     }, "릴리스를 업로드했습니다.");
 

@@ -97,7 +97,7 @@ MVP는 이지리모트 대체에 필요한 범위이고, 2차는 운영 안정�
 | AG-06 | Agent | 자동 업데이트 (서명 검증 후 교체) | MVP |
 | AG-07 | Agent | 종료·제거 시 관리자 비밀번호 요구 | MVP |
 | AG-08 | Agent | 로그인 화면, UAC 보안 데스크톱 제어 | 2차 |
-| CO-01 | Console | 고객사 → 현장 → 라인 트리, 장비 목록, 실시간 상태, 검색·필터·정렬 | MVP |
+| CO-01 | Console | 클라이언트(고객사) → 라인 트리, 장비 목록, 실시간 상태, 검색·필터·정렬 | MVP |
 | CO-02 | Console | 장비 선택 시 모니터별 썸네일 표시, 모니터를 골라 접속 | MVP |
 | CO-03 | Console | 원격 뷰어: 제어/보기 전환, 모니터 전환, 화질(자동/고화질/저대역), 맞춤/1:1 | MVP |
 | CO-04 | Console | 특수키 전달: Ctrl+Alt+Del, Win, Alt+Tab | MVP |
@@ -111,7 +111,7 @@ MVP는 이지리모트 대체에 필요한 범위이고, 2차는 운영 안정�
 | FT-02 | 파일 | 1 MB chunk 전송, 끊김 후 재개, SHA-256 검증 | MVP |
 | FT-03 | 파일 | 여러 PC 일괄 배포, 클립보드 파일 복사 | 2차 |
 | SV-01 | 서버 | 관리자 로그인(아이디·비밀번호), 실패 잠금, 세션 타임아웃 | MVP |
-| SV-02 | 서버 | RBAC: 고객사·현장 단위 접근 범위, 보기 전용 역할 | MVP |
+| SV-02 | 서버 | RBAC: 클라이언트(고객사) 단위 접근 범위, 보기 전용 역할 | MVP |
 | SV-03 | 서버 | Agent 등록 코드 (1회성, 만료) 발급, 장비 토큰 발급·폐기 | MVP |
 | SV-04 | 서버 | Presence: 30초 heartbeat 없으면 오프라인, 상태 변경 push | MVP |
 | SV-05 | 서버 | Relay: session\_id 기준 스트림 중계, 보기 모드 입력 차단 | MVP |
@@ -225,11 +225,10 @@ Envelope {
 | 엔터티 | 주요 필드 |
 | --- | --- |
 | Customer | id, name |
-| Site | id, customer\_id, name |
-| Device | id, site\_id, name, os, agent\_version, monitors(JSON), last\_seen, token\_hash, revoked |
-| EnrollCode | code\_hash, site\_id, expires\_at, used\_at |
+| Device | id, customer\_id, name(전체에서 유일), os, agent\_version, monitors(JSON), last\_seen, token\_hash, revoked |
+| EnrollCode | code\_hash, customer\_id, device\_name, expires\_at, used\_at |
 | AdminUser | id, login, pw\_hash, role |
-| Permission | admin\_id, scope(customer/site), level(control/view) |
+| Permission | admin\_id, scope(customer), level(control/view) |
 | Session | id, device\_id, admin\_id, mode, monitor, started\_at, ended\_at |
 | AuditLog | id, at, actor, device\_id, action, detail(JSON) |
 
@@ -276,11 +275,17 @@ Envelope {
 - [ ] 서버 OS, 위치(사내/IDC/클라우드), 사양
 - [ ] 서버 회선 대역폭 (계약값, iperf3 실측)
 - [ ] 동시 원격 세션 최대 수 (평상시/피크)
-- [ ] 고객사 PC 총 대수, OS·에디션 분포, Win7 PC CPU 세대
+- [ ] 고객사 PC의 OS·에디션 분포, Win7 PC CPU 세대
 - [ ] 접속 배너를 끌 수 있게 할지
-- [ ] 같은 PC 동시 접속 정책 (단독 제어 / 제어권 넘기기)
 - [ ] 세션 녹화 필요 여부, 감사 로그 보관 기간
 - [ ] 코드 서명 인증서 보유 여부
 - [ ] 이지리모트 Multi Viewer에서 실제 쓰는 기능
-- [ ] Server DB 선택 (PostgreSQL / SQL Server)
 - [ ] 일정, 인력
+
+### 결정된 사항
+
+- 같은 PC 동시 접속: 제어는 1명, 보기는 PC당 3명. Admin은 제어권을 가져올 수 있음 (2026-12-11)
+- 규모: 장비 50대, Console 10개 이하, 서버 1대 (2026-12-11)
+- Server DB: SQL Server
+- 로그인: 아이디·비밀번호만, 2단계 인증 없음 (2026-12-16)
+- 권한은 클라이언트(고객사) 단위 (2026-12-17), "현장" 단계 제거, 장비 이름은 등록 코드 발급 때 지정 (2026-12-18)

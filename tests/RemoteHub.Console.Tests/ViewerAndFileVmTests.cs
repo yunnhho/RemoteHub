@@ -411,6 +411,65 @@ public class ViewerViewModelTests
     }
 
     [Fact]
+    public async Task DeviceLost_ReconnectsByItself_WhenItIsBack()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "agent_offline" });
+        await Harness.WaitUntil(() => !vm.IsConnected && vm.StatusText.Contains("자동으로 다시 접속"));
+
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
+        vm.IsControl.Should().BeTrue();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task DeviceBack_BeforeTheEndNotice_ReconnectsWithoutAnotherStatus()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = false });
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "peer_disconnected" });
+        await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task DeviceLost_ManualReconnect_StopsTheAutomaticOne()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "agent_offline" });
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        await vm.ReconnectCommand.ExecuteAsync(null);
+        vm.IsConnected.Should().BeTrue();
+
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await Task.Delay(100);
+        h.Server.Count(MsgType.SessionRequest).Should().Be(2);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task DeviceLost_WaitTimesOut_AndSaysSo()
+    {
+        var (h, vm, clock) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "agent_offline" });
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        clock[0] = clock[0].AddMinutes(11);
+        vm.UpdateStats();
+        vm.StatusText.Should().Contain("10분").And.NotContain("재부팅");
+        vm.Dispose();
+    }
+
+    [Fact]
     public async Task Reboot_WaitTimesOutAfterTenMinutes()
     {
         var (h, vm, clock) = await MakeAsync();

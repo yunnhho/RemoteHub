@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using RemoteHub.Server.Data;
 using RemoteHub.Server.Security;
 
 namespace RemoteHub.Server.Tests.Integration;
@@ -154,6 +155,29 @@ public class AdminApiTests(ServerFixture f)
         var to = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddHours(1).ToString("o"));
         (await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/audit?from={from}&to={to}&action=auth.login&deviceId={Guid.NewGuid()}"))
             .Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Audit_NamesTheDevice_AndFiltersByPartOfTheName()
+    {
+        var admin = f.Client((await f.CreateUserAsync(Roles.Admin)).Token);
+        var id = Guid.NewGuid();
+        var gone = Guid.NewGuid();
+        var name = "audit-" + id.ToString("N");
+        await using (var db = f.Db())
+        {
+            var customer = new Customer { Name = "c-" + name };
+            db.Devices.Add(new Device { Id = id, Customer = customer, Name = name, TokenHash = name, CreatedAt = DateTimeOffset.UtcNow });
+            foreach (var device in new[] { id, gone })
+                db.AuditLogs.Add(new AuditLog { At = DateTimeOffset.UtcNow, Actor = name, DeviceId = device, Action = "test.audit" });
+            await db.SaveChangesAsync();
+        }
+
+        var all = await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/audit?actor={name}");
+        all!.ToDictionary(r => r.GetProperty("deviceId").GetGuid(), r => r.GetProperty("deviceName").GetString())
+            .Should().BeEquivalentTo(new Dictionary<Guid, string?> { [id] = name, [gone] = null });
+        var found = await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/audit?deviceName={name[..20]}");
+        found.Should().ContainSingle().Which.GetProperty("deviceId").GetGuid().Should().Be(id);
     }
 
     [Fact]

@@ -31,7 +31,7 @@ public static class AdminSystemEndpoints
     }
 
     private static async Task<IResult> QueryAuditAsync(
-        AppDb db, DateTimeOffset? from, DateTimeOffset? to, Guid? deviceId, string? actor, string? action, int? skip, int? take)
+        AppDb db, DateTimeOffset? from, DateTimeOffset? to, Guid? deviceId, string? deviceName, string? actor, string? action, int? skip, int? take)
     {
         var size = take ?? 100;
         if (size is < 1 or > 500 || skip is < 0) return Api.BadRequest("invalid_paging", "take는 1~500입니다.");
@@ -39,11 +39,17 @@ public static class AdminSystemEndpoints
         if (from is not null) q = q.Where(a => a.At >= from);
         if (to is not null) q = q.Where(a => a.At < to);
         if (deviceId is not null) q = q.Where(a => a.DeviceId == deviceId);
+        if (!string.IsNullOrEmpty(deviceName)) q = q.Where(a => db.Devices.Any(d => d.Id == a.DeviceId && d.Name.Contains(deviceName)));
         if (!string.IsNullOrEmpty(actor)) q = q.Where(a => a.Actor == actor);
         if (!string.IsNullOrEmpty(action))
             q = action.EndsWith('*') ? q.Where(a => a.Action.StartsWith(action.TrimEnd('*'))) : q.Where(a => a.Action == action);
         var rows = await q.OrderByDescending(a => a.Id).Skip(skip ?? 0).Take(size)
-            .Select(a => new { a.Id, a.At, a.Actor, a.DeviceId, a.Action, a.Detail }).ToListAsync();
+            .Select(a => new
+            {
+                a.Id, a.At, a.Actor, a.DeviceId,
+                deviceName = db.Devices.Where(d => d.Id == a.DeviceId).Select(d => d.Name).FirstOrDefault(), // null once deleted
+                a.Action, a.Detail,
+            }).ToListAsync();
         return Results.Ok(rows);
     }
 

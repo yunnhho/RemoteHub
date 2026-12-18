@@ -36,6 +36,19 @@ public class LocalTimeTests
         return cell.Text;
     }
 
+    /// <summary>The clone warning was lost in a restyle once: it must stay bound in the table and in the detail pane.</summary>
+    [Fact]
+    public void DeviceWarning_IsShown_InTableAndDetailPane() => RunSta(() =>
+    {
+        var main = new MainWindow(null!);
+        var idColumn = Descendants(main).OfType<DataGrid>().SelectMany(g => g.Columns).OfType<DataGridTemplateColumn>().Single(c => Equals(c.Header, "ID"));
+        var cell = idColumn.CellTemplate.LoadContent();
+        Descendants(cell).OfType<TextBlock>().Select(BoundPath).Should().Contain("Name").And.Contain("WarningText");
+        BoundPath((TextBlock)main.FindName("WarningDetail")).Should().Be("WarningText");
+    });
+
+    private static string? BoundPath(TextBlock t) => BindingOperations.GetBinding(t, TextBlock.TextProperty)?.Path.Path;
+
     private static string CellText(System.Windows.DependencyObject window, string header, object row)
     {
         var column = Descendants(window).OfType<DataGrid>().SelectMany(g => g.Columns).OfType<DataGridTextColumn>().Single(c => Equals(c.Header, header));

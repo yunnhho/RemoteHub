@@ -107,5 +107,8 @@ public sealed class AuditEntryDto
     public string? Actor { get; set; }
     public string? Action { get; set; }
     public string? DeviceId { get; set; }
+    public string? DeviceName { get; set; }
+    /// <summary>A deleted device has no name any more.</summary>
+    public string? DeviceText => DeviceName ?? DeviceId;
     public string? Detail { get; set; }
 }

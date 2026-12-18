@@ -274,6 +274,25 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private async Task ChangePasswordAsync()
+    {
+        const string title = "비밀번호 변경";
+        var current = _dialogs.Prompt(title, "현재 비밀번호", "", true);
+        if (string.IsNullOrEmpty(current)) return;
+        var next = _dialogs.Prompt(title, "새 비밀번호 (10자 이상)", "", true);
+        if (string.IsNullOrEmpty(next)) return;
+        var again = _dialogs.Prompt(title, "새 비밀번호 확인", "", true);
+        if (again == null) return;
+        if (next != again) { _dialogs.Error("새 비밀번호가 서로 다릅니다. 다시 시도하세요.", title); return; }
+        try
+        {
+            await _session.Api.SendAsync(HttpMethod.Post, "api/auth/change-password", new { currentPassword = current, newPassword = next });
+            _dialogs.Info("비밀번호를 바꿨습니다. 다른 PC에 로그인되어 있던 이 계정은 로그아웃됩니다.", title);
+        }
+        catch (ApiException ex) { if (ex.StatusCode != System.Net.HttpStatusCode.Unauthorized) _dialogs.Error(ex.Message, title); }
+    }
+
+    [RelayCommand]
     private async Task LogoutAsync()
     {
         try { await _session.Api.LogoutAsync(); }
