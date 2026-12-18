@@ -173,7 +173,7 @@ public class AdminViewModelTests
         vm.PermissionHeader.Should().Contain("kim");
         await Harness.WaitUntil(() => vm.Permissions.Count == 1);
         vm.DescribeTarget(vm.Permissions[0]).Should().Be("ACME");
-        new[] { "customer", "site", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("고객사", "현장", "제어", "보기");
+        new[] { "customer", "site", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("클라이언트", "현장", "제어", "보기");
 
         vm.PermTarget.Should().NotBeNull();
         vm.PermLevel = "control";
@@ -185,7 +185,7 @@ public class AdminViewModelTests
 
         vm.PermTarget = null;
         vm.AddPermissionCommand.Execute(null);
-        vm.StatusText.Should().Contain("고객사");
+        vm.StatusText.Should().Contain("클라이언트");
     }
 
     [Fact]

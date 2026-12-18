@@ -18,11 +18,11 @@
             </StatusBarItem>
         </StatusBar>
         <TabControl Margin="4">
-            <TabItem Header="고객사 / 현장">
+            <TabItem Header="클라이언트 / 현장">
                 <Grid Margin="6">
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
                     <DockPanel>
-                        <TextBlock DockPanel.Dock="Top" Text="고객사" FontWeight="Bold"/>
+                        <TextBlock DockPanel.Dock="Top" Text="클라이언트" FontWeight="Bold"/>
                         <DockPanel DockPanel.Dock="Top">
                             <Button DockPanel.Dock="Right" Content="추가" Command="{Binding AddCustomerCommand}"/>
                             <TextBox Text="{Binding NewCustomerName, UpdateSourceTrigger=PropertyChanged}"/>
@@ -74,8 +74,8 @@
                     <DataGrid ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}" AutoGenerateColumns="False"
                               IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="이름" Binding="{Binding Name}" Width="160"/>
-                            <DataGridTextColumn Header="고객사" Binding="{Binding CustomerName}" Width="120"/>
+                            <DataGridTextColumn Header="ID" Binding="{Binding Name}" Width="160"/>
+                            <DataGridTextColumn Header="클라이언트" Binding="{Binding CustomerName}" Width="120"/>
                             <DataGridTextColumn Header="현장" Binding="{Binding SiteName}" Width="120"/>
                             <DataGridTextColumn Header="라인" Binding="{Binding Line}" Width="80"/>
                             <DataGridCheckBoxColumn Header="온라인" Binding="{Binding Online}" Width="60"/>
@@ -95,7 +95,7 @@
                             <TextBox Width="110" Text="{Binding NewUserLogin, UpdateSourceTrigger=PropertyChanged}"/>
                             <TextBlock Text="비밀번호" VerticalAlignment="Center"/>
                             <PasswordBox x:Name="NewUserPasswordBox" Width="110" Margin="2" PasswordChanged="OnNewUserPasswordChanged"/>
-                            <ComboBox Width="70" ItemsSource="{x:Static vm:AdminViewModel.Roles}" SelectedItem="{Binding NewUserRole}"/>
+                            <ComboBox Width="100" ItemsSource="{x:Static vm:AdminViewModel.Roles}" SelectedItem="{Binding NewUserRole}"/>
                             <Button Content="계정 생성" Command="{Binding CreateUserCommand}"/>
                         </WrapPanel>
                         <WrapPanel DockPanel.Dock="Bottom">
@@ -114,13 +114,13 @@
                             </DataGrid.Columns>
                         </DataGrid>
                     </DockPanel>
-                    <GroupBox Grid.Column="2" Header="권한 편집 (고객사별)">
+                    <GroupBox Grid.Column="2" Header="권한 편집 (클라이언트별)">
                         <DockPanel IsEnabled="{Binding HasSelectedUser}">
                             <TextBlock DockPanel.Dock="Top" Text="{Binding PermissionHeader}" FontWeight="Bold" FontSize="14" Margin="2,4,2,6"/>
                             <WrapPanel DockPanel.Dock="Top">
-                                <TextBlock Text="고객사" VerticalAlignment="Center" Margin="2,0,4,0"/>
+                                <TextBlock Text="클라이언트" VerticalAlignment="Center" Margin="2,0,4,0"/>
                                 <ComboBox Width="200" ItemsSource="{Binding Customers}" DisplayMemberPath="FullName" SelectedItem="{Binding PermTarget}"/>
-                                <ComboBox Width="80" ItemsSource="{x:Static vm:AdminViewModel.Levels}" SelectedItem="{Binding PermLevel}" ItemTemplate="{StaticResource PermissionItem}"/>
+                                <ComboBox Width="100" ItemsSource="{x:Static vm:AdminViewModel.Levels}" SelectedItem="{Binding PermLevel}" ItemTemplate="{StaticResource PermissionItem}"/>
                                 <Button Content="추가" Command="{Binding AddPermissionCommand}"/>
                             </WrapPanel>
                             <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Margin="2,4" Foreground="#B71C1C"
@@ -131,7 +131,7 @@
                             </WrapPanel>
                             <DataGrid ItemsSource="{Binding Permissions}" SelectedItem="{Binding SelectedPermission}" AutoGenerateColumns="False" IsReadOnly="True">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="고객사" Width="*">
+                                    <DataGridTextColumn Header="클라이언트" Width="*">
                                         <DataGridTextColumn.Binding>
                                             <MultiBinding Converter="{StaticResource PermissionTarget}">
                                                 <Binding/>

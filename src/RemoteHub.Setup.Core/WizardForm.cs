@@ -22,6 +22,9 @@ namespace RemoteHub.Setup.Core
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             Text = caption;
+            // the setup exe carries the RemoteHub logo (ApplicationIcon); a Form shows a generic icon unless told
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+            catch (ArgumentException) { } // no icon resource (e.g. tests run from another host): keep the default
             Font = new Font("Malgun Gothic", 10F);
             BackColor = Color.White;
             ClientSize = new Size(640, 590);

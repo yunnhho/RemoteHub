@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="RemoteHub">
+  <rect width="1024" height="1024" rx="220" fill="#005FB8"/>
+  <rect x="208" y="248" width="608" height="376" rx="40" fill="none" stroke="#fff" stroke-width="64"/>
+  <rect x="472" y="656" width="80" height="120" fill="#fff"/>
+  <rect x="336" y="760" width="352" height="64" rx="32" fill="#fff"/>
+  <path d="M316 380H660" stroke="#fff" stroke-width="44"/><path d="M712 380 628 320V440Z" fill="#fff"/>
+  <path d="M364 496H708" stroke="#fff" stroke-width="44"/><path d="M312 496 396 436V556Z" fill="#fff"/>
+</svg>

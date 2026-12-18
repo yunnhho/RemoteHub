@@ -5,6 +5,9 @@
     <SummaryInformation Description="RemoteHub Agent" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <MajorUpgrade DowngradeErrorMessage="더 최신 버전의 RemoteHub Agent가 이미 설치되어 있습니다." />
+    <!-- logo in Apps & features -->
+    <Icon Id="RemoteHub.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\assets\logo\remotehub.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RemoteHub.ico" />
 
     <!-- Public properties (silent install: msiexec /i X.msi /qn SERVER_URL=... CERT_PIN=... ENROLL_CODE=... [PROXY=...]) -->
     <Property Id="SERVER_URL" Secure="yes" />

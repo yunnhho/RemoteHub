@@ -75,6 +75,15 @@ public partial class ViewerWindow : Window
         Screen.Focus();
     }
 
+    /// <summary>특수키 button: its ContextMenu drops down under it on a left click too.</summary>
+    private void OnOpenMenu(object sender, RoutedEventArgs e)
+    {
+        var button = (FrameworkElement)sender;
+        button.ContextMenu.PlacementTarget = button;
+        button.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        button.ContextMenu.IsOpen = true;
+    }
+
     private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void OnCloseWindow(object sender, RoutedEventArgs e) => Close();
 

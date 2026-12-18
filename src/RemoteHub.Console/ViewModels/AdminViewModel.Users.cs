@@ -103,7 +103,7 @@ public sealed partial class AdminViewModel
     private void AddPermission()
     {
         if (SelectedUser == null) { StatusText = "권한을 부여할 계정을 먼저 선택하세요."; return; }
-        if (PermTarget == null) { StatusText = "권한을 부여할 고객사를 선택하세요."; return; }
+        if (PermTarget == null) { StatusText = "권한을 부여할 클라이언트를 선택하세요."; return; }
         var existing = Permissions.FirstOrDefault(p => p.ScopeId == PermTarget.Id);
         if (existing != null) Permissions.Remove(existing);
         Permissions.Add(new PermissionDto { Scope = "customer", ScopeId = PermTarget.Id, Level = PermLevel });
@@ -126,7 +126,7 @@ public sealed partial class AdminViewModel
     /// <summary>Korean label of a scope or <see cref="Levels"/> value (the server keeps the English codes).</summary>
     public static string Label(string code) => code switch
     {
-        "customer" => "고객사",
+        "customer" => "클라이언트",
         "site" => "현장",
         "control" => "제어",
         "view" => "보기",

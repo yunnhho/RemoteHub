@@ -3,6 +3,7 @@
     <TargetFramework>net35</TargetFramework>
     <OutputType>WinExe</OutputType>
     <AssemblyName>RemoteHubAgentSetup</AssemblyName>
+    <ApplicationIcon>..\..\assets\logo\remotehub.ico</ApplicationIcon>
     <RootNamespace>RemoteHub.Setup.Agent</RootNamespace>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
