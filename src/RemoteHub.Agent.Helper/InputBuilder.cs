@@ -107,6 +107,13 @@ namespace RemoteHub.Agent.Helper
             Enqueue(InputBuilder.Key(e), !e.Down);
         }
 
+        /// <summary>A 1 px relative move and back: real input to Windows, so a display that turned itself off comes back on.</summary>
+        public void Nudge()
+        {
+            foreach (var dx in new[] { 1, -1 })
+                Enqueue(new INPUT { type = INPUT_MOUSE, u = new InputUnion { mi = new MOUSEINPUT { dx = dx, dwFlags = MOUSEEVENTF_MOVE } } }, false);
+        }
+
         private void Track(int id, bool down, INPUT release)
         {
             lock (_held)

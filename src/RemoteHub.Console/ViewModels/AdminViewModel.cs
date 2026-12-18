@@ -87,36 +87,36 @@ public sealed partial class AdminViewModel : ObservableObject
     [RelayCommand]
     private Task AddCustomerAsync() => Run(async () =>
     {
-        if (string.IsNullOrWhiteSpace(NewCustomerName)) throw new ApiException(0, "invalid", "고객사 이름을 입력하세요.");
+        if (string.IsNullOrWhiteSpace(NewCustomerName)) throw new ApiException(0, "invalid", "클라이언트 이름을 입력하세요.");
         await Api.SendAsync(HttpMethod.Post, "api/admin/customers", new { name = NewCustomerName.Trim() });
         NewCustomerName = "";
         await LoadCustomersAndSitesAsync();
-    }, "고객사를 추가했습니다.");
+    }, "클라이언트를 추가했습니다.");
 
     [RelayCommand]
     private Task RenameCustomerAsync() => Run(async () =>
     {
-        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "고객사를 선택하세요.");
-        var name = _dialogs.Prompt("고객사 이름 변경", "새 이름", c.Name);
+        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "클라이언트를 선택하세요.");
+        var name = _dialogs.Prompt("클라이언트 이름 변경", "새 이름", c.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
         await Api.SendAsync(HttpMethod.Put, "api/admin/customers/" + c.Id, new { name = name.Trim() });
         await LoadCustomersAndSitesAsync();
-    }, "고객사 이름을 변경했습니다.");
+    }, "클라이언트 이름을 변경했습니다.");
 
     [RelayCommand]
     private Task DeleteCustomerAsync() => Run(async () =>
     {
-        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "고객사를 선택하세요.");
-        if (!_dialogs.Confirm("고객사 '" + c.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
+        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "클라이언트를 선택하세요.");
+        if (!_dialogs.Confirm("클라이언트 '" + c.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/customers/" + c.Id, null);
         await LoadCustomersAndSitesAsync();
-    }, "고객사를 삭제했습니다.");
+    }, "클라이언트를 삭제했습니다.");
 
     [RelayCommand]
     private Task AddSiteAsync() => Run(async () =>
     {
         if (NewSiteCustomer == null || string.IsNullOrWhiteSpace(NewSiteName))
-            throw new ApiException(0, "invalid", "고객사를 선택하고 현장 이름을 입력하세요.");
+            throw new ApiException(0, "invalid", "클라이언트를 선택하고 현장 이름을 입력하세요.");
         await Api.SendAsync(HttpMethod.Post, "api/admin/sites", new { customerId = NewSiteCustomer.Id, name = NewSiteName.Trim() });
         NewSiteName = "";
         await LoadCustomersAndSitesAsync();

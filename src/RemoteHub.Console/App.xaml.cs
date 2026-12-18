@@ -26,7 +26,7 @@ public partial class App : Application, IWindowService
     private void OnUnhandled(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
     {
         System.Diagnostics.Trace.TraceError("Unhandled UI exception: " + e.Exception);
-        MessageBox.Show("예기치 않은 오류가 발생했습니다: " + e.Exception.Message, "RemoteHub", MessageBoxButton.OK, MessageBoxImage.Error);
+        MessageDialog.Show(WpfDialogService.Owner, "예기치 않은 오류가 발생했습니다: " + e.Exception.Message, "RemoteHub", DialogKind.Error);
         e.Handled = true;
     }
 
@@ -73,7 +73,7 @@ public partial class App : Application, IWindowService
         _session = null;
         foreach (var w in Windows.OfType<Window>().ToList()) w.Close();
         old?.Dispose();
-        if (message != null) MessageBox.Show(message, "RemoteHub", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (message != null) MessageDialog.Show(null, message, "RemoteHub", DialogKind.Info);
         ShowLogin();
     }
 

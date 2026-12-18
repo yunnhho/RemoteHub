@@ -5,6 +5,7 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>RemoteHub.Console</RootNamespace>
     <AssemblyName>RemoteHub.Console</AssemblyName>
+    <ApplicationIcon>..\..\assets\logo\remotehub.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />

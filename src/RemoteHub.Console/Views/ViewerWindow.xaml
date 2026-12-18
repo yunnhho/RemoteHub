@@ -30,30 +30,39 @@
                 <Button Style="{StaticResource SegView}" Content="보기" Command="{Binding SetModeCommand}" CommandParameter="view" Focusable="False"/>
             </StackPanel>
         </Border>
+        <ContextMenu x:Key="SpecialKeys" x:Shared="False">
+            <MenuItem Header="Ctrl+Alt+Del" Command="{Binding SendCtrlAltDelCommand}"/>
+            <MenuItem Header="Win 키" Command="{Binding SendWinKeyCommand}"/>
+            <MenuItem Header="Alt+Tab" Command="{Binding SendAltTabCommand}"/>
+        </ContextMenu>
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel>
-        <Border x:Name="TopTools" DockPanel.Dock="Top" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="6,4">
+        <Border x:Name="TopTools" DockPanel.Dock="Top" BorderBrush="#E5E5E5" BorderThickness="0,0,0,1" Padding="10,6">
             <WrapPanel>
-                <ContentControl Content="{StaticResource ModeSegment}" Focusable="False" VerticalAlignment="Center" Margin="2,0"/>
-                <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" Margin="4,0,0,0" FontWeight="Bold"
+                <!-- one height for every control on the bar -->
+                <WrapPanel.Resources>
+                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                        <Setter Property="Height" Value="32"/><Setter Property="Margin" Value="2,0"/><Setter Property="VerticalAlignment" Value="Center"/>
+                    </Style>
+                    <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+                        <Setter Property="Height" Value="32"/><Setter Property="Margin" Value="2,0"/><Setter Property="VerticalAlignment" Value="Center"/>
+                    </Style>
+                    <Style TargetType="Rectangle">
+                        <Setter Property="Width" Value="1"/><Setter Property="Height" Value="20"/><Setter Property="Fill" Value="#E5E5E5"/><Setter Property="Margin" Value="8,0"/>
+                    </Style>
+                </WrapPanel.Resources>
+                <ContentControl Content="{StaticResource ModeSegment}" Focusable="False" VerticalAlignment="Center" Height="32"/>
+                <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" Margin="6,0,2,0" FontWeight="Bold"
                         Visibility="{Binding CanRegainControl, Converter={StaticResource B2V}}"
                         ToolTip="입력이 없어 보기 모드로 바뀐 세션의 제어를 다시 얻습니다."/>
-                <Rectangle Width="1" Fill="#E2E8F0" Margin="6,4"/>
+                <Rectangle/>
                 <Button Content="파일 전송" Command="{Binding OpenFilesCommand}"/>
-                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Margin="2" Background="White">
-                <Menu Background="Transparent" VerticalAlignment="Center">
-                    <MenuItem Header="특수키 ▾" Padding="10,3">
-                        <MenuItem Header="Ctrl+Alt+Del" Command="{Binding SendCtrlAltDelCommand}"/>
-                        <MenuItem Header="Win 키" Command="{Binding SendWinKeyCommand}"/>
-                        <MenuItem Header="Alt+Tab" Command="{Binding SendAltTabCommand}"/>
-                    </MenuItem>
-                </Menu>
-                </Border>
+                <Button Content="특수키 &#x25BE;" Click="OnOpenMenu" ContextMenu="{StaticResource SpecialKeys}"/>
                 <Button Content="재부팅" Command="{Binding RebootCommand}"/>
-                <Rectangle Width="1" Fill="#E2E8F0" Margin="6,4"/>
-                <TextBlock Text="모니터" VerticalAlignment="Center" Margin="4,0"/>
-                <ComboBox Width="150" ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}">
+                <Rectangle/>
+                <TextBlock Text="모니터" VerticalAlignment="Center" Margin="2,0,6,0"/>
+                <ComboBox Width="200" ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}">
                     <ComboBox.ItemTemplate>
                         <DataTemplate>
                             <TextBlock>
@@ -63,14 +72,15 @@
                         </DataTemplate>
                     </ComboBox.ItemTemplate>
                 </ComboBox>
-                <TextBlock Text="화질" VerticalAlignment="Center" Margin="8,0,4,0"/>
-                <ComboBox Width="80" SelectedIndex="{Binding QualityIndex}">
+                <TextBlock Text="화질" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                <ComboBox Width="100" SelectedIndex="{Binding QualityIndex}">
                     <ComboBoxItem Content="자동"/>
                     <ComboBoxItem Content="높음"/>
                     <ComboBoxItem Content="낮음"/>
                 </ComboBox>
-                <Rectangle Width="1" Fill="#E2E8F0" Margin="6,4"/>
-                <ToggleButton Style="{StaticResource Toggle}" Content="창에 맞춤" IsChecked="{Binding FitToWindow}" ToolTip="해제하면 1:1 크기로 표시"/>
+                <Rectangle/>
+                <ToggleButton Style="{StaticResource Toggle}" Content="창에 맞춤" IsChecked="{Binding FitToWindow}" Height="32" Margin="2,0"
+                              VerticalAlignment="Center" ToolTip="해제하면 1:1 크기로 표시"/>
                 <Button Content="전체화면" Click="OnToggleFullScreen" ToolTip="Ctrl+Alt+Enter로 켜고 끕니다. 제어 중에도 됩니다."/>
                 <Button Content="다시 연결" Command="{Binding ReconnectCommand}"/>
             </WrapPanel>
@@ -80,7 +90,8 @@
             <Separator/>
             <StatusBarItem><TextBlock Text="{Binding StatsText}"/></StatusBarItem>
         </StatusBar>
-        <Grid>
+        <!-- dark around the picture: Fluent's ScrollViewer template does not paint its Background -->
+        <Grid Background="#1E1E1E">
             <ScrollViewer x:Name="Scroller" Background="#1E1E1E" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
                 <Image x:Name="Screen" Focusable="True" Stretch="Uniform" RenderOptions.BitmapScalingMode="LowQuality"
                        MouseMove="OnMouseMove" MouseDown="OnMouseDown" MouseUp="OnMouseUp" MouseWheel="OnMouseWheel"
@@ -103,29 +114,25 @@
                     </TextBlock>
                     <TextBlock Grid.Column="1" Text="{Binding BannerText}" FontFamily="Malgun Gothic" FontSize="13.333" FontWeight="Bold"
                                Margin="12,4" VerticalAlignment="Top"/>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="4">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="4,5">
                         <StackPanel.Resources>
                             <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                                 <Setter Property="Focusable" Value="False"/>
                                 <Setter Property="MinHeight" Value="0"/>
-                                <Setter Property="FontSize" Value="13"/>
-                                <Setter Property="Padding" Value="8,3"/>
-                                <Setter Property="Margin" Value="1,0"/>
+                                <Setter Property="Height" Value="26"/>
+                                <Setter Property="FontSize" Value="12"/>
+                                <Setter Property="Padding" Value="10,0"/>
+                                <Setter Property="Margin" Value="2,0"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
                             </Style>
                         </StackPanel.Resources>
                         <Button Content="제어 다시 얻기" Command="{Binding RegainControlCommand}" FontWeight="Bold"
                                 Visibility="{Binding CanRegainControl, Converter={StaticResource B2V}}"/>
-                        <ContentControl Content="{StaticResource ModeSegment}" Focusable="False" Margin="2,0,4,0"/>
+                        <ContentControl Content="{StaticResource ModeSegment}" Focusable="False" Height="26" Margin="2,0,6,0" VerticalAlignment="Center"/>
                         <Button Content="파일 전송" Command="{Binding OpenFilesCommand}"/>
-                        <Menu Background="Transparent" VerticalAlignment="Center" Margin="2,0">
-                            <MenuItem Header="특수키 ▾" Foreground="White" FontSize="13" Padding="8,3">
-                                <MenuItem Header="Ctrl+Alt+Del" Foreground="Black" Command="{Binding SendCtrlAltDelCommand}"/>
-                                <MenuItem Header="Win 키" Foreground="Black" Command="{Binding SendWinKeyCommand}"/>
-                                <MenuItem Header="Alt+Tab" Foreground="Black" Command="{Binding SendAltTabCommand}"/>
-                            </MenuItem>
-                        </Menu>
+                        <Button Content="특수키 &#x25BE;" Click="OnOpenMenu" ContextMenu="{StaticResource SpecialKeys}"/>
                         <Button Content="재부팅" Command="{Binding RebootCommand}"/>
-                        <Rectangle Width="1" Fill="#80FFFFFF" Margin="4,2"/>
+                        <Rectangle Width="1" Height="16" Fill="#80FFFFFF" Margin="6,0"/>
                         <Button Content="창 모드" Click="OnToggleFullScreen" ToolTip="전체화면을 끕니다 (Ctrl+Alt+Enter)"/>
                         <Button Content="최소화" Click="OnMinimize"/>
                         <Button Content="창 닫기" Click="OnCloseWindow"/>
