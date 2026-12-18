@@ -14,11 +14,10 @@ public class AdminViewModelTests
             ? r.RequestUri!.AbsolutePath switch
             {
                 "/api/admin/customers" => FakeHandler.Json("""[{"id":1,"name":"ACME"}]"""),
-                "/api/admin/sites" => FakeHandler.Json("""[{"id":10,"customerId":1,"name":"본사"}]"""),
-                "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC","siteId":10,"permission":"control"}]"""),
+                "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC","customerId":1,"permission":"control"}]"""),
                 "/api/admin/users" => FakeHandler.Json("""[{"id":5,"login":"kim","role":"User"}]"""),
                 "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"customer","scopeId":1,"level":"view"}]"""),
-                "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"siteName":"본사"}]"""),
+                "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"customerId":1,"customerName":"ACME","deviceName":"PC"}]"""),
                 "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","deviceId":null,"action":"session.start","detail":"x"}]"""),
                 "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
                 _ => new HttpResponseMessage(HttpStatusCode.OK),
@@ -37,7 +36,7 @@ public class AdminViewModelTests
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
         vm.Customers.Should().ContainSingle();
-        vm.Sites.Single().CustomerName.Should().Be("ACME");
+        vm.Codes.Single().DeviceName.Should().Be("PC");
         vm.Devices.Should().ContainSingle();
         vm.Users.Should().ContainSingle();
         vm.Codes.Should().ContainSingle();
@@ -73,30 +72,6 @@ public class AdminViewModelTests
     }
 
     [Fact]
-    public async Task Sites_AddRenameDelete()
-    {
-        var (vm, h) = Make(); using var _ = h;
-        await vm.LoadAllAsync();
-        vm.NewSiteName = "공장";
-        vm.NewSiteCustomer = vm.Customers[0];
-        await vm.AddSiteCommand.ExecuteAsync(null);
-        var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post);
-        h.Http.Bodies[i].Should().Contain("\"customerId\":1");
-
-        vm.SelectedSite = vm.Sites[0];
-        h.Dialogs.Prompts.Enqueue("본사2");
-        await vm.RenameSiteCommand.ExecuteAsync(null);
-        Last(h).Should().StartWith("GET");
-        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Put && r.RequestUri!.AbsolutePath == "/api/admin/sites/10");
-        await vm.DeleteSiteCommand.ExecuteAsync(null);
-        h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/sites/10");
-
-        vm.NewSiteCustomer = null;
-        await vm.AddSiteCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().ContainSingle();
-    }
-
-    [Fact]
     public async Task Devices_RenameLineMoveRevokeDelete()
     {
         var (vm, h) = Make(); using var _ = h;
@@ -109,11 +84,11 @@ public class AdminViewModelTests
         await vm.RenameDeviceCommand.ExecuteAsync(null);
         h.Dialogs.Prompts.Enqueue("L3");
         await vm.SetDeviceLineCommand.ExecuteAsync(null);
-        vm.DeviceTargetSite = vm.Sites[0];
+        vm.DeviceTargetCustomer = vm.Customers[0];
         await vm.MoveDeviceCommand.ExecuteAsync(null);
         var puts = h.Http.Requests.Select((r, i) => (r, i)).Where(x => x.r.Method == HttpMethod.Put).Select(x => h.Http.Bodies[x.i]).ToList();
         puts.Should().HaveCount(3);
-        puts[0].Should().Contain("PC2").And.Contain("\"siteId\":10");
+        puts[0].Should().Contain("PC2").And.Contain("\"customerId\":1");
         puts[1].Should().Contain("L3");
 
         await vm.RevokeDeviceCommand.ExecuteAsync(null);
@@ -158,22 +133,40 @@ public class AdminViewModelTests
     }
 
     [Fact]
+    public async Task Permissions_OfAnAdminAccount_CannotBeEdited()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.SelectedUser = new UserDto { Id = 5, Login = "boss", Role = "Admin" };
+        await Harness.WaitUntil(() => vm.Permissions.Count == 1);
+        vm.CanEditPermissions.Should().BeFalse();
+        vm.PermissionHeader.Should().Contain("boss").And.Contain("Admin 계정은");
+
+        vm.PermLevel = "control";
+        vm.AddPermissionCommand.Execute(null);
+        vm.SelectedPermission = vm.Permissions[0];
+        vm.RemovePermissionCommand.Execute(null);
+        vm.Permissions.Should().ContainSingle().Which.Level.Should().Be("view", "neither added nor removed");
+        vm.StatusText.Should().Contain("Admin 계정은");
+    }
+
+    [Fact]
     public async Task Permissions_LoadEditSave()
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
-        vm.HasSelectedUser.Should().BeFalse();
+        vm.CanEditPermissions.Should().BeFalse();
         vm.PermissionHeader.Should().Contain("먼저 선택");
         vm.AddPermissionCommand.Execute(null);                       // no account picked: nothing added
         vm.StatusText.Should().Contain("계정");
         vm.Permissions.Should().BeEmpty();
 
         vm.SelectedUser = vm.Users[0];
-        vm.HasSelectedUser.Should().BeTrue();
+        vm.CanEditPermissions.Should().BeTrue();
         vm.PermissionHeader.Should().Contain("kim");
         await Harness.WaitUntil(() => vm.Permissions.Count == 1);
         vm.DescribeTarget(vm.Permissions[0]).Should().Be("ACME");
-        new[] { "customer", "site", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("클라이언트", "현장", "제어", "보기");
+        new[] { "customer", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("클라이언트", "제어", "보기");
 
         vm.PermTarget.Should().NotBeNull();
         vm.PermLevel = "control";
@@ -196,17 +189,22 @@ public class AdminViewModelTests
         await vm.CreateCodeCommand.ExecuteAsync(null);
         h.Dialogs.Errors.Should().ContainSingle();
 
-        vm.CodeSite = vm.Sites[0];
+        vm.CodeCustomer = vm.Customers[0];
+        await vm.CreateCodeCommand.ExecuteAsync(null);              // no device name
+        h.Dialogs.Errors.Should().HaveCount(2);
+
+        vm.CodeDeviceName = " PRESS-01 ";
         vm.CodeExpiresHours = 0;
         await vm.CreateCodeCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().HaveCount(2);
+        h.Dialogs.Errors.Should().HaveCount(3);
 
         vm.CodeExpiresHours = 12;
         await vm.CreateCodeCommand.ExecuteAsync(null);
         vm.IssuedCode.Should().Be("ABCD-1234");
         vm.HasIssuedCode.Should().BeTrue();
         vm.IssuedCodeNote.Should().Contain("한 번만");
-        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"expiresHours\":12").And.Contain("\"siteId\":10");
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"expiresHours\":12").And.Contain("\"customerId\":1").And.Contain("\"deviceName\":\"PRESS-01\"");
+        vm.CodeDeviceName.Should().BeEmpty("cleared for the next code");
 
         vm.CopyCodeCommand.Execute(null);
         h.Dialogs.Copied.Should().Equal("ABCD-1234");

@@ -19,8 +19,8 @@ public class SessionRelayTests(ServerFixture f)
     private async Task<Setup> SetupAsync()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (customerId, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         var controller = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "control"));
         var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
@@ -499,8 +499,8 @@ public class SessionRelayTests(ServerFixture f)
     public async Task Startup_ClosesSessionsLeftOpenByPreviousRun()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, customerId);
         var orphan = Guid.NewGuid();
         await using (var db = f.Db())
         {

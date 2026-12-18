@@ -31,7 +31,7 @@ public static class AgentSocket
             // Refused before Connect: the pinned PC keeps its connection; the clone gets 409 and retries slowly.
             log.LogWarning("Agent {DeviceId} ({Name}): hardware id mismatch, connection refused (cloned PC?)", device.Id, device.Name);
             ctx.Response.StatusCode = StatusCodes.Status409Conflict;
-            if (presence.MarkHardwareConflict(device.Id, device.SiteId, device.Site!.CustomerId))
+            if (presence.MarkHardwareConflict(device.Id, device.CustomerId))
             {
                 try
                 {
@@ -56,7 +56,7 @@ public static class AgentSocket
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         var conn = new WsConn(ws);
         var id = device.Id;
-        var old = presence.Connect(id, device.SiteId, device.Site!.CustomerId, conn);
+        var old = presence.Connect(id, device.CustomerId, conn);
         if (old is not null) await old.CloseAsync(WebSocketCloseStatus.PolicyViolation, "replaced");
         // A revoke/delete between the token check and Connect would otherwise leave a revoked device online.
         if (!await db.Devices.AnyAsync(d => d.Id == id && !d.Revoked))

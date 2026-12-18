@@ -4,22 +4,14 @@ public class Customer
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
-    public List<Site> Sites { get; set; } = [];
-}
-
-public class Site
-{
-    public int Id { get; set; }
-    public int CustomerId { get; set; }
-    public Customer? Customer { get; set; }
-    public string Name { get; set; } = "";
 }
 
 public class Device
 {
     public Guid Id { get; set; }
-    public int SiteId { get; set; }
-    public Site? Site { get; set; }
+    public int CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+    /// <summary>The name the admin gave on the enroll code: unique across all devices.</summary>
     public string Name { get; set; } = "";
     public string Line { get; set; } = "";
     public string MachineName { get; set; } = "";
@@ -38,8 +30,10 @@ public class EnrollCode
 {
     public int Id { get; set; }
     public string CodeHash { get; set; } = "";
-    public int SiteId { get; set; }
-    public Site? Site { get; set; }
+    public int CustomerId { get; set; }
+    public Customer? Customer { get; set; }
+    /// <summary>The device enrolled with this code gets this name.</summary>
+    public string DeviceName { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; }
     public string CreatedBy { get; set; } = "";
     public DateTimeOffset ExpiresAt { get; set; }

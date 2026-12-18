@@ -28,7 +28,8 @@ namespace RemoteHub.Agent.Service
         public static string Classify(Exception ex)
         {
             var enroll = ex as EnrollException;
-            if (enroll != null) return enroll.StatusCode == Unauthorized ? InvalidCode : Error;
+            // 409 = the code's device name was taken by another device meanwhile: like a bad code, it needs a new one
+            if (enroll != null) return enroll.StatusCode == Unauthorized || enroll.StatusCode == Conflict ? InvalidCode : Error;
             var ws = ex as WsHandshakeException;
             if (ws != null) return ws.StatusCode == Unauthorized ? Revoked : ws.StatusCode == Conflict ? HardwareConflict : Unreachable;
             bool network = false;

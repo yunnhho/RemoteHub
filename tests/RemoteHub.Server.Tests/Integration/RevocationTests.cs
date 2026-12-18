@@ -13,20 +13,20 @@ namespace RemoteHub.Server.Tests.Integration;
 [Collection(ServerCollection.Name)]
 public class RevocationTests(ServerFixture f)
 {
-    private sealed record Live(TestUser Admin, TestUser User, Guid DeviceId, int CustomerId, int SiteId, WsPeer Agent, WsPeer Console);
+    private sealed record Live(TestUser Admin, TestUser User, Guid DeviceId, int CustomerId, WsPeer Agent, WsPeer Console);
 
-    private async Task<Live> SetupAsync(string role, params Func<int, int, Grant>[] grants)
+    private async Task<Live> SetupAsync(string role, params Func<int, Grant>[] grants)
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (customerId, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
-        var user = await f.CreateUserAsync(role, grants.Select(g => g(customerId, siteId)).ToArray());
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
+        var user = await f.CreateUserAsync(role, grants.Select(g => g(customerId)).ToArray());
         var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
         await agent.SendAsync(MsgType.Heartbeat, AgentTests.Beat());
         var console = await f.ConnectAsync("/ws/console", "Bearer " + user.Token);
         await AgentTests.ExpectStatusAsync(console, deviceId, s => s.Online);
-        return new Live(admin, user, deviceId, customerId, siteId, agent, console);
+        return new Live(admin, user, deviceId, customerId, agent, console);
     }
 
     /// <summary>Starts and pairs a session; returns the console- and agent-side relay sockets.</summary>
@@ -56,7 +56,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task PermissionDowngrade_EndsFileSession_ButKeepsViewSession()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var file = await OpenAsync(l, SessionKind.File, SessionMode.Control);
@@ -88,25 +88,12 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task DeviceMovedToUngrantedCustomer_EndsSession()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var s = await OpenAsync(l, SessionKind.Stream, SessionMode.Control);
-        var (_, otherSite) = await f.CreateSiteAsync();
-        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/devices/{l.DeviceId}", new { name = "pc", siteId = otherSite, line = "" }))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
-        await ExpectRevokedAsync(l, s.Id, s.AgentRelay);
-    }
-
-    [Fact]
-    public async Task SiteMovedToOtherCustomer_EndsCustomerScopedSession()
-    {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
-        await using var agentCtl = l.Agent;
-        await using var consoleCtl = l.Console;
-        var s = await OpenAsync(l, SessionKind.File, SessionMode.Control);
-        var (otherCustomer, _) = await f.CreateSiteAsync();
-        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/sites/{l.SiteId}", new { customerId = otherCustomer, name = ServerFixture.UniqueName("site") }))
+        var otherCustomer2 = await f.CreateCustomerAsync();
+        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/devices/{l.DeviceId}", new { name = "pc", customerId = otherCustomer2, line = "" }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         await ExpectRevokedAsync(l, s.Id, s.AgentRelay);
     }
@@ -114,7 +101,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task Logout_EndsSessionsOfThatToken()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var s = await OpenAsync(l, SessionKind.File, SessionMode.Control);
@@ -125,7 +112,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task ExpiredToken_EndsSession_OnSweep()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var s = await OpenAsync(l, SessionKind.Stream, SessionMode.Control);
@@ -137,7 +124,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task RelayAttach_RequiresTheTokenThatStartedTheSession()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var second = await f.LoginAsync(l.User);
@@ -149,7 +136,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task ChangePassword_RevokesOtherTokens_AndTheirSessions()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "control"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         var s = await OpenAsync(l, SessionKind.File, SessionMode.Control);
@@ -166,7 +153,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task ViewSessions_AreCappedPerUserPerDevice()
     {
-        var l = await SetupAsync(Roles.User, (customer, _) => new Grant("customer", customer, "view"));
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "view"));
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         for (var i = 0; i < SessionPolicy.MaxViewSessionsPerUserPerDevice; i++)

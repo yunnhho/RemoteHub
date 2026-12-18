@@ -17,6 +17,7 @@ namespace RemoteHub.Agent.Service
         /// <summary>
         /// (no args)                  run as Windows service
         /// --console                  run in the foreground for debugging (Ctrl+C to stop)
+        /// --watchdog                 run as the RemoteHubAgentWatchdog service (see <see cref="WatchdogService"/>)
         /// --secure-data-dir          MSI (deferred, SYSTEM): lock %ProgramData%\RemoteHub (see <see cref="DataDir"/>); exit 1 on failure
         /// --write-config url pin code proxy   MSI: write agent.json (empty url keeps existing; non-https url → exit 1)
         /// --verify-password "&lt;upgrading product code&gt;" "&lt;pw&gt;"   MSI uninstall CA: exit 0 if allowed (see <see cref="UninstallGuard"/>), else 1
@@ -49,6 +50,11 @@ namespace RemoteHub.Agent.Service
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("unhandled", e.ExceptionObject as Exception);
             TaskScheduler.UnobservedTaskException += (s, e) => { Log.Error("unobserved task", e.Exception); e.SetObserved(); };
 
+            if (args.Length > 0 && args[0] == "--watchdog")
+            {
+                ServiceBase.Run(new WatchdogService(paths));
+                return 0;
+            }
             if (args.Length > 0 && args[0] == "--console")
             {
                 Log.EchoToConsole = true;
@@ -74,6 +80,7 @@ namespace RemoteHub.Agent.Service
             while (!DataDir.EnsureSecure(paths.BaseDir, out error))
             {
                 Log.Error(error + " - agent disabled until it can be secured (retry in 60s)");
+                Liveness.Touch(paths); // waiting on purpose, not hung
                 reportError(error);
                 try { await Task.Delay(Backoff.Max, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }

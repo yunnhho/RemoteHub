@@ -159,7 +159,7 @@ public class RbacTests
             .Should().Be(AccessLevel.Control);
 
     [Fact]
-    public void CustomerGrant_CoversItsSites() =>
+    public void CustomerGrant_CoversItsDevices() =>
         Rbac.Resolve(false, [new Grant("customer", Customer, "view")], Customer).Should().Be(AccessLevel.View);
 
     [Fact]

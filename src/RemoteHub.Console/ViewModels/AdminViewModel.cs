@@ -6,7 +6,7 @@ using RemoteHub.Console.Services;
 
 namespace RemoteHub.Console.ViewModels;
 
-/// <summary>SV-07 admin window. Core + customers/sites/devices; other tabs live in partial files.</summary>
+/// <summary>SV-07 admin window. Core + customers/devices; other tabs live in partial files.</summary>
 public sealed partial class AdminViewModel : ObservableObject
 {
     private readonly AppSession _session;
@@ -14,7 +14,6 @@ public sealed partial class AdminViewModel : ObservableObject
     private ApiClient Api => _session.Api;
 
     public ObservableCollection<NamedItem> Customers { get; } = new();
-    public ObservableCollection<NamedItem> Sites { get; } = new();
     public ObservableCollection<DeviceDto> Devices { get; } = new();
 
     [ObservableProperty] private string _statusText = "";
@@ -23,12 +22,8 @@ public sealed partial class AdminViewModel : ObservableObject
     [ObservableProperty] private NamedItem? _selectedCustomer;
     [ObservableProperty] private string _newCustomerName = "";
 
-    [ObservableProperty] private NamedItem? _selectedSite;
-    [ObservableProperty] private NamedItem? _newSiteCustomer;
-    [ObservableProperty] private string _newSiteName = "";
-
     [ObservableProperty] private DeviceDto? _selectedDevice;
-    [ObservableProperty] private NamedItem? _deviceTargetSite;
+    [ObservableProperty] private NamedItem? _deviceTargetCustomer;
 
     public AdminViewModel(AppSession session, IDialogService dialogs)
     {
@@ -40,7 +35,7 @@ public sealed partial class AdminViewModel : ObservableObject
     {
         await Run(async () =>
         {
-            await LoadCustomersAndSitesAsync();
+            await LoadCustomersAsync();
             await LoadDevicesAsync();
             await LoadUsersAsync();
             await LoadCodesAsync();
@@ -67,16 +62,8 @@ public sealed partial class AdminViewModel : ObservableObject
         finally { IsBusy = false; }
     }
 
-    // ---- customers & sites ----
-    private async Task LoadCustomersAndSitesAsync()
-    {
-        var customers = await Api.GetAsync<List<NamedItem>>("api/admin/customers");
-        var sites = await Api.GetAsync<List<NamedItem>>("api/admin/sites");
-        Replace(Customers, customers);
-        Replace(Sites, sites);
-        var names = customers.ToDictionary(c => c.Id, c => c.Name);
-        foreach (var s in sites) s.CustomerName = names.GetValueOrDefault(s.CustomerId, "");
-    }
+    // ---- customers ----
+    private async Task LoadCustomersAsync() => Replace(Customers, await Api.GetAsync<List<NamedItem>>("api/admin/customers"));
 
     private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)
     {
@@ -90,7 +77,7 @@ public sealed partial class AdminViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(NewCustomerName)) throw new ApiException(0, "invalid", "클라이언트 이름을 입력하세요.");
         await Api.SendAsync(HttpMethod.Post, "api/admin/customers", new { name = NewCustomerName.Trim() });
         NewCustomerName = "";
-        await LoadCustomersAndSitesAsync();
+        await LoadCustomersAsync();
     }, "클라이언트를 추가했습니다.");
 
     [RelayCommand]
@@ -100,7 +87,7 @@ public sealed partial class AdminViewModel : ObservableObject
         var name = _dialogs.Prompt("클라이언트 이름 변경", "새 이름", c.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
         await Api.SendAsync(HttpMethod.Put, "api/admin/customers/" + c.Id, new { name = name.Trim() });
-        await LoadCustomersAndSitesAsync();
+        await LoadCustomersAsync();
     }, "클라이언트 이름을 변경했습니다.");
 
     [RelayCommand]
@@ -109,37 +96,8 @@ public sealed partial class AdminViewModel : ObservableObject
         var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "클라이언트를 선택하세요.");
         if (!_dialogs.Confirm("클라이언트 '" + c.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/customers/" + c.Id, null);
-        await LoadCustomersAndSitesAsync();
+        await LoadCustomersAsync();
     }, "클라이언트를 삭제했습니다.");
-
-    [RelayCommand]
-    private Task AddSiteAsync() => Run(async () =>
-    {
-        if (NewSiteCustomer == null || string.IsNullOrWhiteSpace(NewSiteName))
-            throw new ApiException(0, "invalid", "클라이언트를 선택하고 현장 이름을 입력하세요.");
-        await Api.SendAsync(HttpMethod.Post, "api/admin/sites", new { customerId = NewSiteCustomer.Id, name = NewSiteName.Trim() });
-        NewSiteName = "";
-        await LoadCustomersAndSitesAsync();
-    }, "현장을 추가했습니다.");
-
-    [RelayCommand]
-    private Task RenameSiteAsync() => Run(async () =>
-    {
-        var s = SelectedSite ?? throw new ApiException(0, "invalid", "현장을 선택하세요.");
-        var name = _dialogs.Prompt("현장 이름 변경", "새 이름", s.Name);
-        if (string.IsNullOrWhiteSpace(name)) return;
-        await Api.SendAsync(HttpMethod.Put, "api/admin/sites/" + s.Id, new { customerId = s.CustomerId, name = name.Trim() });
-        await LoadCustomersAndSitesAsync();
-    }, "현장 이름을 변경했습니다.");
-
-    [RelayCommand]
-    private Task DeleteSiteAsync() => Run(async () =>
-    {
-        var s = SelectedSite ?? throw new ApiException(0, "invalid", "현장을 선택하세요.");
-        if (!_dialogs.Confirm("현장 '" + s.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
-        await Api.SendAsync(HttpMethod.Delete, "api/admin/sites/" + s.Id, null);
-        await LoadCustomersAndSitesAsync();
-    }, "현장을 삭제했습니다.");
 
     // ---- devices ----
     private async Task LoadDevicesAsync() => Replace(Devices, await Api.GetDevicesAsync());
@@ -147,9 +105,9 @@ public sealed partial class AdminViewModel : ObservableObject
     [RelayCommand]
     private Task RefreshDevicesAsync() => Run(LoadDevicesAsync);
 
-    private Task SaveDeviceAsync(DeviceDto d, string name, int siteId, string line) =>
+    private Task SaveDeviceAsync(DeviceDto d, string name, int customerId, string line) =>
         Api.SendAsync(HttpMethod.Put, "api/admin/devices/" + Uri.EscapeDataString(d.Id),
-            new { name, siteId, line });
+            new { name, customerId, line });
 
     [RelayCommand]
     private Task RenameDeviceAsync() => Run(async () =>
@@ -157,7 +115,7 @@ public sealed partial class AdminViewModel : ObservableObject
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
         var name = _dialogs.Prompt("장비 이름 변경", "새 이름", d.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
-        await SaveDeviceAsync(d, name.Trim(), d.SiteId, d.Line ?? "");
+        await SaveDeviceAsync(d, name.Trim(), d.CustomerId, d.Line ?? "");
         await LoadDevicesAsync();
     }, "장비 이름을 변경했습니다.");
 
@@ -167,7 +125,7 @@ public sealed partial class AdminViewModel : ObservableObject
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
         var line = _dialogs.Prompt("라인 지정", "라인 이름 (비우면 해제)", d.Line ?? "");
         if (line == null) return;
-        await SaveDeviceAsync(d, d.Name, d.SiteId, line.Trim());
+        await SaveDeviceAsync(d, d.Name, d.CustomerId, line.Trim());
         await LoadDevicesAsync();
     }, "라인을 변경했습니다.");
 
@@ -175,8 +133,8 @@ public sealed partial class AdminViewModel : ObservableObject
     private Task MoveDeviceAsync() => Run(async () =>
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        var site = DeviceTargetSite ?? throw new ApiException(0, "invalid", "이동할 현장을 선택하세요.");
-        await SaveDeviceAsync(d, d.Name, site.Id, d.Line ?? "");
+        var customer = DeviceTargetCustomer ?? throw new ApiException(0, "invalid", "이동할 클라이언트를 선택하세요.");
+        await SaveDeviceAsync(d, d.Name, customer.Id, d.Line ?? "");
         await LoadDevicesAsync();
     }, "장비를 이동했습니다.");
 

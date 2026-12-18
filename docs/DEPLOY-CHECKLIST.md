@@ -43,7 +43,7 @@
 1. 서버 PC에서 `RemoteHubServerSetup.exe` 실행 → `setup.json`, `console.json` 저장
 2. 관리자 PC의 `%APPDATA%\RemoteHub`에 `console.json`을 넣고 Console 폴더 복사
 3. Console 관리 > 설정에서 **"Agent 보호 비밀번호"** 설정 (Agent를 제거할 때 필요, 현장 설치 전에)
-4. 고객사·현장 등록, 계정별 권한 설정, 등록 코드 발급 (코드 1개에 PC 1대)
+4. 고객사 등록, 계정별 권한 설정, 등록 코드 발급 (코드 1개에 PC 1대, 발급할 때 장비 이름 입력)
 5. `dist\Agent`에 `setup.json`을 넣어 폴더째 현장에 전달 → `RemoteHubAgentSetup.exe` 실행
 
 배포 후 주의할 점은 `README.md` "운영 주의"를 본다.

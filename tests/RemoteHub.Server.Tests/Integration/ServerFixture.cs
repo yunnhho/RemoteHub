@@ -114,21 +114,20 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         return (await res.Content.ReadFromJsonAsync<LoginBody>())!.Token!;
     }
 
-    public async Task<(int CustomerId, int SiteId)> CreateSiteAsync()
+    public async Task<int> CreateCustomerAsync()
     {
         await using var db = Db();
         var c = new Customer { Name = UniqueName("cust") };
-        var s = new Site { Customer = c, Name = UniqueName("site") };
-        db.Sites.Add(s);
+        db.Customers.Add(c);
         await db.SaveChangesAsync();
-        return (c.Id, s.Id);
+        return c.Id;
     }
 
-    /// <summary>Enrolls a device through the public API using an admin-issued code.</summary>
-    public async Task<(Guid DeviceId, string Token)> EnrollDeviceAsync(string adminToken, int siteId, string? line = null)
+    /// <summary>Enrolls a device through the public API using an admin-issued code (for a unique device name unless one is given).</summary>
+    public async Task<(Guid DeviceId, string Token)> EnrollDeviceAsync(string adminToken, int customerId, string? line = null, string? name = null)
     {
         var admin = Client(adminToken);
-        var codeRes = await admin.PostAsJsonAsync("/api/admin/enroll-codes", new { siteId, expiresHours = 1 });
+        var codeRes = await admin.PostAsJsonAsync("/api/admin/enroll-codes", new { customerId, deviceName = name ?? UniqueName("dev"), expiresHours = 1 });
         codeRes.EnsureSuccessStatusCode();
         var code = (await codeRes.Content.ReadFromJsonAsync<EnrollCodeBody>())!.Code;
         var res = await Client().PostAsJsonAsync("/api/agent/enroll", new { code, machineName = UniqueName("pc"), os = "Windows 10" });

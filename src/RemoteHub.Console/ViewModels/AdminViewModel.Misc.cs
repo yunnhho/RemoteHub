@@ -16,7 +16,8 @@ public sealed partial class AdminViewModel
     public ObservableCollection<ReleaseDto> Releases { get; } = new();
 
     // enroll codes
-    [ObservableProperty] private NamedItem? _codeSite;
+    [ObservableProperty] private NamedItem? _codeCustomer;
+    [ObservableProperty] private string _codeDeviceName = "";
     [ObservableProperty] private int _codeExpiresHours = 24;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasIssuedCode))] private string _issuedCode = "";
     [ObservableProperty] private string _issuedCodeNote = "";
@@ -49,10 +50,12 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private Task CreateCodeAsync() => Run(async () =>
     {
-        if (CodeSite == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 현장을 선택하세요.");
+        if (CodeCustomer == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 클라이언트를 선택하세요.");
+        if (string.IsNullOrWhiteSpace(CodeDeviceName)) throw new ApiException(0, "invalid", "장비 이름을 입력하세요.");
         if (CodeExpiresHours <= 0) throw new ApiException(0, "invalid", "만료 시간은 1시간 이상이어야 합니다.");
         var r = await Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes",
-            new { siteId = CodeSite.Id, expiresHours = CodeExpiresHours });
+            new { customerId = CodeCustomer.Id, deviceName = CodeDeviceName.Trim(), expiresHours = CodeExpiresHours });
+        CodeDeviceName = "";
         IssuedCode = r.Code ?? "";
         IssuedCodeNote = "지금 한 번만 표시됩니다. 복사해서 안전한 곳에 전달하세요. 만료: " + r.ExpiresAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
         await LoadCodesAsync();

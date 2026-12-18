@@ -18,9 +18,8 @@
             </StatusBarItem>
         </StatusBar>
         <TabControl Margin="4">
-            <TabItem Header="클라이언트 / 현장">
+            <TabItem Header="클라이언트">
                 <Grid Margin="6">
-                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Top" Text="클라이언트" FontWeight="Bold"/>
                         <DockPanel DockPanel.Dock="Top">
@@ -33,29 +32,6 @@
                         </StackPanel>
                         <ListBox ItemsSource="{Binding Customers}" SelectedItem="{Binding SelectedCustomer}" DisplayMemberPath="Name"/>
                     </DockPanel>
-                    <DockPanel Grid.Column="2">
-                        <TextBlock DockPanel.Dock="Top" Text="현장" FontWeight="Bold"/>
-                        <DockPanel DockPanel.Dock="Top">
-                            <Button DockPanel.Dock="Right" Content="추가" Command="{Binding AddSiteCommand}"/>
-                            <ComboBox DockPanel.Dock="Left" Width="140" ItemsSource="{Binding Customers}" DisplayMemberPath="Name" SelectedItem="{Binding NewSiteCustomer}"/>
-                            <TextBox Text="{Binding NewSiteName, UpdateSourceTrigger=PropertyChanged}"/>
-                        </DockPanel>
-                        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal">
-                            <Button Content="이름 변경" Command="{Binding RenameSiteCommand}"/>
-                            <Button Content="삭제" Command="{Binding DeleteSiteCommand}"/>
-                        </StackPanel>
-                        <ListBox ItemsSource="{Binding Sites}" SelectedItem="{Binding SelectedSite}">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock>
-                                        <Run Text="{Binding CustomerName, Mode=OneWay}" Foreground="Gray"/>
-                                        <Run Text=" / "/>
-                                        <Run Text="{Binding Name, Mode=OneWay}"/>
-                                    </TextBlock>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                    </DockPanel>
                 </Grid>
             </TabItem>
 
@@ -64,8 +40,8 @@
                     <WrapPanel DockPanel.Dock="Bottom">
                         <Button Content="이름 변경" Command="{Binding RenameDeviceCommand}"/>
                         <Button Content="라인 지정" Command="{Binding SetDeviceLineCommand}"/>
-                        <ComboBox Width="160" ItemsSource="{Binding Sites}" DisplayMemberPath="Name" SelectedItem="{Binding DeviceTargetSite}" Margin="8,2,2,2"/>
-                        <Button Content="현장으로 이동" Command="{Binding MoveDeviceCommand}"/>
+                        <ComboBox Width="160" ItemsSource="{Binding Customers}" DisplayMemberPath="Name" SelectedItem="{Binding DeviceTargetCustomer}" Margin="8,2,2,2"/>
+                        <Button Content="클라이언트로 이동" Command="{Binding MoveDeviceCommand}"/>
                         <Button Content="인증 폐기" Command="{Binding RevokeDeviceCommand}" Margin="16,2,2,2"/>
                         <Button Content="하드웨어 초기화" Command="{Binding ResetHardwareCommand}" ToolTip="메인보드 교체 후, 또는 복제 PC 정리 후 식별값을 다시 등록합니다."/>
                         <Button Content="삭제" Command="{Binding DeleteDeviceCommand}"/>
@@ -76,7 +52,6 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="ID" Binding="{Binding Name}" Width="160"/>
                             <DataGridTextColumn Header="클라이언트" Binding="{Binding CustomerName}" Width="120"/>
-                            <DataGridTextColumn Header="현장" Binding="{Binding SiteName}" Width="120"/>
                             <DataGridTextColumn Header="라인" Binding="{Binding Line}" Width="80"/>
                             <DataGridCheckBoxColumn Header="온라인" Binding="{Binding Online}" Width="60"/>
                             <DataGridCheckBoxColumn Header="폐기됨" Binding="{Binding Revoked}" Width="60"/>
@@ -115,11 +90,11 @@
                         </DataGrid>
                     </DockPanel>
                     <GroupBox Grid.Column="2" Header="권한 편집 (클라이언트별)">
-                        <DockPanel IsEnabled="{Binding HasSelectedUser}">
-                            <TextBlock DockPanel.Dock="Top" Text="{Binding PermissionHeader}" FontWeight="Bold" FontSize="14" Margin="2,4,2,6"/>
+                        <DockPanel IsEnabled="{Binding CanEditPermissions}">
+                            <TextBlock DockPanel.Dock="Top" Text="{Binding PermissionHeader}" TextWrapping="Wrap" FontWeight="Bold" FontSize="14" Margin="2,4,2,6"/>
                             <WrapPanel DockPanel.Dock="Top">
                                 <TextBlock Text="클라이언트" VerticalAlignment="Center" Margin="2,0,4,0"/>
-                                <ComboBox Width="200" ItemsSource="{Binding Customers}" DisplayMemberPath="FullName" SelectedItem="{Binding PermTarget}"/>
+                                <ComboBox Width="200" ItemsSource="{Binding Customers}" DisplayMemberPath="Name" SelectedItem="{Binding PermTarget}"/>
                                 <ComboBox Width="100" ItemsSource="{x:Static vm:AdminViewModel.Levels}" SelectedItem="{Binding PermLevel}" ItemTemplate="{StaticResource PermissionItem}"/>
                                 <Button Content="추가" Command="{Binding AddPermissionCommand}"/>
                             </WrapPanel>
@@ -150,8 +125,11 @@
             <TabItem Header="등록 코드">
                 <DockPanel Margin="6">
                     <WrapPanel DockPanel.Dock="Top">
-                        <TextBlock Text="현장" VerticalAlignment="Center"/>
-                        <ComboBox Width="200" ItemsSource="{Binding Sites}" DisplayMemberPath="Name" SelectedItem="{Binding CodeSite}"/>
+                        <TextBlock Text="클라이언트" VerticalAlignment="Center"/>
+                        <ComboBox Width="200" ItemsSource="{Binding Customers}" DisplayMemberPath="Name" SelectedItem="{Binding CodeCustomer}"/>
+                        <TextBlock Text="장비 이름" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <TextBox Width="200" Text="{Binding CodeDeviceName, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="이 코드로 설치한 PC가 이 이름으로 등록됩니다. 다른 장비와 겹칠 수 없습니다."/>
                         <TextBlock Text="만료(시간)" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <TextBox Width="50" Text="{Binding CodeExpiresHours, UpdateSourceTrigger=PropertyChanged}"/>
                         <Button Content="코드 발급" Command="{Binding CreateCodeCommand}"/>
@@ -170,7 +148,8 @@
                     </StackPanel>
                     <DataGrid ItemsSource="{Binding Codes}" SelectedItem="{Binding SelectedCode}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="현장" Binding="{Binding SiteName}" Width="*"/>
+                            <DataGridTextColumn Header="장비 이름" Binding="{Binding DeviceName}" Width="*"/>
+                            <DataGridTextColumn Header="클라이언트" Binding="{Binding CustomerName}" Width="160"/>
                             <DataGridTextColumn Header="만료" Binding="{Binding ExpiresAt.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="150"/>
                             <DataGridCheckBoxColumn Header="사용됨" Binding="{Binding Used, Mode=OneWay}" Width="60"/>
                         </DataGrid.Columns>

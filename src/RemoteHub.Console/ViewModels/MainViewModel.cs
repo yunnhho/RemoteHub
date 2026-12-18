@@ -149,12 +149,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var c in tree)
         {
             var cn = new TreeNodeVm(c.Name, new TreeSelection(c.Id));
-            foreach (var s in c.Sites)
-            {
-                var sn = new TreeNodeVm(s.Name, new TreeSelection(c.Id, s.Id));
-                foreach (var line in s.Lines) sn.Children.Add(new TreeNodeVm(line, new TreeSelection(c.Id, s.Id, line)));
-                cn.Children.Add(sn);
-            }
+            foreach (var line in c.Lines) cn.Children.Add(new TreeNodeVm(line, new TreeSelection(c.Id, line)));
             root.Children.Add(cn);
         }
         TreeRoots.Add(root);

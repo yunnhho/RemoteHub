@@ -38,7 +38,7 @@ public static class AgentEndpoints
         var token = Tokens.New();
         var device = new Device
         {
-            Id = Guid.NewGuid(), SiteId = code.SiteId, Name = req.MachineName!.Trim(), MachineName = req.MachineName.Trim(),
+            Id = Guid.NewGuid(), CustomerId = code.CustomerId, Name = code.DeviceName, MachineName = req.MachineName!.Trim(),
             Os = req.Os?.Trim() ?? "", TokenHash = Tokens.Hash(token), CreatedAt = now,
         };
         await using var tx = await db.Database.BeginTransactionAsync();
@@ -47,9 +47,15 @@ public static class AgentEndpoints
             .ExecuteUpdateAsync(u => u.SetProperty(e => e.UsedAt, now).SetProperty(e => e.UsedByDeviceId, device.Id));
         if (claimed == 0) return Api.Error(401, "invalid_code", "등록 코드가 이미 사용되었습니다.");
         db.Devices.Add(device);
-        await db.SaveChangesAsync();
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException) // unique Name: another device took this name after the code was issued (the claim rolls back with tx)
+        {
+            await audit.WriteAsync("agent:" + device.MachineName, "device.enroll_failed", detail: new { reason = "name_taken", device.Name });
+            return Api.Error(409, "name_taken", "이 등록 코드의 장비 이름을 다른 장비가 이미 쓰고 있습니다. 새 등록 코드를 받으세요.");
+        }
         await tx.CommitAsync();
-        await audit.WriteAsync("agent:" + device.Name, "device.enroll", device.Id, new { device.SiteId, device.MachineName, device.Os, enrollCodeId = code.Id });
+        await audit.WriteAsync("agent:" + device.Name, "device.enroll", device.Id,
+            new { device.CustomerId, device.MachineName, device.Os, enrollCodeId = code.Id });
         return Results.Ok(new EnrollResponse(device.Id, token));
     }
 

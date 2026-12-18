@@ -44,6 +44,7 @@ namespace RemoteHub.Agent.Service
                         AgentStatus.Write(_paths, AgentStatus.Classify(ex), ex);
                         delay = _backoff.Next();
                     }
+                    Liveness.Touch(_paths);
                     await Task.Delay(delay, ct).ConfigureAwait(false);
                 }
             }
@@ -102,7 +103,7 @@ namespace RemoteHub.Agent.Service
                     Log.Info("connected to " + settings.ServerUrl + " as device " + creds.DeviceId);
                     AgentStatus.Write(_paths, AgentStatus.Connected);
                     up = Stopwatch.StartNew();
-                    await new ControlSession(conn, _runtime, _collector.Collect).RunAsync(ct).ConfigureAwait(false);
+                    await new ControlSession(conn, _runtime, () => { Liveness.Touch(_paths); return _collector.Collect(); }).RunAsync(ct).ConfigureAwait(false);
                     Log.Info("control connection closed by server");
                     AgentStatus.Write(_paths, AgentStatus.Unreachable);
                 }

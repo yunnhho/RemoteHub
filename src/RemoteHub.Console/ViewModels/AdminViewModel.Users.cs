@@ -14,7 +14,7 @@ public sealed partial class AdminViewModel
     public ObservableCollection<UserDto> Users { get; } = new();
     public ObservableCollection<PermissionDto> Permissions { get; } = new();
 
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasSelectedUser)), NotifyPropertyChangedFor(nameof(PermissionHeader))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(CanEditPermissions)), NotifyPropertyChangedFor(nameof(PermissionHeader))]
     private UserDto? _selectedUser;
     [ObservableProperty] private string _newUserLogin = "";
     [ObservableProperty] private string _newUserRole = "User";
@@ -31,9 +31,12 @@ public sealed partial class AdminViewModel
 
     private UserDto RequireUser() => SelectedUser ?? throw new ApiException(0, "invalid", "계정을 선택하세요.");
 
-    /// <summary>The permission editor works on one account: disabled until one is picked.</summary>
-    public bool HasSelectedUser => SelectedUser != null;
-    public string PermissionHeader => SelectedUser == null ? "왼쪽 목록에서 계정을 먼저 선택하세요" : "선택한 계정: " + SelectedUser.Login;
+    private const string AdminPermissionText = "Admin 계정은 모든 클라이언트를 제어할 수 있어 권한을 따로 설정하지 않습니다.";
+
+    /// <summary>The permission editor works on one User account. An Admin already controls every customer: the server refuses grants for it.</summary>
+    public bool CanEditPermissions => SelectedUser is { Role: not "Admin" };
+    public string PermissionHeader => SelectedUser == null ? "왼쪽 목록에서 계정을 먼저 선택하세요"
+        : "선택한 계정: " + SelectedUser.Login + (CanEditPermissions ? "" : "\n" + AdminPermissionText);
 
     partial void OnSelectedUserChanged(UserDto? value) => _ = LoadPermissionsAsync(value);
 
@@ -103,6 +106,7 @@ public sealed partial class AdminViewModel
     private void AddPermission()
     {
         if (SelectedUser == null) { StatusText = "권한을 부여할 계정을 먼저 선택하세요."; return; }
+        if (!CanEditPermissions) { StatusText = AdminPermissionText; return; }
         if (PermTarget == null) { StatusText = "권한을 부여할 클라이언트를 선택하세요."; return; }
         var existing = Permissions.FirstOrDefault(p => p.ScopeId == PermTarget.Id);
         if (existing != null) Permissions.Remove(existing);
@@ -112,6 +116,7 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private void RemovePermission()
     {
+        if (!CanEditPermissions) { StatusText = AdminPermissionText; return; }
         if (SelectedPermission != null) Permissions.Remove(SelectedPermission);
     }
 
@@ -127,12 +132,11 @@ public sealed partial class AdminViewModel
     public static string Label(string code) => code switch
     {
         "customer" => "클라이언트",
-        "site" => "현장",
         "control" => "제어",
         "view" => "보기",
         _ => code,
     };
 
     public string DescribeTarget(PermissionDto p) =>
-        Customers.FirstOrDefault(x => x.Id == p.ScopeId)?.FullName ?? p.ScopeId.ToString();
+        Customers.FirstOrDefault(x => x.Id == p.ScopeId)?.Name ?? p.ScopeId.ToString();
 }

@@ -5,7 +5,6 @@ namespace RemoteHub.Server.Data;
 public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
 {
     public DbSet<Customer> Customers => Set<Customer>();
-    public DbSet<Site> Sites => Set<Site>();
     public DbSet<Device> Devices => Set<Device>();
     public DbSet<EnrollCode> EnrollCodes => Set<EnrollCode>();
     public DbSet<AdminUser> AdminUsers => Set<AdminUser>();
@@ -22,15 +21,10 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.Property(x => x.Name).HasMaxLength(200);
             e.HasIndex(x => x.Name).IsUnique();
         });
-        b.Entity<Site>(e =>
-        {
-            e.Property(x => x.Name).HasMaxLength(200);
-            e.HasIndex(x => new { x.CustomerId, x.Name }).IsUnique();
-            e.HasOne(x => x.Customer).WithMany(c => c.Sites).HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
-        });
         b.Entity<Device>(e =>
         {
             e.Property(x => x.Name).HasMaxLength(200);
+            e.HasIndex(x => x.Name).IsUnique();
             e.Property(x => x.Line).HasMaxLength(100);
             e.Property(x => x.MachineName).HasMaxLength(200);
             e.Property(x => x.Os).HasMaxLength(300);
@@ -38,14 +32,15 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.Property(x => x.TokenHash).HasMaxLength(64);
             e.Property(x => x.HardwareId).HasMaxLength(64);
             e.HasIndex(x => x.TokenHash);
-            e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
         });
         b.Entity<EnrollCode>(e =>
         {
             e.Property(x => x.CodeHash).HasMaxLength(64);
             e.HasIndex(x => x.CodeHash).IsUnique();
             e.Property(x => x.CreatedBy).HasMaxLength(100);
-            e.HasOne(x => x.Site).WithMany().HasForeignKey(x => x.SiteId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DeviceName).HasMaxLength(200);
+            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Cascade);
         });
         b.Entity<AdminUser>(e =>
         {

@@ -208,7 +208,7 @@ public sealed class SessionManager(
         var users = await db.AdminUsers.AsNoTracking().Include(u => u.Permissions)
             .Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id);
         var devices = await db.Devices.AsNoTracking().Where(d => deviceIds.Contains(d.Id) && !d.Revoked)
-            .Select(d => new { d.Id, d.SiteId, d.Site!.CustomerId }).ToDictionaryAsync(d => d.Id);
+            .Select(d => new { d.Id, d.CustomerId }).ToDictionaryAsync(d => d.Id);
         var revoked = active.Where(s =>
         {
             if (!users.TryGetValue(s.UserId, out var u) || u.Disabled || !devices.TryGetValue(s.DeviceId, out var d)) return true;
@@ -316,7 +316,7 @@ public sealed class SessionManager(
         await using var db = await dbFactory.CreateDbContextAsync();
         var u = await db.AdminUsers.AsNoTracking().Include(x => x.Permissions).FirstOrDefaultAsync(x => x.Id == userId);
         var d = await db.Devices.AsNoTracking().Where(x => x.Id == deviceId && !x.Revoked)
-            .Select(x => new { x.SiteId, x.Site!.CustomerId }).FirstOrDefaultAsync();
+            .Select(x => new { x.CustomerId }).FirstOrDefaultAsync();
         if (u is null || u.Disabled || d is null) return AccessLevel.None;
         return Rbac.Resolve(u.Role == Roles.Admin, u.Permissions.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)), d.CustomerId);
     }

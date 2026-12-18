@@ -41,7 +41,7 @@ public sealed class PermissionLabelConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
 
-/// <summary>[PermissionDto, AdminViewModel] → name of the customer or site.</summary>
+/// <summary>[PermissionDto, AdminViewModel] → name of the customer.</summary>
 [ExcludeFromCodeCoverage]
 public sealed class PermissionTargetConverter : IMultiValueConverter
 {

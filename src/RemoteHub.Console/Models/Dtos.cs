@@ -22,8 +22,6 @@ public sealed class DeviceDto
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    public int SiteId { get; set; }
-    public string SiteName { get; set; } = "";
     public int CustomerId { get; set; }
     public string CustomerName { get; set; } = "";
     public string? Line { get; set; }
@@ -45,18 +43,11 @@ public sealed class DeviceDto
     public bool HardwareIdMissing { get; set; }
 }
 
-public sealed class TreeSite
-{
-    public int Id { get; set; }
-    public string Name { get; set; } = "";
-    public List<string> Lines { get; set; } = new();
-}
-
 public sealed class TreeCustomer
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
-    public List<TreeSite> Sites { get; set; } = new();
+    public List<string> Lines { get; set; } = new();
 }
 
 public sealed class LoginResponse
@@ -68,7 +59,7 @@ public sealed class LoginResponse
 
 public sealed class PermissionDto
 {
-    public string Scope { get; set; } = "site";
+    public string Scope { get; set; } = "customer";
     public int ScopeId { get; set; }
     public string Level { get; set; } = "view";
 }
@@ -77,10 +68,6 @@ public sealed class NamedItem
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
-    public int CustomerId { get; set; }
-    [System.Text.Json.Serialization.JsonIgnore] public string CustomerName { get; set; } = "";
-    /// <summary>Sites of different customers often share a name ("1공장").</summary>
-    public string FullName => CustomerName.Length == 0 ? Name : CustomerName + " / " + Name;
     public override string ToString() => Name;
 }
 
@@ -96,8 +83,9 @@ public sealed class UserDto
 public sealed class EnrollCodeDto
 {
     public int Id { get; set; }
-    public int? SiteId { get; set; }
-    public string? SiteName { get; set; }
+    public int? CustomerId { get; set; }
+    public string? CustomerName { get; set; }
+    public string? DeviceName { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
     public DateTimeOffset? UsedAt { get; set; }
     public bool Used => UsedAt != null;

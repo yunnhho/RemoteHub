@@ -120,7 +120,6 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
     {
         _customerDevices = _devices.Where(d => _customerId == All.Id || d.CustomerId == _customerId)
             .OrderBy(d => d.CustomerName, StringComparer.CurrentCulture)
-            .ThenBy(d => d.SiteName, StringComparer.CurrentCulture)
             .ThenBy(d => d.Line, StringComparer.CurrentCulture)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture).ToList();
         if (_customerDevices.Count == 0 && _devices.Count == 0) return; // mid-reload: keep what is shown

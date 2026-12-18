@@ -122,12 +122,12 @@ public static class HardwareIds
 
 public static class DeviceAuth
 {
-    /// <summary>The non-revoked device owning the "Authorization: Device &lt;token&gt;" header, with Site loaded.</summary>
+    /// <summary>The non-revoked device owning the "Authorization: Device &lt;token&gt;" header, with Customer loaded.</summary>
     public static async Task<Device?> FindAsync(AppDb db, HttpContext ctx)
     {
         var token = Tokens.FromHeader(ctx.Request.Headers.Authorization, "Device");
         if (token is null) return null;
         var hash = Tokens.Hash(token);
-        return await db.Devices.Include(d => d.Site).FirstOrDefaultAsync(d => d.TokenHash == hash && !d.Revoked);
+        return await db.Devices.Include(d => d.Customer).FirstOrDefaultAsync(d => d.TokenHash == hash && !d.Revoked);
     }
 }

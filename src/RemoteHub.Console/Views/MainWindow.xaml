@@ -38,7 +38,38 @@
         </ResourceDictionary>
     </Window.Resources>
     <DockPanel>
-        <Menu DockPanel.Dock="Top" Background="Transparent" Padding="6,3">
+        <Menu DockPanel.Dock="Top" Background="Transparent" Padding="4,0">
+            <!-- Top-level items only (submenus keep Fluent's look). Fluent's top-level template hard-codes 4+10 px margins (52 px bar)
+                 and clips the text when given a smaller Height, so these get a plain template: header + the submenu popup. -->
+            <Menu.ItemContainerStyle>
+                <!-- not BasedOn Fluent: its Role triggers would put its own template back -->
+                <Style TargetType="MenuItem">
+                    <Setter Property="Padding" Value="10,4"/>
+                    <Setter Property="Foreground" Value="#E4000000"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="MenuItem">
+                                <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}" Margin="0,2">
+                                    <Grid>
+                                        <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                                        <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade"
+                                               IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                                            <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6" Padding="2,4"
+                                                    Grid.IsSharedSizeScope="True">
+                                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" KeyboardNavigation.TabNavigation="Cycle"/>
+                                            </Border>
+                                        </Popup>
+                                    </Grid>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F0F0F0"/></Trigger>
+                                    <Trigger Property="IsSubmenuOpen" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F0F0F0"/></Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Menu.ItemContainerStyle>
             <MenuItem Header="보기">
                 <MenuItem Header="클라이언트별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
             </MenuItem>
@@ -64,10 +95,10 @@
                 <!-- Fluent TextBox fills the box; icon and placeholder sit on top of it -->
                 <Grid DockPanel.Dock="Left" Width="320" Margin="0,0,10,0">
                     <TextBox x:Name="Search" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="32,5,8,6" VerticalContentAlignment="Center"
-                             ToolTip="ID, 사용자, IP, OS, 클라이언트, 현장, 라인" AutomationProperties.Name="검색"/>
+                             ToolTip="ID, 사용자, IP, OS, 클라이언트, 라인" AutomationProperties.Name="검색"/>
                     <Path Width="14" Height="14" Stretch="Uniform" Stroke="{StaticResource Muted}" StrokeThickness="1.6" Margin="12,0,0,0" IsHitTestVisible="False"
                           Data="M11,4 A7,7 0 1 1 10.99,4 Z M16,16 L20.5,20.5" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                    <TextBlock Text="ID, IP, 클라이언트, 현장으로 검색" Foreground="#94A3B8" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <TextBlock Text="ID, IP, 클라이언트, 라인으로 검색" Foreground="#94A3B8" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -98,10 +129,10 @@
                 <ColumnDefinition Width="5"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="5"/>
-                <ColumnDefinition Width="300"/>
+                <ColumnDefinition Width="300" MinWidth="300" MaxWidth="300"/>
             </Grid.ColumnDefinitions>
 
-            <!-- customer / site / line tree with device counts -->
+            <!-- customer / line tree with device counts -->
             <TreeView x:Name="Tree" ItemsSource="{Binding TreeRoots}" SelectedItemChanged="OnTreeSelectionChanged" BorderThickness="0" Padding="4,6"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <TreeView.Resources>
@@ -146,6 +177,7 @@
                     </DataGridTemplateColumn>
                     <DataGridTextColumn Header="ID" Binding="{Binding Name}" Width="140" FontWeight="SemiBold"/>
                     <DataGridTextColumn Header="클라이언트" Binding="{Binding CustomerName}" Width="140"/>
+                    <DataGridTextColumn Header="IP" Binding="{Binding IpText}" Width="130"/>
                     <DataGridTemplateColumn Header="CPU" SortMemberPath="CpuPercent" Width="100">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
@@ -179,7 +211,6 @@
                     </DataGridTemplateColumn>
                 </DataGrid.Columns>
             </DataGrid>
-            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch" Background="Transparent"/>
 
             <!-- detail pane of the selected PC -->
             <Grid Grid.Column="4">

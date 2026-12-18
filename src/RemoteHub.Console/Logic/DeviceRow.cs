@@ -8,8 +8,6 @@ namespace RemoteHub.Console.Logic;
 public sealed partial class DeviceRow : ObservableObject
 {
     public string Id { get; }
-    public int SiteId { get; }
-    public string SiteName { get; }
     public int CustomerId { get; }
     public string CustomerName { get; }
     public string Permission { get; }
@@ -35,7 +33,7 @@ public sealed partial class DeviceRow : ObservableObject
 
     /// <summary>Someone (any console) has a remote session open on this online PC.</summary>
     public bool IsConnected => Online && SessionsText.Length > 0;
-    public string StatusLabel => !Online ? "○ 오프라인" : IsConnected ? "◆ 접속 중" : "● 온라인";
+    public string StatusLabel => !Online ? "● 오프라인" : IsConnected ? "● 접속 중" : "● 온라인";
     /// <summary>The monitor a remote window opens on when none is picked.</summary>
     public int PrimaryMonitor => Monitors.FirstOrDefault(m => m.Primary)?.Index ?? 0;
 
@@ -48,7 +46,7 @@ public sealed partial class DeviceRow : ObservableObject
 
     public DeviceRow(DeviceDto d)
     {
-        Id = d.Id; SiteId = d.SiteId; SiteName = d.SiteName; CustomerId = d.CustomerId; CustomerName = d.CustomerName;
+        Id = d.Id; CustomerId = d.CustomerId; CustomerName = d.CustomerName;
         Permission = d.Permission;
         _name = d.Name; _line = d.Line ?? ""; _online = d.Online; _cpuPercent = d.CpuPercent;
         _memPercent = Percent(d.MemUsedBytes, d.MemTotalBytes);
@@ -90,7 +88,7 @@ public sealed partial class DeviceRow : ObservableObject
     }
 }
 
-public sealed record TreeSelection(int? CustomerId = null, int? SiteId = null, string? Line = null);
+public sealed record TreeSelection(int? CustomerId = null, string? Line = null);
 
 public enum StatusFilter { All, Online, Connected }
 
@@ -103,13 +101,12 @@ public static class DeviceFilter
         if (sel != null)
         {
             if (sel.CustomerId != null && r.CustomerId != sel.CustomerId) return false;
-            if (sel.SiteId != null && r.SiteId != sel.SiteId) return false;
             if (sel.Line != null && r.Line != sel.Line) return false;
         }
         if (string.IsNullOrWhiteSpace(search)) return true;
         foreach (var term in search.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
-            var hay = string.Join('\n', r.Name, r.LoggedInUser, r.IpText, r.Os, r.SiteName, r.CustomerName, r.Line);
+            var hay = string.Join('\n', r.Name, r.LoggedInUser, r.IpText, r.Os, r.CustomerName, r.Line);
             if (!hay.Contains(term, StringComparison.OrdinalIgnoreCase)) return false;
         }
         return true;

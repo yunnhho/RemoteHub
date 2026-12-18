@@ -89,12 +89,12 @@ public class LoginViewModelTests
 
 public class MainViewModelTests
 {
-    private const string TreeJson = """[{"id":1,"name":"ACME","sites":[{"id":10,"name":"본사","lines":["L1","L2"]}]},{"id":2,"name":"Beta","sites":[{"id":20,"name":"공장","lines":[]}]}]""";
+    private const string TreeJson = """[{"id":1,"name":"ACME","lines":["L1","L2"]},{"id":2,"name":"Beta","lines":[]}]""";
     private const string DevicesJson = """
-        [{"id":"d1","name":"PC-A","siteId":10,"siteName":"본사","customerId":1,"customerName":"ACME","line":"L1","online":true,"permission":"control",
+        [{"id":"d1","name":"PC-A","customerId":1,"customerName":"ACME","line":"L1","online":true,"permission":"control",
           "monitors":[{"index":0,"width":1920,"height":1080,"primary":true},{"index":1,"width":1280,"height":1024}]},
-         {"id":"d2","name":"PC-B","siteId":20,"siteName":"공장","customerId":2,"customerName":"Beta","online":false,"permission":"view"},
-         {"id":"d3","name":"PC-C","siteId":20,"siteName":"공장","customerId":2,"customerName":"Beta","online":true,"permission":"view"}]
+         {"id":"d2","name":"PC-B","customerId":2,"customerName":"Beta","online":false,"permission":"view"},
+         {"id":"d3","name":"PC-C","customerId":2,"customerName":"Beta","online":true,"permission":"view"}]
         """;
 
     private static async Task<(Harness h, MainViewModel vm)> MakeAsync(string role = "Admin")
@@ -104,7 +104,7 @@ public class MainViewModelTests
         {
             "/api/tree" => FakeHandler.Json(TreeJson),
             "/api/devices" => FakeHandler.Json(DevicesJson),
-            "/api/devices/d9" => FakeHandler.Json("""{"id":"d9","name":"NEW","siteId":10,"customerId":1,"online":true,"permission":"control"}"""),
+            "/api/devices/d9" => FakeHandler.Json("""{"id":"d9","name":"NEW","customerId":1,"online":true,"permission":"control"}"""),
             _ => new HttpResponseMessage(HttpStatusCode.OK),
         };
         await h.StartAsync();
@@ -122,7 +122,7 @@ public class MainViewModelTests
         vm.FilteredDevices.Should().HaveCount(3);
         var root = vm.TreeRoots.Single();
         root.Children.Select(c => c.Name).Should().Equal("ACME", "Beta");
-        root.Children[0].Children[0].Children.Select(c => c.Name).Should().Equal("L1", "L2");
+        root.Children[0].Children.Select(c => c.Name).Should().Equal("L1", "L2");
         root.Count.Should().Be(3);
         root.Children.Select(c => c.Count).Should().Equal(1, 2);
         vm.IsAdmin.Should().BeTrue();
@@ -150,7 +150,7 @@ public class MainViewModelTests
 
         vm.SelectTreeNode(vm.TreeRoots[0].Children[1]);          // Beta
         vm.FilteredDevices.Select(d => d.Id).Should().BeEquivalentTo(new[] { "d2", "d3" });
-        vm.SelectTreeNode(vm.TreeRoots[0].Children[0].Children[0].Children[0]); // ACME/본사/L1
+        vm.SelectTreeNode(vm.TreeRoots[0].Children[0].Children[0]); // ACME/L1
         vm.FilteredDevices.Select(d => d.Id).Should().Equal("d1");
         vm.SelectTreeNode(null);
         vm.FilteredDevices.Should().HaveCount(3);

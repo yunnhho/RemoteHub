@@ -21,8 +21,8 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         _session = server.Session();
         var api = _session.Api;
         var c = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = E2EServer.Unique("ac") });
-        var s = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = E2EServer.Unique("as") });
-        var code = await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId = s.Id, expiresHours = 1 });
+        var code = await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes",
+            new { customerId = c.Id, deviceName = E2EServer.Unique("dev"), expiresHours = 1 });
 
         _agent = new FakeAgent(server.BaseUrl, server.Pin);
         await _agent.EnrollAsync(code.Code!, E2EServer.Unique("PC"), "Windows 10 Pro");
@@ -64,7 +64,7 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         dev.LoggedInUser.Should().Be("FACTORY\\operator");
         dev.AgentVersion.Should().Be("1.0.0");
         dev.Permission.Should().Be("control");
-        dev.SiteName.Should().NotBeEmpty();
+        dev.CustomerName.Should().NotBeEmpty();
         dev.LastSeen.Should().NotBeNull();
         (await _session.Api.GetDevicesAsync()).Should().Contain(d => d.Id == _agent.DeviceId);
 

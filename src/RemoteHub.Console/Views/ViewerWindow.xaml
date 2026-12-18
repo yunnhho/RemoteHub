@@ -95,7 +95,22 @@
             <ScrollViewer x:Name="Scroller" Background="#1E1E1E" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
                 <Image x:Name="Screen" Focusable="True" Stretch="Uniform" RenderOptions.BitmapScalingMode="LowQuality"
                        MouseMove="OnMouseMove" MouseDown="OnMouseDown" MouseUp="OnMouseUp" MouseWheel="OnMouseWheel"
-                       MouseLeftButtonDown="OnFocusScreen" FocusVisualStyle="{x:Null}"/>
+                       MouseLeftButtonDown="OnFocusScreen" FocusVisualStyle="{x:Null}">
+                    <!-- control mode: the picture already carries the remote cursor, so hide ours over it -->
+                    <Image.Style>
+                        <Style TargetType="Image">
+                            <Style.Triggers>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding IsControl}" Value="True"/>
+                                        <Condition Binding="{Binding IsConnected}" Value="True"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Cursor" Value="None"/>
+                                </MultiDataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Image.Style>
+                </Image>
             </ScrollViewer>
             <!-- Full screen only, always shown. Same text, colour and place (top centre) as the Agent banner, which is topmost:
                  it covers the banner in the remote picture, and when this PC itself is viewed the real banner lands on the middle cell.

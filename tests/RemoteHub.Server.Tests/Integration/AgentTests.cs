@@ -31,8 +31,9 @@ public class AgentTests(ServerFixture f)
     public async Task Enroll_IsOneTime_AndExpires()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var code = (await (await f.Client(admin.Token).PostAsJsonAsync("/api/admin/enroll-codes", new { siteId, expiresHours = 1 }))
+        var customerId = await f.CreateCustomerAsync();
+        var deviceName = ServerFixture.UniqueName("dev");
+        var code = (await (await f.Client(admin.Token).PostAsJsonAsync("/api/admin/enroll-codes", new { customerId, deviceName, expiresHours = 1 }))
             .Content.ReadFromJsonAsync<EnrollCodeBody>())!.Code;
         var first = await f.Client().PostAsJsonAsync("/api/agent/enroll", new { code = code.ToLowerInvariant(), machineName = "PC-A", os = "Win7" });
         first.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -40,7 +41,7 @@ public class AgentTests(ServerFixture f)
         second.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         (await f.Client().PostAsJsonAsync("/api/agent/enroll", new { code = "", machineName = "PC-B" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
 
-        var expired = (await (await f.Client(admin.Token).PostAsJsonAsync("/api/admin/enroll-codes", new { siteId, expiresHours = 1 }))
+        var expired = (await (await f.Client(admin.Token).PostAsJsonAsync("/api/admin/enroll-codes", new { customerId, deviceName = ServerFixture.UniqueName("dev"), expiresHours = 1 }))
             .Content.ReadFromJsonAsync<EnrollCodeBody>())!;
         await using (var db = f.Db())
             await db.EnrollCodes.Where(e => e.Id == expired.Id).ExecuteUpdateAsync(u => u.SetProperty(e => e.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
@@ -48,7 +49,7 @@ public class AgentTests(ServerFixture f)
             .StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
         await using var check = f.Db();
-        (await check.AuditLogs.CountAsync(a => a.Action == "device.enroll" && a.Actor == "agent:PC-A")).Should().Be(1);
+        (await check.AuditLogs.CountAsync(a => a.Action == "device.enroll" && a.Actor == "agent:" + deviceName)).Should().Be(1);
     }
 
     [Fact]
@@ -64,9 +65,9 @@ public class AgentTests(ServerFixture f)
     public async Task Heartbeat_MakesDeviceOnline_AndVisibleToPermittedUsersOnly()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (customerId, siteId) = await f.CreateSiteAsync();
-        var (otherCustomer, _) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId, line: "Line A");
+        var customerId = await f.CreateCustomerAsync();
+        var otherCustomer = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId, line: "Line A");
         var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "view"));
         var outsider = await f.CreateUserAsync(Roles.User, new Grant("customer", otherCustomer, "control"));
 
@@ -94,7 +95,7 @@ public class AgentTests(ServerFixture f)
 
         var tree = await f.Client(viewer.Token).GetFromJsonAsync<List<JsonElement>>("/api/tree");
         var node = tree!.Single(c => c.GetProperty("id").GetInt32() == customerId);
-        node.GetProperty("sites")[0].GetProperty("lines")[0].GetString().Should().Be("Line A");
+        node.GetProperty("lines")[0].GetString().Should().Be("Line A");
         (await f.Client(outsider.Token).GetFromJsonAsync<List<JsonElement>>("/api/tree"))!
             .Should().NotContain(c => c.GetProperty("id").GetInt32() == customerId);
 
@@ -119,8 +120,8 @@ public class AgentTests(ServerFixture f)
     public async Task ConsoleSnapshot_IncludesOfflineDevicesInScope()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var console = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
         var status = await ExpectStatusAsync(console, deviceId, _ => true);
         status.Online.Should().BeFalse();
@@ -134,8 +135,8 @@ public class AgentTests(ServerFixture f)
     public async Task Revoke_DisconnectsAgent_AndBlocksReconnect()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
 
@@ -151,8 +152,8 @@ public class AgentTests(ServerFixture f)
     public async Task Revoke_AbortsAgentThatIgnoresTheCloseFrame()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
 
@@ -174,8 +175,8 @@ public class AgentTests(ServerFixture f)
     public async Task PeerClose_IsAnsweredWithACloseFrame(string path)
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (_, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (_, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         var peer = await f.ConnectAsync(path, path == "/ws/agent" ? "Device " + token : "Bearer " + admin.Token);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await peer.Socket.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
@@ -188,25 +189,26 @@ public class AgentTests(ServerFixture f)
     public async Task UpdateDevice_MovesItAndValidates()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (_, site2) = await f.CreateSiteAsync();
-        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var customer2 = await f.CreateCustomerAsync();
+        var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, customerId);
+        var press = ServerFixture.UniqueName("Press");
         var client = f.Client(admin.Token);
-        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = "Press-01", siteId = site2, line = "L2" })).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = "Press-01", siteId = 999999, line = "" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = "", siteId = site2 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await client.PutAsJsonAsync($"/api/admin/devices/{Guid.NewGuid()}", new { name = "x", siteId = site2 })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = press, customerId = customer2, line = "L2" })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = press, customerId = 999999, line = "" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = "", customerId = customer2 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.PutAsJsonAsync($"/api/admin/devices/{Guid.NewGuid()}", new { name = "x", customerId = customer2 })).StatusCode.Should().Be(HttpStatusCode.NotFound);
         var dto = await client.GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}");
-        dto.GetProperty("siteId").GetInt32().Should().Be(site2);
-        dto.GetProperty("name").GetString().Should().Be("Press-01");
+        dto.GetProperty("customerId").GetInt32().Should().Be(customer2);
+        dto.GetProperty("name").GetString().Should().Be(press);
     }
 
     [Fact]
     public async Task Releases_OfferUpdate_ToAgentsInRollout_AndServePackage()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (_, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (_, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
         await agent.SendAsync(MsgType.Heartbeat, Beat("0.0.1"));
@@ -252,8 +254,8 @@ public class AgentTests(ServerFixture f)
     public async Task UpdateOffer_WaitsWhileSessionActive_SentWhenLastSessionEnds()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
         await agent.SendAsync(MsgType.Heartbeat, Beat("0.0.1"));
@@ -282,14 +284,14 @@ public class AgentTests(ServerFixture f)
     public async Task FlushLastSeen_SurvivesDeviceDeletedSinceHeartbeat()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
         await agent.SendAsync(MsgType.Heartbeat, Beat("2.5.0"));
         var presence = f.Get<Presence>();
         var ghost = Guid.NewGuid(); // in memory, but its row is gone (deleted between heartbeat and flush)
-        presence.Connect(ghost, siteId, 0, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+        presence.Connect(ghost, customerId, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
         presence.Heartbeat(ghost, Beat("9.9.9"));
         for (var i = 0; i < 50 && presence.Get(deviceId)?.LastHeartbeat?.AgentVersion != "2.5.0"; i++) await Task.Delay(20);
 
@@ -304,8 +306,8 @@ public class AgentTests(ServerFixture f)
     public async Task ClonedPc_WithOtherHardwareId_IsRefused_UntilAdminReset()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         var original = new string('A', 64);
         var clone = new string('B', 64);
         await using var console = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
@@ -337,8 +339,8 @@ public class AgentTests(ServerFixture f)
     public async Task SettingsChange_PushesAgentConfig()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (_, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (_, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         await agent.ExpectAsync(MsgType.AgentConfig);
         (await f.Client(admin.Token).PutAsJsonAsync("/api/admin/settings", new { agentProtectionPassword = "pushed-secret-1" }))
@@ -351,8 +353,8 @@ public class AgentTests(ServerFixture f)
     public async Task SecondConnection_ReplacesFirst()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
-        var (_, siteId) = await f.CreateSiteAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, siteId);
+        var customerId = await f.CreateCustomerAsync();
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
         await using var first = await f.ConnectAsync("/ws/agent", "Device " + token);
         await first.ExpectAsync(MsgType.AgentConfig);
         await using var second = await f.ConnectAsync("/ws/agent", "Device " + token);
