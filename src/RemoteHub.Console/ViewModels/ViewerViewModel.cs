@@ -29,6 +29,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     private readonly HashSet<int> _heldButtons = new();
     private (int X, int Y) _lastPos;
     private bool _switching;
+    private DeviceStatus? _lastStatus;
     private bool _disposed;
 
     public ObservableCollection<MonitorInfo> Monitors { get; } = new();
@@ -102,6 +103,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
             IsControl = mode == SessionMode.Control;
             StartViewer(conn, ct);
             IsConnected = true;
+            _reboot.OnConnected();
             StatusText = "연결됨";
             return true;
         }
@@ -222,9 +224,12 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     /// <param name="code">SessionEnd reason code; null when only the relay closed</param>
     private void HandleSessionEnd(string text, string? code = null)
     {
-        if (!_reboot.OnSessionEnded(code)) StatusText = text;
-        else StatusText = code == RebootWatcher.NoUserSession ? WaitingForLogonText : "재부팅 대기 중…";
+        if (!_reboot.OnSessionEnded(code, _now())) StatusText = text;
+        else StatusText = code == RebootWatcher.NoUserSession ? WaitingForLogonText : _reboot.IsConnectionLoss ? WaitingForDeviceText : "재부팅 대기 중…";
+        if (_reboot.IsArmed && _reboot.IsConnectionLoss && _lastStatus != null && _reboot.IsDeviceBack(_now())) OnDeviceStatus(_lastStatus);
     }
+
+    private const string WaitingForDeviceText = "장비 연결이 끊겼습니다. 장비가 돌아오면 자동으로 다시 접속합니다… (최대 10분)";
 
     private const string WaitingForLogonText = "장비가 켜졌습니다. 사용자 로그인 대기 중…";
 
@@ -235,10 +240,12 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         {
             try
             {
+                _lastStatus = s;
                 var step = _reboot.OnDeviceStatus(s.Online, !string.IsNullOrEmpty(s.LastHeartbeat?.LoggedInUser), _now());
+                if (step == RebootStep.WaitingForDevice) StatusText = WaitingForDeviceText;
                 if (step == RebootStep.WaitingForLogon) StatusText = WaitingForLogonText;
                 if (step != RebootStep.Reconnect) return;
-                StatusText = "장비가 다시 켜졌습니다. 재접속 중…";
+                StatusText = "장비가 다시 연결되었습니다. 재접속 중…";
                 var mode = IsControl ? SessionMode.Control : SessionMode.View;
                 if (!await ConnectAsync(mode, _monitor))
                 {
@@ -389,7 +396,9 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         if (_reboot.IsExpired(_now()))
         {
             _reboot.Disarm();
-            StatusText = "재부팅 후 재접속 대기 시간(10분)이 초과되었습니다.";
+            StatusText = _reboot.IsConnectionLoss
+                ? "장비가 10분 안에 돌아오지 않아 자동 재접속을 멈췄습니다. '다시 연결'을 누르세요."
+                : "재부팅 후 재접속 대기 시간(10분)이 초과되었습니다.";
         }
         var v = _viewer;
         if (v == null) return;

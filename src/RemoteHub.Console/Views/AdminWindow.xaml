@@ -164,8 +164,8 @@
                         <DatePicker SelectedDate="{Binding AuditFrom}" Width="110"/>
                         <TextBlock Text="~" VerticalAlignment="Center"/>
                         <DatePicker SelectedDate="{Binding AuditTo}" Width="110"/>
-                        <TextBlock Text="장비 ID" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                        <TextBox Width="70" Text="{Binding AuditDevice}"/>
+                        <TextBlock Text="장비" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <TextBox Width="120" Text="{Binding AuditDevice}" ToolTip="장비 이름의 일부. 삭제한 장비는 표에 나온 ID 전체를 입력하세요."/>
                         <TextBlock Text="수행자" VerticalAlignment="Center"/>
                         <TextBox Width="90" Text="{Binding AuditActor}"/>
                         <TextBlock Text="동작" VerticalAlignment="Center"/>
@@ -182,7 +182,7 @@
                             <DataGridTextColumn Header="시각" Binding="{Binding At.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
                             <DataGridTextColumn Header="수행자" Binding="{Binding Actor}" Width="100"/>
                             <DataGridTextColumn Header="동작" Binding="{Binding Action}" Width="170"/>
-                            <DataGridTextColumn Header="장비 ID" Binding="{Binding DeviceId}" Width="120"/>
+                            <DataGridTextColumn Header="장비" Binding="{Binding DeviceText}" Width="140"/>
                             <DataGridTextColumn Header="상세" Binding="{Binding Detail}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>

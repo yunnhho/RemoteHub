@@ -412,18 +412,17 @@ public class SessionLifecycleTests
     }
 
     [Fact]
-    public async Task AuditDeviceFilter_MustBeGuid()
+    public async Task AuditDeviceFilter_TakesNameOrId()
     {
         using var h = new Harness();
         h.Http.Respond = _ => FakeHandler.Json("[]");
         var vm = new AdminViewModel(h.Session, h.Dialogs) { AuditDevice = "abc" };
 
         await vm.SearchAuditCommand.ExecuteAsync(null);
-        h.Http.Requests.Should().BeEmpty();
-        vm.StatusText.Should().Contain("GUID");
+        h.Http.Requests.Single().RequestUri!.Query.Should().Contain("deviceName=abc");
 
         vm.AuditDevice = Guid.Empty.ToString();
         await vm.SearchAuditCommand.ExecuteAsync(null);
-        h.Http.Requests.Single().RequestUri!.Query.Should().Contain("deviceId=" + Guid.Empty);
+        h.Http.Requests.Last().RequestUri!.Query.Should().Contain("deviceId=" + Guid.Empty);
     }
 }

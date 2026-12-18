@@ -18,17 +18,28 @@ namespace RemoteHub.Agent.Service.Tests
     /// <summary>HttpListener stand-in for the server (http://localhost needs no URL ACL).</summary>
     public sealed class TestHttpServer : IDisposable
     {
-        private readonly HttpListener _listener = new HttpListener();
+        private readonly HttpListener _listener;
         private readonly Func<HttpListenerContext, Task> _handler;
 
         public TestHttpServer(Func<HttpListenerContext, Task> handler)
         {
             _handler = handler;
             AgentSettings.AllowInsecureForTests = true; // loopback http:// server; production requires https
-            Port = Ports.Free();
-            _listener.Prefixes.Add("http://localhost:" + Port + "/");
-            _listener.Start();
+            _listener = Listen();
             Task.Run(LoopAsync);
+        }
+
+        /// <summary>HttpListener cannot pick a port itself, and another process can take a free one before Start: try the next.</summary>
+        private HttpListener Listen()
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                Port = Ports.Free();
+                var listener = new HttpListener(); // a failed Start disposes it
+                listener.Prefixes.Add("http://localhost:" + Port + "/");
+                try { listener.Start(); return listener; }
+                catch (HttpListenerException) when (attempt < 20) { }
+            }
         }
 
         public int Port { get; private set; }
@@ -428,11 +439,11 @@ namespace RemoteHub.Agent.Service.Tests
                 var paths = new AgentPaths(dir.Path);
                 int hits = 0;
                 // e.g. a proxy answering with an HTML page: Json.Parse throws ArgumentException
-                using (var server = new TestHttpServer(ctx => { Interlocked.Increment(ref hits); return TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("<html>proxy</html>"), "text/html"); }))
+                using (var cts = new CancellationTokenSource(20000)) // limit only: the second try ends the run
+                using (var server = new TestHttpServer(ctx => { if (Interlocked.Increment(ref hits) >= 2) cts.Cancel(); return TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("<html>proxy</html>"), "text/html"); }))
                 {
                     new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
-                    using (var cts = new CancellationTokenSource(2500))
-                        await new AgentHost(paths).RunAsync(cts.Token);
+                    await new AgentHost(paths).RunAsync(cts.Token);
                     Assert.True(hits >= 2, "hits=" + hits);
                 }
             }
@@ -447,6 +458,7 @@ namespace RemoteHub.Agent.Service.Tests
                 Directory.CreateDirectory(paths.DeviceDat); // device.dat cannot be written
                 int enrolls = 0;
                 var wsAuth = new ConcurrentQueue<string>();
+                using (var cts = new CancellationTokenSource(20000)) // limit only: the second connection ends the run
                 using (var server = new TestHttpServer(async ctx =>
                 {
                     if (ctx.Request.Url.AbsolutePath == "/api/agent/enroll")
@@ -456,13 +468,13 @@ namespace RemoteHub.Agent.Service.Tests
                         return;
                     }
                     wsAuth.Enqueue(ctx.Request.Headers["Authorization"]);
+                    if (wsAuth.Count >= 2) { cts.Cancel(); return; }
                     var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
                     await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
                 }))
                 {
                     new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
-                    using (var cts = new CancellationTokenSource(2500))
-                        await new AgentHost(paths).RunAsync(cts.Token);
+                    await new AgentHost(paths).RunAsync(cts.Token);
                     Assert.Equal(1, enrolls); // one-time code used once
                     Assert.True(wsAuth.Count >= 2, "connects=" + wsAuth.Count);
                     Assert.All(wsAuth, a => Assert.Equal("Device tok1", a));

@@ -111,9 +111,11 @@ public class WsClientKestrelTests : IAsyncLifetime
     {
         using var ws = await ConnectAsync();
         var payloads = Enumerable.Range(0, 20).Select(i => Enumerable.Repeat((byte)i, 70_000).ToArray()).ToArray();
-        await Task.WhenAll(payloads.Select(p => Task.Run(() => ws.SendAsync(p, default))));
+        // Receive while sending: the server echoes, so with nobody reading, full buffers block both sides for good.
+        var sending = Task.WhenAll(payloads.Select(p => Task.Run(() => ws.SendAsync(p, default))));
         var received = new List<byte[]>();
         for (int i = 0; i < payloads.Length; i++) received.Add((await ws.ReceiveAsync(default))!);
+        await sending;
         received.Select(r => (int)r.Distinct().Single()).Order().Should().Equal(Enumerable.Range(0, 20));
         received.Should().OnlyContain(r => r.Length == 70_000);
     }

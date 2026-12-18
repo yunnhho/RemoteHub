@@ -16,6 +16,15 @@
                 <DataTrigger Binding="{Binding Online}" Value="False"><Setter Property="Foreground" Value="{StaticResource StatusOffline}"/></DataTrigger>
             </Style.Triggers>
         </Style>
+        <!-- 복제 의심 / 식별값 없음: hidden while there is nothing to warn about -->
+        <Style x:Key="DeviceWarning" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="Firebrick"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="ToolTip" Value="복제 의심: 다른 PC가 이 장비의 인증으로 접속하려다 거부되었습니다.&#x0a;식별값 없음: 장비가 하드웨어 식별값을 보내지 않아 복제 여부를 확인할 수 없습니다."/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding WarningText}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style x:Key="Usage" TargetType="ProgressBar" BasedOn="{StaticResource {x:Type ProgressBar}}">
             <Setter Property="Height" Value="6"/>
             <Setter Property="Maximum" Value="100"/>
@@ -78,6 +87,7 @@
             </MenuItem>
             <MenuItem Header="계정">
                 <MenuItem Header="{Binding UserText, Mode=OneWay}" IsEnabled="False"/>
+                <MenuItem Header="비밀번호 변경" Command="{Binding ChangePasswordCommand}"/>
                 <MenuItem Header="로그아웃" Command="{Binding LogoutCommand}"/>
             </MenuItem>
         </Menu>
@@ -175,7 +185,16 @@
                             <DataTemplate><TextBlock Text="{Binding StatusLabel}" Style="{StaticResource StatusText}"/></DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="ID" Binding="{Binding Name}" Width="140" FontWeight="SemiBold"/>
+                    <DataGridTemplateColumn Header="ID" SortMemberPath="Name" Width="140">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding WarningText}" Style="{StaticResource DeviceWarning}" FontSize="11"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
                     <DataGridTextColumn Header="클라이언트" Binding="{Binding CustomerName}" Width="140"/>
                     <DataGridTextColumn Header="IP" Binding="{Binding IpText}" Width="130"/>
                     <DataGridTemplateColumn Header="CPU" SortMemberPath="CpuPercent" Width="100">
@@ -237,6 +256,9 @@
                             <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" Style="{StaticResource StatusText}" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
+
+                        <TextBlock x:Name="WarningDetail" DataContext="{Binding SelectedDevice}" Text="{Binding WarningText}"
+                                   Style="{StaticResource DeviceWarning}" Margin="0,0,0,8"/>
 
                         <!-- one thumbnail per monitor: clicking it connects to that monitor -->
                         <ItemsControl ItemsSource="{Binding Tiles}">

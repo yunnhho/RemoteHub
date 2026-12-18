@@ -218,7 +218,7 @@ public class AdminViewModelTests
     public async Task Audit_FiltersAndPaging()
     {
         var q = AdminViewModel.BuildAuditQuery(new DateTime(2026, 1, 1), new DateTime(2026, 1, 2), "d 1", "admin", "", 100, 100);
-        q.Should().StartWith("api/admin/audit?from=").And.Contain("deviceId=d%201").And.Contain("actor=admin").And.Contain("skip=100&take=100")
+        q.Should().StartWith("api/admin/audit?from=").And.Contain("deviceName=d%201").And.Contain("actor=admin").And.Contain("skip=100&take=100")
             .And.NotContain("action=");
         AdminViewModel.BuildAuditQuery(null, null, "", "", "", 0, 50).Should().Be("api/admin/audit?skip=0&take=50");
 
@@ -235,6 +235,13 @@ public class AdminViewModelTests
     }
 
     [Fact]
+    public void Audit_ShowsDeviceName_OrIdWhenTheDeviceIsGone()
+    {
+        new AuditEntryDto { DeviceId = "g1", DeviceName = "PC-A" }.DeviceText.Should().Be("PC-A");
+        new AuditEntryDto { DeviceId = "g1" }.DeviceText.Should().Be("g1");
+    }
+
+    [Fact]
     public async Task Releases_UploadMultipart_AndEditRollout()
     {
         var (vm, h) = Make(); using var _ = h;
@@ -244,6 +251,7 @@ public class AdminViewModelTests
         var msi = Path.Combine(Path.GetTempPath(), "rh-" + Guid.NewGuid().ToString("N") + ".msi");
         File.WriteAllBytes(msi, new byte[] { 1, 2, 3 });
         h.Dialogs.Files = new[] { msi };
+        vm.ReleaseRollout.Should().Be(10, "a new release starts with a few PCs");
         vm.PickPackageCommand.Execute(null);
         vm.ReleasePackagePath.Should().Be(msi);
 
@@ -254,11 +262,12 @@ public class AdminViewModelTests
         vm.ReleaseRollout = 150;
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         h.Dialogs.Errors.Should().HaveCount(3);
-        vm.ReleaseRollout = 10;
+        vm.ReleaseRollout = 55;
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post);
         h.Http.Bodies[i].Should().Contain("name=version").And.Contain("name=package").And.Contain("name=signature").And.Contain("c2ln").And.Contain("name=rolloutPercent");
         vm.ReleaseVersion.Should().BeEmpty();
+        vm.ReleaseRollout.Should().Be(10, "the next release must not inherit this one's rollout");
 
         await vm.LoadAllAsync();
         vm.SelectedRelease = vm.Releases[0];

@@ -332,6 +332,36 @@ public class MainViewModelTests
     }
 
     [Fact]
+    public async Task ChangePassword_SendsCurrentAndNew()
+    {
+        using var h = new Harness("User");
+        var vm = new MainViewModel(h.Session, h.Dialogs, h.Windows);
+        foreach (var p in new[] { "old-password", "new-password", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
+        await vm.ChangePasswordCommand.ExecuteAsync(null);
+        h.Http.Requests.Single().RequestUri!.AbsolutePath.Should().Be("/api/auth/change-password");
+        h.Http.Bodies.Single().Should().Contain("\"currentPassword\":\"old-password\"").And.Contain("\"newPassword\":\"new-password\"");
+        h.Dialogs.Infos.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ChangePassword_MismatchOrCancel_SendsNothing_AndServerErrorIsShown()
+    {
+        using var h = new Harness("User");
+        var vm = new MainViewModel(h.Session, h.Dialogs, h.Windows);
+        foreach (var p in new[] { "old-password", "new-password", "typo" }) h.Dialogs.Prompts.Enqueue(p);
+        await vm.ChangePasswordCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+        await vm.ChangePasswordCommand.ExecuteAsync(null); // no prompts left = cancelled
+        h.Http.Requests.Should().BeEmpty();
+
+        h.Http.Respond = _ => FakeHandler.Json("""{"error":"invalid_credentials","message":"현재 비밀번호가 올바르지 않습니다."}""", HttpStatusCode.BadRequest);
+        foreach (var p in new[] { "wrong", "new-password", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
+        await vm.ChangePasswordCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Last().Should().Contain("현재 비밀번호");
+        h.Dialogs.Infos.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task AdminMenu_OnlyForAdmins_AndLogoutRaisesEvent()
     {
         var (h, vm) = await MakeAsync();

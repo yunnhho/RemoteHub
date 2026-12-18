@@ -266,6 +266,97 @@ public class RebootWatcherTests
     }
 
     [Fact]
+    public void AgentOffline_WithoutReboot_ReconnectsWhenTheDeviceIsBack()
+    {
+        var w = new RebootWatcher();
+        w.OnSessionEnded(RebootWatcher.AgentOffline, T0).Should().BeTrue();
+        w.IsConnectionLoss.Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0.AddMinutes(6)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Fact]
+    public void PeerDisconnected_ThenOffline_WaitsForTheDevice()
+    {
+        var w = new RebootWatcher();
+        w.OnSessionEnded(RebootWatcher.PeerDisconnected, T0).Should().BeFalse();                    // maybe only a logoff
+        w.OnDeviceStatus(false, false, T0.AddSeconds(20)).Should().Be(RebootStep.WaitingForDevice);
+        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Fact]
+    public void PeerDisconnected_WhileAlreadyOffline_WaitsForTheDevice()
+    {
+        var w = new RebootWatcher();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnSessionEnded(RebootWatcher.PeerDisconnected, T0).Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Fact]
+    public void PeerDisconnected_DeviceStaysOnline_DoesNotReconnect_EvenIfItGoesOfflineMuchLater()
+    {
+        var w = new RebootWatcher();
+        w.OnSessionEnded(RebootWatcher.PeerDisconnected, T0);
+        w.OnDeviceStatus(true, true, T0.AddSeconds(10)).Should().Be(RebootStep.None);
+        w.OnDeviceStatus(false, false, T0.AddMinutes(5)).Should().Be(RebootStep.None);
+        w.OnDeviceStatus(true, true, T0.AddMinutes(6)).Should().Be(RebootStep.None);
+        w.IsExpired(T0.AddMinutes(20)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void PeerDisconnected_AfterTheDeviceAlreadyCameBack_ReconnectsOnTheKnownStatus()
+    {
+        var w = new RebootWatcher();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnDeviceStatus(true, true, T0.AddSeconds(5));                        // a quick agent restart beats the SessionEnd notice
+        w.OnSessionEnded(RebootWatcher.PeerDisconnected, T0.AddSeconds(6)).Should().BeTrue();
+        w.IsDeviceBack(T0.AddSeconds(6)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void AgentOffline_WithoutAnOfflineStatusYet_IsNotBack()
+    {
+        var w = new RebootWatcher();
+        w.OnDeviceStatus(true, true, T0);                                      // stale: the offline push is still on its way
+        w.OnSessionEnded(RebootWatcher.AgentOffline, T0.AddSeconds(30)).Should().BeTrue();
+        w.IsDeviceBack(T0.AddSeconds(30)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Reboot_ManualReconnect_KeepsWaitingForLogon()
+    {
+        var w = new RebootWatcher();
+        w.Arm(T0);
+        w.OnSessionEnded();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnConnected();
+        w.OnSessionEnded(RebootWatcher.NoUserSession, T0.AddMinutes(1)).Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Theory]
+    [InlineData("revoked")]
+    [InlineData("taken_over")]
+    [InlineData("closed")]
+    public void DeliberateEnd_NeverReconnects(string reason)
+    {
+        var w = new RebootWatcher();
+        w.OnSessionEnded(reason, T0).Should().BeFalse();
+        w.OnDeviceStatus(false, false, T0);
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.None);
+    }
+
+    [Fact]
+    public void ConnectionLost_DuringReconnect_WaitsAgain()
+    {
+        var w = new RebootWatcher();
+        w.OnSessionEnded(RebootWatcher.AgentOffline, T0);
+        w.OnDeviceStatus(true, true, T0).Should().Be(RebootStep.Reconnect);
+        w.OnSessionEnded(RebootWatcher.AgentOffline, T0.AddMinutes(1)).Should().BeTrue();
+        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+    }
+
+    [Fact]
     public void NotArmed_NeverReconnects()
     {
         var w = new RebootWatcher();

@@ -1,6 +1,6 @@
 # 배포 전 결정사항과 할 일
 
-기준: 2026-12-17, `main` `a7960ce`. 아직 어디에도 배포하지 않았다. 배포는 담당자가 지시할 때만 한다.
+기준: 2026-12-18. 아직 어디에도 배포하지 않았다. 배포는 담당자가 지시할 때만 한다.
 
 ## 1. 결정할 것
 
@@ -25,16 +25,16 @@
   - 새 개인키는 이 PC 말고 안전한 곳에도 보관한다. 잃어버리면 업데이트를 서명할 수 없다.
 - [ ] **Microsoft 오프라인 설치 파일 준비.** `ndp48-x86-x64-allos-enu.exe`(.NET 4.8), `SQLEXPR*.exe`(SQL Server Express x64)
 - [ ] **설치 exe 다시 만들기.** 서명 키를 바꾼 뒤, 기존 `dist\Server`와 `dist\Agent`를 지우고 실행한다: `pwsh tools/build-setup.ps1 -Prereqs <폴더>`
-  - 지금 `dist`의 exe는 위 두 파일이 빠진 작은 빌드라, .NET 4.8과 SQL Server Express가 이미 있는 PC에서만 쓸 수 있다.
+  - 지금 `dist`는 2026-12-18에 개발용 서명 키로 만든 시험용이다. 위 두 파일은 들어 있다.
 - [ ] **Console 배포 폴더 만들기.** Console은 setup이 없어 폴더째 복사한다.
-- [ ] **PRD "미결정 사항" 정리.** DB 종류(SQL Server), 같은 PC 동시 접속(제어권 가져오기), 장비 대수(50대 이하)는 이미 정했는데 목록에 남아 있다.
 
 ### 장비가 필요한 확인
 
 - [ ] **설치 시험.** Windows 7 SP1 x86·x64, Windows 10, Windows 11, Windows Server에서 설치·업데이트·제거 (자세한 항목: `README.md` "새 버전을 배포하기 전 VM 확인").
-  - 2026-12-17 Hyper-V VM으로 시작했다. 서버 VM과 Windows 11 Agent에서 설치, 재부팅 뒤 자동 재연결, 1.0.1 자동 업데이트, 마우스 제어를 시험했다. 키보드 입력은 확인 중이다.
+  - 2026-12-17 Hyper-V VM으로 시작했다. 서버(Windows Server 2022)와 Windows 11 Agent에서 설치, 재부팅 뒤 자동 재연결, 1.0.1 자동 업데이트, 마우스 제어를 시험했다. 키보드 입력은 확인 중이다.
+  - 2026-12-18 Windows 10 Agent를 더해 서로 다른 서브넷에서 설치·등록, Agent 자동 복구(강제 종료 18초, 멈춤 5분 34초), 꺼진 화면 켜기(Windows 10)를 확인했다.
   - 이 시험에서 찾은 문제 4건은 고쳤다: 연결 중 Agent 서비스가 멈추지 않아 MSI 업데이트 실패(1921), 연결 중 서버 중지 시 30초 뒤 비정상 종료, Console 시각 9시간 오차, 서버 정보 로그가 이벤트 로그에 안 남음.
-  - 남은 것: Windows 11 키보드 입력, Windows 7·10·Server, 모든 OS에서 제거.
+  - 남은 것: Windows 11 키보드 입력, Windows 7 전체, Windows 10 자동 업데이트, 모든 OS에서 제거, 끊긴 원격 화면의 자동 재접속.
 - [ ] **Windows 7 성능 측정.** 실제 현장 PC에서 `RemoteHub.Agent.Helper.exe --bench`. 기준은 10 fps 이상. 끝나면 `--bench` 코드(`Bench.cs`)를 지운다.
 - [ ] **전체화면 확인.** 실제 원격 화면과 모니터 여러 대에서 막대 펼치기와 전체화면 동작
 
@@ -43,11 +43,8 @@
 1. 서버 PC에서 `RemoteHubServerSetup.exe` 실행 → `setup.json`, `console.json` 저장
 2. 관리자 PC의 `%APPDATA%\RemoteHub`에 `console.json`을 넣고 Console 폴더 복사
 3. Console 관리 > 설정에서 **"Agent 보호 비밀번호"** 설정 (Agent를 제거할 때 필요, 현장 설치 전에)
-4. 고객사 등록, 계정별 권한 설정, 등록 코드 발급 (코드 1개에 PC 1대, 발급할 때 장비 이름 입력)
+4. 클라이언트(고객사) 등록, 계정별 권한 설정, 등록 코드 발급 (코드 1개에 PC 1대, 발급할 때 장비 이름 입력)
 5. `dist\Agent`에 `setup.json`을 넣어 폴더째 현장에 전달 → `RemoteHubAgentSetup.exe` 실행
 
 배포 후 주의할 점은 `README.md` "운영 주의"를 본다.
 
-## 4. 급하지 않은 것
-
-- Agent 서비스 테스트가 테스트용 포트 충돌(`HttpListenerException`)로 가끔 실패한다. 제품 동작과 관계없다.
