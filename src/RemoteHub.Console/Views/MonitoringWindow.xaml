@@ -51,7 +51,6 @@
                                 <TextBlock Foreground="White" Margin="6,2" TextTrimming="CharacterEllipsis">
                                     <Run Text="{Binding Device.Name, Mode=OneWay}" FontWeight="Bold"/>
                                     <Run Text="{Binding Device.CustomerName, Mode=OneWay}" Foreground="#AAA"/>
-                                    <Run Text="{Binding Device.SiteName, Mode=OneWay}" Foreground="#AAA"/>
                                     <Run Text="{Binding Device.Line, Mode=OneWay}" Foreground="#AAA"/>
                                 </TextBlock>
                             </DockPanel>

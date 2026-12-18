@@ -1,6 +1,6 @@
 // Dev-only test bed against the local dev server (https://localhost:8443, DB RemoteHub_Dev).
 //  1. Seeds the test Admin "tester" with a fixed password (directly in the dev DB).
-//  2. Creates 3 customers / 5 sites and 20 fake PCs (2 stay offline) that heartbeat and answer thumbnail requests.
+//  2. Creates 3 customers (5 lines) and 20 fake PCs (2 stay offline) that heartbeat and answer thumbnail requests.
 //  3. Enrolls and runs this PC's real Agent (--console) so view/control/files can be tried on a real screen.
 // Fake PC identities are kept in %LOCALAPPDATA%\RemoteHub\devsim\state.json, so reruns reuse the same devices.
 // Args: --reset (forget fake PCs and this PC's agent identity, enroll again)  --no-agent (fake PCs only)
@@ -36,9 +36,9 @@ string[] agentFiles = ["agent.json", "device.dat", "protect.dat", "parts.txt"];
 Directory.CreateDirectory(simDir);
 
 var pcs = new List<FakePc>();
-void AddPcs(string customer, string site, string prefix, int count, params int[] offline)
+void AddPcs(string customer, string line, string prefix, int count, params int[] offline)
 {
-    for (int i = 1; i <= count; i++) pcs.Add(new FakePc(customer, site, $"{prefix}-{i:00}", offline.Contains(i)));
+    for (int i = 1; i <= count; i++) pcs.Add(new FakePc(customer, line, $"{prefix}-{i:00}", offline.Contains(i)));
 }
 AddPcs("한빛정밀", "1공장", "HB-1F", 7);
 AddPcs("한빛정밀", "2공장", "HB-2F", 5, 5);
@@ -62,9 +62,9 @@ try
     await WaitForServerAsync();
     await SeedTesterAsync();
     using var api = await LoginAsync();
-    var sites = await EnsureSitesAsync(api);
-    var state = await EnsureFakePcsAsync(api, sites);
-    if (withAgent) agent = await StartRealAgentAsync(api, sites[("한빛정밀", "1공장")]);
+    var customers = await EnsureCustomersAsync(api);
+    var state = await EnsureFakePcsAsync(api, customers);
+    if (withAgent) agent = await StartRealAgentAsync(api, customers["한빛정밀"]);
 
     var jpegs = RenderScreens();
     var runs = pcs.Where(p => !p.Offline).Select(p => RunFakeAsync(p, state[p.Name], jpegs[p.Name], stop.Token)).ToList();
@@ -128,31 +128,35 @@ async Task<ApiClient> LoginAsync()
     return api;
 }
 
-async Task<Dictionary<(string Customer, string Site), int>> EnsureSitesAsync(ApiClient api)
+async Task<Dictionary<string, int>> EnsureCustomersAsync(ApiClient api)
 {
     var customers = await api.GetAsync<List<NamedItem>>("api/admin/customers");
-    var sites = await api.GetAsync<List<SiteItem>>("api/admin/sites");
-    var result = new Dictionary<(string Customer, string Site), int>();
-    foreach (var (customerName, siteName) in pcs.Select(p => (p.Customer, p.Site)).Distinct())
+    var result = new Dictionary<string, int>();
+    foreach (var name in pcs.Select(p => p.Customer).Distinct())
     {
-        var c = customers.FirstOrDefault(x => x.Name == customerName);
-        if (c is null) customers.Add(c = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = customerName }));
-        var s = sites.FirstOrDefault(x => x.CustomerId == c.Id && x.Name == siteName);
-        if (s is null)
-        {
-            var created = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = siteName });
-            sites.Add(s = new SiteItem { Id = created.Id, CustomerId = c.Id, Name = siteName });
-        }
-        result[(customerName, siteName)] = s.Id;
+        var c = customers.FirstOrDefault(x => x.Name == name)
+            ?? await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name });
+        result[name] = c.Id;
     }
-    Log($"고객사 {result.Keys.Select(k => k.Customer).Distinct().Count()}곳, 현장 {result.Count}곳 준비");
+    Log($"고객사 {result.Count}곳 준비");
     return result;
 }
 
-async Task<string> EnrollCodeAsync(ApiClient api, int siteId) =>
-    (await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId, expiresHours = 1 })).Code!;
+/// <summary>A code for a device named <paramref name="deviceName"/>. A device left with that name by an earlier run (--reset) is deleted first.</summary>
+async Task<string> EnrollCodeAsync(ApiClient api, int customerId, string deviceName)
+{
+    object body = new { customerId, deviceName, expiresHours = 1 };
+    try { return (await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", body)).Code!; }
+    catch (ApiException ex) when (ex.Code == "name_taken")
+    {
+        var old = (await api.GetDevicesAsync()).FirstOrDefault(d => d.Name == deviceName);
+        if (old is null) throw; // an unused code holds the name: wait for it to expire (1 h) or delete it in the admin window
+        await api.SendAsync(HttpMethod.Delete, "api/admin/devices/" + old.Id, null);
+        return (await api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", body)).Code!;
+    }
+}
 
-async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dictionary<(string, string), int> sites)
+async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dictionary<string, int> customers)
 {
     var state = File.Exists(statePath)
         ? JsonSerializer.Deserialize<Dictionary<string, Identity>>(File.ReadAllText(statePath))!
@@ -161,7 +165,7 @@ async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dicti
     foreach (var pc in pcs.Where(p => !state.ContainsKey(p.Name)))
     {
         var fa = new FakeAgent(ServerUrl, pin);
-        var code = await EnrollCodeAsync(api, sites[(pc.Customer, pc.Site)]);
+        var code = await EnrollCodeAsync(api, customers[pc.Customer], pc.Name);
         while (true)
         {
             try { await fa.EnrollAsync(code, pc.Name, Os); break; }
@@ -171,6 +175,7 @@ async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dicti
                 await Task.Delay(15000, stop.Token);
             }
         }
+        await api.SendAsync(HttpMethod.Put, "api/admin/devices/" + fa.DeviceId, new { name = pc.Name, customerId = customers[pc.Customer], line = pc.Line });
         state[pc.Name] = new Identity(fa.DeviceId, fa.DeviceToken);
         File.WriteAllText(statePath, JsonSerializer.Serialize(state));
         enrolled++;
@@ -179,13 +184,13 @@ async Task<Dictionary<string, Identity>> EnsureFakePcsAsync(ApiClient api, Dicti
     return state;
 }
 
-async Task<Process> StartRealAgentAsync(ApiClient api, int siteId)
+async Task<Process> StartRealAgentAsync(ApiClient api, int customerId)
 {
     Directory.CreateDirectory(agentDataDir);
     var enrolled = File.Exists(Path.Combine(agentDataDir, "device.dat"));
     object config = enrolled
         ? new { serverUrl = ServerUrl, certPin = pin }
-        : new { serverUrl = ServerUrl, certPin = pin, enrollCode = await EnrollCodeAsync(api, siteId) };
+        : new { serverUrl = ServerUrl, certPin = pin, enrollCode = await EnrollCodeAsync(api, customerId, RealAgentName) };
     File.WriteAllText(Path.Combine(agentDataDir, "agent.json"), JsonSerializer.Serialize(config));
 
     // Service and Helper side by side, as the MSI installs them (HelperLauncher looks next to the service exe).
@@ -211,7 +216,7 @@ async Task<Process> StartRealAgentAsync(ApiClient api, int siteId)
     proc.Start();
     proc.BeginOutputReadLine();
     proc.BeginErrorReadLine();
-    Log($"이 PC({Environment.MachineName}) 실제 Agent 시작 → 한빛정밀/1공장 ({(enrolled ? "기존 등록으로 접속" : "새로 등록")}), 로그 {Path.Combine(simDir, "agent.log")}");
+    Log($"이 PC({Environment.MachineName}) 실제 Agent 시작 → 한빛정밀/{RealAgentName} ({(enrolled ? "기존 등록으로 접속" : "새로 등록")}), 로그 {Path.Combine(simDir, "agent.log")}");
     return proc;
 }
 
@@ -310,7 +315,7 @@ Dictionary<string, byte[]> RenderScreens()
                 for (int line = 0; line < 6; line++) dc.DrawRectangle(Brushes.Gainsboro, null, new Rect(76, 100 + line * 24, 120 + (line * 47 % 170), 10));
                 dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(32, 32, 32)), null, new Rect(0, 330, 640, 30));
                 dc.DrawText(new FormattedText(pc.Name, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, face, 44, Brushes.White, 1), new Point(410, 120));
-                dc.DrawText(new FormattedText($"{pc.Customer} / {pc.Site}", System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, face, 18, Brushes.White, 1), new Point(410, 180));
+                dc.DrawText(new FormattedText($"{pc.Customer} / {pc.Line}", System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight, face, 18, Brushes.White, 1), new Point(410, 180));
             }
             var bmp = new RenderTargetBitmap(640, 360, 96, 96, PixelFormats.Pbgra32);
             bmp.Render(v);
@@ -347,14 +352,9 @@ static void Log(string s) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {s}");
 partial class Program
 {
     const string Os = "Windows 10 Pro 22H2 (10.0.19045) x64";
+    const string RealAgentName = "개발 PC";
 }
 
-record FakePc(string Customer, string Site, string Name, bool Offline);
+record FakePc(string Customer, string Line, string Name, bool Offline);
 record Identity(string DeviceId, string DeviceToken);
 
-sealed class SiteItem
-{
-    public int Id { get; set; }
-    public int CustomerId { get; set; }
-    public string Name { get; set; } = "";
-}

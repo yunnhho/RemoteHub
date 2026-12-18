@@ -96,10 +96,11 @@
                         <GridViewColumn Header="진행률" Width="220">
                             <GridViewColumn.CellTemplate>
                                 <DataTemplate>
-                                    <Grid Height="16" Width="200">
-                                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent, Mode=OneWay}"/>
-                                        <TextBlock Text="{Binding Percent, StringFormat={}{0:0.#}%}" HorizontalAlignment="Center"/>
-                                    </Grid>
+                                    <!-- number beside the bar: Fluent's bar is a thin line that would strike through text on top of it -->
+                                    <DockPanel Width="200">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Percent, StringFormat={}{0:0.#}%}" Width="48" TextAlignment="Right" VerticalAlignment="Center"/>
+                                        <ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent, Mode=OneWay}" VerticalAlignment="Center"/>
+                                    </DockPanel>
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>

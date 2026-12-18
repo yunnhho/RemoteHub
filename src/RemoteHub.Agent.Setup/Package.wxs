@@ -83,6 +83,14 @@
       </ServiceInstall>
       <!-- ServiceControl is deferred and runs as SYSTEM: required because the service strips Administrators' stop right from its own DACL. -->
       <ServiceControl Id="AgentServiceControl" Name="RemoteHubAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      <!-- Same exe, second service: starts RemoteHubAgent when stopped and restarts it when its alive file goes stale (hung). -->
+      <ServiceInstall Id="WatchdogService" Name="RemoteHubAgentWatchdog" DisplayName="RemoteHub Agent Watchdog" Type="ownProcess" Start="auto" ErrorControl="normal"
+                      Account="LocalSystem" Arguments="--watchdog"
+                      Description="RemoteHub Agent가 멈추거나 중지되면 다시 시작합니다.">
+        <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart"
+                            RestartServiceDelayInSeconds="60" ResetPeriodInDays="1" />
+      </ServiceInstall>
+      <ServiceControl Id="WatchdogServiceControl" Name="RemoteHubAgentWatchdog" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
     </Component>
 
     <!-- ===== agent.json from properties (deferred, SYSTEM). Empty SERVER_URL keeps the existing file (upgrade/repair); non-https SERVER_URL fails the install. ===== -->

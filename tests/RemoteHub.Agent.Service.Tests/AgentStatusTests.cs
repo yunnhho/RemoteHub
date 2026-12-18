@@ -18,6 +18,7 @@ namespace RemoteHub.Agent.Service.Tests
         public void Classify_MapsFailuresToStates()
         {
             Assert.Equal(AgentStatus.InvalidCode, AgentStatus.Classify(new EnrollException(401, "x")));
+            Assert.Equal(AgentStatus.InvalidCode, AgentStatus.Classify(new EnrollException(409, "name taken")));
             Assert.Equal(AgentStatus.Error, AgentStatus.Classify(new EnrollException(429, "x")));
             Assert.Equal(AgentStatus.Revoked, AgentStatus.Classify(new WsHandshakeException(401, "x")));
             Assert.Equal(AgentStatus.HardwareConflict, AgentStatus.Classify(new WsHandshakeException(409, "x")));

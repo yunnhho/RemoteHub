@@ -25,6 +25,8 @@ namespace RemoteHub.Agent.Service
         public string ProtectDat { get { return Path.Combine(BaseDir, "protect.dat"); } }
         /// <summary>Result of the last connection attempt, see <see cref="AgentStatus"/>.</summary>
         public string StatusJson { get { return Path.Combine(BaseDir, "status.json"); } }
+        /// <summary>Touched while the agent loop runs; watched by <see cref="WatchdogService"/>.</summary>
+        public string AliveFile { get { return Path.Combine(BaseDir, "alive"); } }
         public string LogDir { get { return Path.Combine(BaseDir, "logs"); } }
         public string UpdateDir { get { return Path.Combine(BaseDir, "updates"); } }
         /// <summary>Unfinished upload parts, see <see cref="PartRegistry"/>.</summary>

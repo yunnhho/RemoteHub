@@ -8,11 +8,10 @@ using RemoteHub.Server.Security;
 namespace RemoteHub.Server.Api;
 
 public sealed record CustomerRequest(string? Name);
-public sealed record SiteRequest(int CustomerId, string? Name);
-public sealed record DeviceUpdateRequest(string? Name, int SiteId, string? Line);
-public sealed record EnrollCodeRequest(int SiteId, int? ExpiresHours);
+public sealed record DeviceUpdateRequest(string? Name, int CustomerId, string? Line);
+public sealed record EnrollCodeRequest(int CustomerId, string? DeviceName, int? ExpiresHours);
 
-/// <summary>SV-07 / SV-03: customers, sites, devices, enrollment codes. Admin role only.</summary>
+/// <summary>SV-07 / SV-03: customers, devices, enrollment codes. Admin role only.</summary>
 public static class AdminOrgEndpoints
 {
     public static void Map(RouteGroupBuilder admin)
@@ -22,12 +21,6 @@ public static class AdminOrgEndpoints
         admin.MapPost("/customers", CreateCustomerAsync);
         admin.MapPut("/customers/{id:int}", UpdateCustomerAsync);
         admin.MapDelete("/customers/{id:int}", DeleteCustomerAsync);
-
-        admin.MapGet("/sites", async (AppDb db) =>
-            Results.Ok(await db.Sites.OrderBy(s => s.Name).Select(s => new { s.Id, s.CustomerId, s.Name }).ToListAsync()));
-        admin.MapPost("/sites", CreateSiteAsync);
-        admin.MapPut("/sites/{id:int}", UpdateSiteAsync);
-        admin.MapDelete("/sites/{id:int}", DeleteSiteAsync);
 
         admin.MapPut("/devices/{id:guid}", UpdateDeviceAsync);
         admin.MapPost("/devices/{id:guid}/revoke", RevokeDeviceAsync);
@@ -77,49 +70,10 @@ public static class AdminOrgEndpoints
     {
         var c = await db.Customers.FindAsync(id);
         if (c is null) return Api.NotFound();
-        if (await db.Sites.AnyAsync(s => s.CustomerId == id)) return Api.Conflict("has_children", "현장이 남아 있어 삭제할 수 없습니다.");
+        if (await db.Devices.AnyAsync(d => d.CustomerId == id)) return Api.Conflict("has_children", "장비가 남아 있어 삭제할 수 없습니다.");
         db.Customers.Remove(c);
         if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.customer.delete", null, () => new { c.Id, c.Name },
                 () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync()) is { } err)
-            return err;
-        return Results.NoContent();
-    }
-
-    private static async Task<IResult> CreateSiteAsync(SiteRequest req, CurrentAdmin me, AppDb db, Audit audit)
-    {
-        if (!Api.IsValidName(req.Name)) return Api.BadRequest("invalid_name");
-        if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
-        var s = new Site { CustomerId = req.CustomerId, Name = req.Name!.Trim() };
-        db.Sites.Add(s);
-        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.site.create", null, () => new { s.Id, s.CustomerId, s.Name }) is { } err)
-            return err;
-        return Results.Created($"/api/admin/sites/{s.Id}", new { s.Id, s.CustomerId, s.Name });
-    }
-
-    private static async Task<IResult> UpdateSiteAsync(
-        int id, SiteRequest req, CurrentAdmin me, AppDb db, Audit audit, Presence presence, SessionManager sessions)
-    {
-        if (!Api.IsValidName(req.Name)) return Api.BadRequest("invalid_name");
-        var s = await db.Sites.FindAsync(id);
-        if (s is null) return Api.NotFound();
-        if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
-        s.CustomerId = req.CustomerId;
-        s.Name = req.Name!.Trim();
-        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.site.update", null, () => new { s.Id, s.CustomerId, s.Name }) is { } err)
-            return err;
-        foreach (var deviceId in await db.Devices.Where(d => d.SiteId == id).Select(d => d.Id).ToListAsync())
-            presence.UpdatePlacement(deviceId, id, s.CustomerId);
-        await sessions.ReauthorizeAsync();
-        return Results.Ok(new { s.Id, s.CustomerId, s.Name });
-    }
-
-    private static async Task<IResult> DeleteSiteAsync(int id, CurrentAdmin me, AppDb db, Audit audit)
-    {
-        var s = await db.Sites.FindAsync(id);
-        if (s is null) return Api.NotFound();
-        if (await db.Devices.AnyAsync(d => d.SiteId == id)) return Api.Conflict("has_children", "장비가 남아 있어 삭제할 수 없습니다.");
-        db.Sites.Remove(s);
-        if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.site.delete", null, () => new { s.Id, s.Name }) is { } err)
             return err;
         return Results.NoContent();
     }
@@ -130,16 +84,16 @@ public static class AdminOrgEndpoints
         if (!Api.IsValidName(req.Name) || (req.Line?.Length ?? 0) > 100) return Api.BadRequest("invalid_name");
         var d = await db.Devices.FindAsync(id);
         if (d is null) return Api.NotFound();
-        var site = await db.Sites.FindAsync(req.SiteId);
-        if (site is null) return Api.BadRequest("invalid_site");
+        if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
         d.Name = req.Name!.Trim();
-        d.SiteId = site.Id;
+        d.CustomerId = req.CustomerId;
         d.Line = req.Line?.Trim() ?? "";
-        await audit.SaveAuditedAsync(db, me.Login, "admin.device.update", id, () => new { d.Name, d.SiteId, d.Line });
-        presence.UpdatePlacement(id, site.Id, site.CustomerId);
+        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.device.update", id, () => new { d.Name, d.CustomerId, d.Line }) is { } err)
+            return err;
+        presence.UpdatePlacement(id, d.CustomerId);
         await sessions.ReauthorizeAsync();
         notifier.DeviceChanged(id);
-        return Results.Ok(new { d.Id, d.Name, d.SiteId, d.Line });
+        return Results.Ok(new { d.Id, d.Name, d.CustomerId, d.Line });
     }
 
     private static async Task<IResult> RevokeDeviceAsync(
@@ -199,7 +153,7 @@ public static class AdminOrgEndpoints
     private static async Task<IResult> ListEnrollCodesAsync(AppDb db) =>
         Results.Ok(await db.EnrollCodes.OrderByDescending(e => e.CreatedAt).Select(e => new
         {
-            e.Id, e.SiteId, siteName = e.Site!.Name, customerName = e.Site.Customer!.Name,
+            e.Id, e.CustomerId, customerName = e.Customer!.Name, e.DeviceName,
             e.CreatedAt, e.CreatedBy, e.ExpiresAt, e.UsedAt, e.UsedByDeviceId,
         }).ToListAsync());
 
@@ -207,16 +161,23 @@ public static class AdminOrgEndpoints
     {
         var hours = req.ExpiresHours ?? 24;
         if (hours is < 1 or > 720) return Api.BadRequest("invalid_expiry", "유효 시간은 1~720시간입니다.");
-        if (!await db.Sites.AnyAsync(s => s.Id == req.SiteId)) return Api.BadRequest("invalid_site");
-        var code = EnrollCodes.Generate();
+        if (!Api.IsValidName(req.DeviceName)) return Api.BadRequest("invalid_name", "장비 이름을 입력하세요.");
+        if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
+        var name = req.DeviceName!.Trim();
         var now = clock.GetUtcNow();
+        // ponytail: checked, not locked: two admins racing for one name both get a code; the second enrollment then fails with name_taken.
+        if (await db.Devices.AnyAsync(d => d.Name == name)
+            || await db.EnrollCodes.AnyAsync(e => e.DeviceName == name && e.UsedAt == null && e.ExpiresAt > now))
+            return Api.Conflict("name_taken", "이미 쓰이고 있는 장비 이름입니다.");
+        var code = EnrollCodes.Generate();
         var entity = new EnrollCode
         {
-            CodeHash = Tokens.Hash(EnrollCodes.Normalize(code)), SiteId = req.SiteId,
+            CodeHash = Tokens.Hash(EnrollCodes.Normalize(code)), CustomerId = req.CustomerId, DeviceName = name,
             CreatedAt = now, CreatedBy = me.Login, ExpiresAt = now.AddHours(hours),
         };
         db.EnrollCodes.Add(entity);
-        await audit.SaveAuditedAsync(db, me.Login, "admin.enroll_code.create", null, () => new { entity.Id, entity.SiteId, entity.ExpiresAt });
+        await audit.SaveAuditedAsync(db, me.Login, "admin.enroll_code.create", null,
+            () => new { entity.Id, entity.CustomerId, entity.DeviceName, entity.ExpiresAt });
         return Results.Ok(new { entity.Id, code, entity.ExpiresAt });
     }
 

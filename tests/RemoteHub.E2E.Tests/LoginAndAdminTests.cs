@@ -55,44 +55,38 @@ public sealed class LoginAndAdminTests(E2EServer server)
         await vm.RenameCustomerCommand.ExecuteAsync(null);
         cust = vm.Customers.Single(c => c.Name == custRenamed);
 
-        // ---- sites ----
-        var siteName = E2EServer.Unique("site");
-        vm.NewSiteCustomer = cust;
-        vm.NewSiteName = siteName;
-        await vm.AddSiteCommand.ExecuteAsync(null);
-        var site = vm.Sites.Single(s => s.Name == siteName);
-        site.CustomerId.Should().Be(cust.Id);
-        site.CustomerName.Should().Be(custRenamed);
-        vm.SelectedSite = site;
-        dialogs.Prompts.Enqueue(siteName + "-r");
-        await vm.RenameSiteCommand.ExecuteAsync(null);
-        site = vm.Sites.Single(s => s.Name == siteName + "-r");
-        vm.NewSiteCustomer = cust;
-        vm.NewSiteName = siteName + "-2";
-        await vm.AddSiteCommand.ExecuteAsync(null);
-        var site2 = vm.Sites.Single(s => s.Name == siteName + "-2");
+        vm.NewCustomerName = custName + "-2";
+        await vm.AddCustomerCommand.ExecuteAsync(null);
+        var cust2 = vm.Customers.Single(c => c.Name == custName + "-2");
 
         // ---- enroll codes ----
-        vm.CodeSite = site;
+        var deviceName = E2EServer.Unique("dev");
+        vm.CodeCustomer = cust;
+        vm.CodeDeviceName = deviceName;
         vm.CodeExpiresHours = 2;
         await vm.CreateCodeCommand.ExecuteAsync(null);
         vm.IssuedCode.Should().MatchRegex("^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$");
         vm.IssuedCodeNote.Should().Contain("만료: 20");
         await using var agent = new FakeAgent(server.BaseUrl, server.Pin);
         await agent.EnrollAsync(vm.IssuedCode, "PC-ADMIN", "Windows 11"); // exact Agent.Service request
+        vm.CodeDeviceName = deviceName;
         await vm.CreateCodeCommand.ExecuteAsync(null);
-        var codeRows = vm.Codes.Where(c => c.SiteId == site.Id).ToList();
+        dialogs.Errors.Should().ContainSingle("the enrolled device already has that name");
+        dialogs.Errors.Clear();
+        vm.CodeDeviceName = deviceName + "-2";
+        await vm.CreateCodeCommand.ExecuteAsync(null);
+        var codeRows = vm.Codes.Where(c => c.CustomerId == cust.Id).ToList();
         codeRows.Should().HaveCount(2);
-        codeRows.Should().OnlyContain(c => c.Id > 0 && c.SiteName == site.Name && c.ExpiresAt > DateTimeOffset.UtcNow);
+        codeRows.Should().OnlyContain(c => c.Id > 0 && c.CustomerName == custRenamed && c.ExpiresAt > DateTimeOffset.UtcNow);
         codeRows.Count(c => c.Used).Should().Be(1, "the consumed code must show as used");
         vm.SelectedCode = codeRows.Single(c => !c.Used);
         await vm.DeleteCodeCommand.ExecuteAsync(null);
-        vm.Codes.Where(c => c.SiteId == site.Id).Should().ContainSingle().Which.Used.Should().BeTrue();
+        vm.Codes.Where(c => c.CustomerId == cust.Id).Should().ContainSingle().Which.Used.Should().BeTrue();
 
         // ---- device ----
         await vm.RefreshDevicesCommand.ExecuteAsync(null);
         var dev = vm.Devices.Single(d => d.Id == agent.DeviceId);
-        dev.SiteId.Should().Be(site.Id);
+        dev.Name.Should().Be(deviceName, "the name on the code, not the PC name");
         dev.CustomerName.Should().Be(custRenamed);
         vm.SelectedDevice = dev;
         dialogs.Prompts.Enqueue("PC-RENAMED");
@@ -101,10 +95,10 @@ public sealed class LoginAndAdminTests(E2EServer server)
         dialogs.Prompts.Enqueue("LINE-1");
         await vm.SetDeviceLineCommand.ExecuteAsync(null);
         vm.SelectedDevice = vm.Devices.Single(d => d.Id == agent.DeviceId);
-        vm.DeviceTargetSite = site2;
+        vm.DeviceTargetCustomer = cust2;
         await vm.MoveDeviceCommand.ExecuteAsync(null);
         dev = vm.Devices.Single(d => d.Id == agent.DeviceId);
-        (dev.Name, dev.Line, dev.SiteId).Should().Be(("PC-RENAMED", "LINE-1", site2.Id));
+        (dev.Name, dev.Line, dev.CustomerId).Should().Be(("PC-RENAMED", "LINE-1", cust2.Id));
         vm.SelectedDevice = dev;
         await vm.RevokeDeviceCommand.ExecuteAsync(null);
         vm.Devices.Single(d => d.Id == agent.DeviceId).Revoked.Should().BeTrue();
@@ -212,11 +206,9 @@ public sealed class LoginAndAdminTests(E2EServer server)
         await vm.SearchAuditCommand.ExecuteAsync(null);
         vm.Audit.Should().BeEmpty();
 
-        // ---- delete site / customer ----
-        vm.SelectedSite = vm.Sites.Single(s => s.Id == site2.Id);
-        await vm.DeleteSiteCommand.ExecuteAsync(null);
-        vm.SelectedSite = vm.Sites.Single(s => s.Id == site.Id);
-        await vm.DeleteSiteCommand.ExecuteAsync(null);
+        // ---- delete customers ----
+        vm.SelectedCustomer = vm.Customers.Single(c => c.Id == cust2.Id);
+        await vm.DeleteCustomerCommand.ExecuteAsync(null);
         vm.SelectedCustomer = vm.Customers.Single(c => c.Id == cust.Id);
         await vm.DeleteCustomerCommand.ExecuteAsync(null);
         vm.Customers.Should().NotContain(c => c.Id == cust.Id);
@@ -229,9 +221,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
     {
         using var api = server.Api();
         var c = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = E2EServer.Unique("tc") });
-        var s = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = E2EServer.Unique("ts") });
-        s.CustomerId.Should().Be(c.Id);
         var tree = await api.GetTreeAsync();
-        tree.Single(x => x.Id == c.Id).Sites.Single().Id.Should().Be(s.Id);
+        tree.Single(x => x.Id == c.Id).Lines.Should().BeEmpty();
     }
 }

@@ -12,7 +12,7 @@ public sealed record UpdateUserRequest(string? Role, bool Disabled);
 public sealed record ResetPasswordRequest(string? NewPassword);
 public sealed record PermissionDto(string Scope, int ScopeId, string Level);
 
-/// <summary>SV-07 / SV-02: admin accounts and their customer/site permissions. Admin role only.</summary>
+/// <summary>SV-07 / SV-02: admin accounts and their customer permissions. Admin role only.</summary>
 public static partial class AdminUserEndpoints
 {
     [GeneratedRegex("^[A-Za-z0-9._@-]{2,100}$")]
@@ -65,6 +65,8 @@ public static partial class AdminUserEndpoints
         if (id == me.Id) return Api.BadRequest("cannot_modify_self", "자기 계정의 역할·사용 여부는 바꿀 수 없습니다.");
         var u = await db.AdminUsers.Include(x => x.Permissions).FirstOrDefaultAsync(x => x.Id == id);
         if (u is null) return Api.NotFound();
+        // An Admin holds no grants. Cleared on every role change, so grants left from before do not come back with a later demotion.
+        if (u.Role != req.Role) u.Permissions.Clear();
         u.Role = req.Role!;
         u.Disabled = req.Disabled;
         await audit.SaveAuditedAsync(db, me.Login, "admin.user.update", null, () => new { u.Id, u.Login, u.Role, u.Disabled });
@@ -100,6 +102,7 @@ public static partial class AdminUserEndpoints
         if (req is null || req.Count > 1000) return Api.BadRequest("invalid_request");
         var u = await db.AdminUsers.Include(x => x.Permissions).FirstOrDefaultAsync(x => x.Id == id);
         if (u is null) return Api.NotFound();
+        if (u.Role == Roles.Admin) return Api.Conflict("admin_has_all", "Admin 계정은 모든 클라이언트를 제어할 수 있어 권한을 따로 설정할 수 없습니다.");
         var grants = req.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)).Distinct().ToList();
         if (!grants.All(Rbac.IsValidGrant)) return Api.BadRequest("invalid_permission");
         var customerIds = grants.Select(g => g.ScopeId).Distinct().ToList();

@@ -17,5 +17,6 @@
     <ProjectReference Include="..\..\src\RemoteHub.Agent.Service\RemoteHub.Agent.Service.csproj" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Security" />
+    <Reference Include="System.ServiceProcess" />
   </ItemGroup>
 </Project>

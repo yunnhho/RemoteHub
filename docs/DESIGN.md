@@ -54,20 +54,19 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | POST | `/api/auth/login` | `{login,password}` → `{token, login, role}` |
 | POST | `/api/auth/logout` | 토큰 폐기 + 그 토큰으로 연 원격 세션 종료(`SessionEnd{reason:"revoked"}`) |
 | POST | `/api/auth/change-password` | `{currentPassword,newPassword}`. 성공 시 현재 토큰을 뺀 그 사용자의 다른 토큰 전부 폐기 + 그 토큰들의 원격 세션 종료(`revoked`) |
-| GET | `/api/tree` | `[{id,name,sites:[{id,name,lines:[string]}]}]` 권한 범위만 |
+| GET | `/api/tree` | `[{id,name,lines:[string]}]` 권한 범위만 |
 | GET | `/api/devices` | `[DeviceDto]` 권한 범위만, 실시간 상태 포함 |
 | GET | `/api/devices/{id}` | `DeviceDto` |
 | GET | `/api/me` | `{login, role, permissions:[{scope,scopeId,level}]}` |
 
-`DeviceDto = {id, name, siteId, siteName, customerId, customerName, line, os, agentVersion, online, lastSeen, cpuPercent, memTotalBytes, memUsedBytes, disks:[{name,totalBytes,freeBytes}], loggedInUser, ipAddresses:[], monitors:[{index,name,x,y,width,height,primary}], activeSessions:[], revoked, permission:"control"|"view"}`
+`DeviceDto = {id, name, customerId, customerName, line, os, agentVersion, online, lastSeen, cpuPercent, memTotalBytes, memUsedBytes, disks:[{name,totalBytes,freeBytes}], loggedInUser, ipAddresses:[], monitors:[{index,name,x,y,width,height,primary}], activeSessions:[], revoked, permission:"control"|"view"}`
 
 관리 (role = `Admin`만):
 
 | 메서드 | 경로 |
 | --- | --- |
 | GET/POST/PUT/DELETE | `/api/admin/customers[/{id}]` `{name}` |
-| GET/POST/PUT/DELETE | `/api/admin/sites[/{id}]` `{customerId,name}` |
-| PUT | `/api/admin/devices/{id}` `{name,siteId,line}` |
+| PUT | `/api/admin/devices/{id}` `{name,customerId,line}` (name은 전체 장비에서 유일, 겹치면 409 `name_taken`) |
 | POST | `/api/admin/devices/{id}/revoke` (토큰 폐기 + 연결 끊기) |
 | POST | `/api/admin/devices/{id}/reset-hardware` (고정된 하드웨어 식별값 삭제 + 복제 경고 해제 → 다음 접속 PC가 새로 고정. 204) |
 | DELETE | `/api/admin/devices/{id}` |
@@ -75,8 +74,8 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | PUT | `/api/admin/users/{id}` `{role,disabled}` |
 | POST | `/api/admin/users/{id}/reset-password` `{newPassword}` |
 | POST | `/api/admin/users/{id}/unlock` |
-| GET/PUT | `/api/admin/users/{id}/permissions` `[{scope:"customer"\|"site",scopeId,level:"control"\|"view"}]` |
-| GET/POST | `/api/admin/enroll-codes` POST `{siteId, expiresHours}` → `{code, expiresAt}` (평문은 이때만) |
+| GET/PUT | `/api/admin/users/{id}/permissions` `[{scope:"customer",scopeId,level:"control"\|"view"}]` (Admin 계정은 PUT 409 `admin_has_all`, 역할이 바뀌면 기존 권한 삭제) |
+| GET/POST | `/api/admin/enroll-codes` POST `{customerId, deviceName, expiresHours}` → `{code, expiresAt}` (평문은 이때만). 이 코드로 등록한 PC의 이름 = deviceName (PC 이름 아님). 장비나 미사용 코드가 이미 쓰는 이름이면 409 `name_taken` |
 | DELETE | `/api/admin/enroll-codes/{id}` |
 | GET | `/api/admin/audit?from&to&deviceId&actor&action&skip&take` (take ≤ 500) |
 | GET/POST | `/api/admin/releases` POST multipart `version, package(msi), signature(b64), rolloutPercent` |
@@ -88,11 +87,10 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 ### JSON 응답 형태 (관리 API, E2E 테스트로 확정)
 
 - 오류: 항상 `{ "error": "<code>", "message": "..." }`. 주요 code: 401 `unauthorized`·`invalid_credentials` (잠긴 계정의 로그인도 `invalid_credentials`로 응답 — 계정 존재 여부 노출 방지. 잠금은 감사 `auth.locked`와 `GET /api/admin/users`의 `locked`로 확인), 403 `forbidden`, 400 `weak_password`(10자 미만)·`invalid_*`, 404 `not_found`, 409 `name_taken`·`login_taken`·`has_children`·`version_exists`.
-- id 타입: customer·site·user·enrollCode·release·audit = 정수, device·session = GUID 문자열. (Console은 모두 문자열로 보관하고 숫자처럼 보이는 id는 요청 본문에 숫자로 보냄. 서버는 웹 기본값이라 `"5"`도 수용)
+- id 타입: customer·user·enrollCode·release·audit = 정수, device·session = GUID 문자열. (Console은 모두 문자열로 보관하고 숫자처럼 보이는 id는 요청 본문에 숫자로 보냄. 서버는 웹 기본값이라 `"5"`도 수용)
 - `GET /api/admin/customers` → `[{id,name}]`, POST(201)/PUT → `{id,name}`
-- `GET /api/admin/sites` → `[{id,customerId,name}]`, POST(201)/PUT → 같은 형태
-- `PUT /api/admin/devices/{id}` → `{id,name,siteId,line}`, revoke/DELETE → 204
-- `GET /api/admin/enroll-codes` → `[{id,siteId,siteName,customerName,createdAt,createdBy,expiresAt,usedAt,usedByDeviceId}]` (사용 여부 = `usedAt != null`), POST → `{id,code,expiresAt}` (code 형식 `XXXX-XXXX-XXXX`)
+- `PUT /api/admin/devices/{id}` → `{id,name,customerId,line}`, revoke/DELETE → 204
+- `GET /api/admin/enroll-codes` → `[{id,customerId,customerName,deviceName,createdAt,createdBy,expiresAt,usedAt,usedByDeviceId}]` (사용 여부 = `usedAt != null`), POST → `{id,code,expiresAt}` (code 형식 `XXXX-XXXX-XXXX`)
 - `GET /api/admin/users` → `[{id,login,role,disabled,locked,lockedUntil,createdAt}]`, POST(201) → `{id,login,role}`, PUT → `{id,login,role,disabled}`, reset-password/unlock → 204
 - `GET/PUT /api/admin/users/{id}/permissions` → `[{scope,scopeId,level}]`
 - `GET /api/admin/audit` → `[{id,at,actor,deviceId,action,detail}]` (`detail`은 JSON 문자열). `from` 포함, `to` 미포함(`at < to`) — Console은 종료일 다음날 0시(로컬)를 `to`로 보내 종료일을 포함시킴. `action`이 `*`로 끝나면 접두사 검색.
@@ -143,7 +141,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
    - 장비 오프라인: Agent 제어 연결이 끊긴 채 30초(heartbeat timeout)가 지나면 그 장비의 모든 세션을 `agent_offline`으로 종료(짧은 재연결은 세션 유지).
    - 감사 실패: `session.start`를 못 쓰면 세션을 열지 않고 `audit_unavailable`.
 7. Helper: 시작 시 `MonitorList`, 이후 `Frame`. 커서는 프레임에 그려 넣음(별도 메시지 없음). 첫 프레임과 `request_key_frame`/모니터 전환 시 key frame.
-8. 권한 회수: 권한·역할 변경, 사용자 비활성화, 장비의 현장 이동, 현장의 고객사 이동 직후 서버가 진행 중인 세션을 다시 판정해 더 이상 허용되지 않는 세션(FILE 포함)을 `revoked`로 종료. 세션을 연 관리자 토큰이 로그아웃·비밀번호 변경·만료(Console 없이 10분 미사용)로 무효가 되면 5초 주기 정리에서 `revoked`로 종료(만료도 `timeout`이 아닌 `revoked`).
+8. 권한 회수: 권한·역할 변경, 사용자 비활성화, 장비의 고객사 이동 직후 서버가 진행 중인 세션을 다시 판정해 더 이상 허용되지 않는 세션(FILE 포함)을 `revoked`로 종료. 세션을 연 관리자 토큰이 로그아웃·비밀번호 변경·만료(Console 없이 10분 미사용)로 무효가 되면 5초 주기 정리에서 `revoked`로 종료(만료도 `timeout`이 아닌 `revoked`).
 
 ### 특수키·전원 (CO-04, CO-06)
 - Win, Alt+Tab 등은 Console이 `KeyEvent` 시퀀스로 보냄. Ctrl+Alt+Del은 Control `SasRequest` → 서버(control 권한 검사, 감사 `device.sas`) → Agent 서비스가 `SendSAS(FALSE)` (설치 시 `SoftwareSASGeneration=1` 정책 레지스트리 설정).
@@ -155,7 +153,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 ### 썸네일 (CO-02)
 Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급해 Agent에 전달 → 서비스가 Helper를 `--thumbnails --server --pin --token --request <id> --max-width <n> --proxy <url|"">`로 실행(썸네일 Helper는 동시에 1개만: 실행 중이면 새 요청은 로그만 남기고 버림 → 서버 20초 timeout) → Helper가 모니터별 JPEG를 `/api/agent/thumbnails`로 POST → 서버가 요청한 Console에 `ThumbnailResult` push. 20초 안에 안 오면 서버가 error로 응답. 장비당 진행 중인 Agent 요청은 1개뿐: 그 사이 들어온 요청(다른 Console 포함)은 Agent로 보내지 않고 같은 결과를 각자의 `request_id`로 받음(`max_width`는 첫 요청 값).
 
-**고객사별 모니터링 화면** (Console 메뉴 보기 > 고객사별 모니터링): 고객사 하나의 PC를 현장·라인·이름 순으로 3x3(9대) 페이지로 나눠 주 모니터 썸네일을 띄움. 위 썸네일 요청을 그대로 쓰며(서버 변경 없음, 스트림 세션·감사 행 없음) **보이는 페이지의 온라인 PC만** 갱신 주기(10/30/60초, 기본 30초)마다 요청하고 `max_width=640`. 자동 넘김(15/30/60초, 기본 꺼짐)을 켜면 페이지를 순환하며 넘어갈 때마다 그 페이지를 바로 갱신. 지난 썸네일은 Console 메모리에 남겨 페이지를 다시 열 때 먼저 보여 주고, 요청 실패 시에도 마지막 화면 유지 + 타일 아래 오류 표시. PC당 요청은 한 번에 1개(응답 대기 중이면 건너뜀), 페이지를 떠나면 그 페이지 요청은 취소. 장비 목록이 다시 불러와져도 고객사·페이지 유지(다시 요청하지 않음), 새로 보이거나 다시 켜진 PC는 다음 1초 틱에 요청. 오프라인 PC는 자리를 지킨 채 "오프라인" 표시, 타일 더블클릭 = 주 모니터 보기 접속. 현장 PC 부하: 갱신 1회 = Helper 1회 실행(약 2~3초)이므로 30초 주기면 PC당 분당 2회.
+**고객사별 모니터링 화면** (Console 메뉴 보기 > 고객사별 모니터링): 고객사 하나의 PC를 라인·이름 순으로 3x3(9대) 페이지로 나눠 주 모니터 썸네일을 띄움. 위 썸네일 요청을 그대로 쓰며(서버 변경 없음, 스트림 세션·감사 행 없음) **보이는 페이지의 온라인 PC만** 갱신 주기(10/30/60초, 기본 30초)마다 요청하고 `max_width=640`. 자동 넘김(15/30/60초, 기본 꺼짐)을 켜면 페이지를 순환하며 넘어갈 때마다 그 페이지를 바로 갱신. 지난 썸네일은 Console 메모리에 남겨 페이지를 다시 열 때 먼저 보여 주고, 요청 실패 시에도 마지막 화면 유지 + 타일 아래 오류 표시. PC당 요청은 한 번에 1개(응답 대기 중이면 건너뜀), 페이지를 떠나면 그 페이지 요청은 취소. 장비 목록이 다시 불러와져도 고객사·페이지 유지(다시 요청하지 않음), 새로 보이거나 다시 켜진 PC는 다음 1초 틱에 요청. 오프라인 PC는 자리를 지킨 채 "오프라인" 표시, 타일 더블클릭 = 주 모니터 보기 접속. 현장 PC 부하: 갱신 1회 = Helper 1회 실행(약 2~3초)이므로 30초 주기면 PC당 분당 2회.
 
 ### 파일 (FT-01, FT-02, SV-06)
 - `SessionRequest{kind=FILE, mode=CONTROL}` (control 권한 필요) → Agent 서비스가 직접 `/ws/relay`에 Session 토큰으로 연결 (서비스 = SYSTEM 권한으로 파일 처리).
@@ -200,7 +198,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 접속 IP: 요청 처리 중 쓰는 감사 행에는 detail `ip`를 기록. 리버스 프록시 뒤라면 `RemoteHub:KnownProxies`에 프록시 IP를 넣어야 그 프록시의 `X-Forwarded-For`만 신뢰(rate limit·감사 IP가 실제 클라이언트). 비워 두면(기본) forwarded 헤더 무시.
 - 권한 수준 `control` = 그 PC의 SYSTEM 권한과 같음(파일 쓰기·전원·Ctrl+Alt+Del). 수준 구분은 유지하고 Console 권한 화면에 경고 표시.
 - 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
-- 권한 판정: Admin → control. 아니면 Permission 중 장비의 site 또는 customer에 해당하는 최고 level. 없으면 접근 불가(목록에서도 숨김).
+- 권한 판정: Admin → control. 아니면 Permission 중 장비의 customer에 해당하는 최고 level. 없으면 접근 불가(목록에서도 숨김).
 - 비밀값: `ConnectionStrings__Db`, `Kestrel__Certificates__Default__Path/Password`, `RemoteHub__BootstrapAdminPassword` 등 환경 변수/user-secrets.
 - 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성.
 
@@ -232,3 +230,4 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - `%ProgramData%\RemoteHub\logs\`: 일자별 로그, 7일 보관
 - 설치 경로 `%ProgramFiles%\RemoteHub Agent\` (x86 OS는 x86 MSI)
 - 서비스 이름 `RemoteHubAgent`, LocalSystem, 자동 시작, 실패 시 재시작
+- 감시 서비스 `RemoteHubAgentWatchdog` (같은 exe `--watchdog`, LocalSystem, 자동 시작): 30초마다 `RemoteHubAgent`를 확인해 중지돼 있으면 시작, 실행 중인데 `%ProgramData%\RemoteHub\alive`가 5분 넘게 갱신되지 않으면(멈춤) 프로세스를 강제 종료하고 다시 시작. Agent는 하트비트(10초)와 재접속 시도(최대 60초 간격)마다 이 파일을 갱신하므로 네트워크 단절만으로는 재시작하지 않음(Agent가 스스로 재접속). 프로세스 시작 후 5분은 판정 유예, MSI 설치 중(`Global\_MSIExecute`)이나 `upgrade.pending` 30분 이내면 아무것도 안 함. 동작은 Windows 이벤트 로그(Application, 원본 RemoteHubAgentWatchdog)에 기록

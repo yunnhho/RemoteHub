@@ -185,6 +185,9 @@ namespace RemoteHub.Server.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
                     b.Property<string>("HardwareId")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
@@ -219,9 +222,6 @@ namespace RemoteHub.Server.Data.Migrations
                     b.Property<bool>("Revoked")
                         .HasColumnType("bit");
 
-                    b.Property<int>("SiteId")
-                        .HasColumnType("int");
-
                     b.Property<string>("TokenHash")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -229,7 +229,10 @@ namespace RemoteHub.Server.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("SiteId");
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
 
                     b.HasIndex("TokenHash");
 
@@ -257,11 +260,16 @@ namespace RemoteHub.Server.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("DeviceName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<DateTimeOffset>("ExpiresAt")
                         .HasColumnType("datetimeoffset");
-
-                    b.Property<int>("SiteId")
-                        .HasColumnType("int");
 
                     b.Property<DateTimeOffset?>("UsedAt")
                         .HasColumnType("datetimeoffset");
@@ -274,7 +282,7 @@ namespace RemoteHub.Server.Data.Migrations
                     b.HasIndex("CodeHash")
                         .IsUnique();
 
-                    b.HasIndex("SiteId");
+                    b.HasIndex("CustomerId");
 
                     b.ToTable("EnrollCodes");
                 });
@@ -367,50 +375,26 @@ namespace RemoteHub.Server.Data.Migrations
                     b.ToTable("Settings");
                 });
 
-            modelBuilder.Entity("RemoteHub.Server.Data.Site", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("int");
-
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
-
-                    b.Property<int>("CustomerId")
-                        .HasColumnType("int");
-
-                    b.Property<string>("Name")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("CustomerId", "Name")
-                        .IsUnique();
-
-                    b.ToTable("Sites");
-                });
-
             modelBuilder.Entity("RemoteHub.Server.Data.Device", b =>
                 {
-                    b.HasOne("RemoteHub.Server.Data.Site", "Site")
+                    b.HasOne("RemoteHub.Server.Data.Customer", "Customer")
                         .WithMany()
-                        .HasForeignKey("SiteId")
+                        .HasForeignKey("CustomerId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
-                    b.Navigation("Site");
+                    b.Navigation("Customer");
                 });
 
             modelBuilder.Entity("RemoteHub.Server.Data.EnrollCode", b =>
                 {
-                    b.HasOne("RemoteHub.Server.Data.Site", "Site")
+                    b.HasOne("RemoteHub.Server.Data.Customer", "Customer")
                         .WithMany()
-                        .HasForeignKey("SiteId")
+                        .HasForeignKey("CustomerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.Navigation("Site");
+                    b.Navigation("Customer");
                 });
 
             modelBuilder.Entity("RemoteHub.Server.Data.Permission", b =>
@@ -422,25 +406,9 @@ namespace RemoteHub.Server.Data.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("RemoteHub.Server.Data.Site", b =>
-                {
-                    b.HasOne("RemoteHub.Server.Data.Customer", "Customer")
-                        .WithMany("Sites")
-                        .HasForeignKey("CustomerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Customer");
-                });
-
             modelBuilder.Entity("RemoteHub.Server.Data.AdminUser", b =>
                 {
                     b.Navigation("Permissions");
-                });
-
-            modelBuilder.Entity("RemoteHub.Server.Data.Customer", b =>
-                {
-                    b.Navigation("Sites");
                 });
 #pragma warning restore 612, 618
         }

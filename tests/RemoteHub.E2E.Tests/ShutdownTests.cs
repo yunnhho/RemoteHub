@@ -19,8 +19,7 @@ public sealed class ShutdownTests
         {
             using var session = server.Session();
             var c = await session.Api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = "c" });
-            var s = await session.Api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/sites", new { customerId = c.Id, name = "s" });
-            var code = await session.Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { siteId = s.Id, expiresHours = 1 });
+            var code = await session.Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes", new { customerId = c.Id, deviceName = "PC", expiresHours = 1 });
             await using var agent = new FakeAgent(server.BaseUrl, server.Pin);
             await agent.EnrollAsync(code.Code!, "PC", "Windows 10 Pro");
             await agent.ConnectAsync();

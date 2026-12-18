@@ -6,7 +6,6 @@ namespace RemoteHub.Server.Realtime;
 public sealed class DeviceState(Guid id)
 {
     public Guid Id { get; } = id;
-    public int SiteId { get; set; }
     public int CustomerId { get; set; }
     public WsConn? Agent { get; set; }
     public bool Online { get; set; }
@@ -41,14 +40,13 @@ public sealed class Presence(TimeProvider clock)
     public int OnlineCount => _devices.Values.Count(d => d.Online);
 
     /// <summary>Registers a new agent connection. Returns the previous connection (to be closed), if any.</summary>
-    public WsConn? Connect(Guid id, int siteId, int customerId, WsConn conn)
+    public WsConn? Connect(Guid id, int customerId, WsConn conn)
     {
         var s = _devices.GetOrAdd(id, i => new DeviceState(i));
         lock (s)
         {
             var old = s.Agent;
             s.Agent = conn;
-            s.SiteId = siteId;
             s.CustomerId = customerId;
             s.Online = true;
             s.LastSeen = clock.GetUtcNow();
@@ -102,14 +100,10 @@ public sealed class Presence(TimeProvider clock)
         a.LoggedInUser == b.LoggedInUser && a.Os == b.Os && a.AgentVersion == b.AgentVersion && a.MachineName == b.MachineName
         && a.Monitors.Equals(b.Monitors) && a.IpAddresses.Equals(b.IpAddresses);
 
-    public void UpdatePlacement(Guid id, int siteId, int customerId)
+    public void UpdatePlacement(Guid id, int customerId)
     {
         if (!_devices.TryGetValue(id, out var s)) return;
-        lock (s)
-        {
-            s.SiteId = siteId;
-            s.CustomerId = customerId;
-        }
+        lock (s) s.CustomerId = customerId;
     }
 
     /// <summary>Marks devices without a heartbeat for 30 s offline and aborts their sockets. Returns them.</summary>
@@ -152,12 +146,11 @@ public sealed class Presence(TimeProvider clock)
     public void Forget(Guid id) => _devices.TryRemove(id, out _);
 
     /// <summary>Flags a refused clone. True when it should be audited (at most once per hour per device: clones retry every minute).</summary>
-    public bool MarkHardwareConflict(Guid id, int siteId, int customerId)
+    public bool MarkHardwareConflict(Guid id, int customerId)
     {
         var s = _devices.GetOrAdd(id, i => new DeviceState(i));
         lock (s)
         {
-            s.SiteId = siteId;
             s.CustomerId = customerId;
             s.HardwareConflict = true;
             var now = clock.GetUtcNow();
