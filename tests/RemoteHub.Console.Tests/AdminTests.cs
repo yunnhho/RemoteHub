@@ -1,4 +1,5 @@
 using System.Net;
+using RemoteHub.Console.Logic;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 using RemoteHub.Console.ViewModels;
@@ -17,10 +18,11 @@ public class AdminViewModelTests
                 "/api/admin/customers" => FakeHandler.Json("""[{"id":1,"name":"ACME"}]"""),
                 "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC","customerId":1,"permission":"control"}]"""),
                 "/api/admin/users" => FakeHandler.Json("""[{"id":5,"login":"kim","role":"User"}]"""),
-                "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"customer","scopeId":1,"level":"view"}]"""),
+                "/api/admin/users/5/permissions" => FakeHandler.Json("""[{"scope":"customer","scopeId":1,"level":"control"}]"""),
                 "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"customerId":1,"customerName":"ACME","deviceName":"PC"}]"""),
                 "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","deviceId":null,"action":"session.start","detail":"x"}]"""),
-                "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
+                "/api/admin/audit/count" => FakeHandler.Json("""{"total":1234}"""),
+                "/api/admin/releases" => FakeHandler.Json("""[{"id":1,"version":"0.9.0","rolloutPercent":100},{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
                 _ => new HttpResponseMessage(HttpStatusCode.OK),
             }
             : r.RequestUri!.AbsolutePath == "/api/admin/enroll-codes"
@@ -41,8 +43,8 @@ public class AdminViewModelTests
         vm.Devices.Should().ContainSingle();
         vm.Users.Should().ContainSingle();
         vm.Codes.Should().ContainSingle();
-        vm.Releases.Single().RolloutPercent.Should().Be(50);
-        vm.Audit.Single().Action.Should().Be("session.start");
+        vm.Releases.Select(r => (r.RolloutPercent, r.IsLatest)).Should().Equal((100, false), (50, true));
+        vm.Audit.Single().ActionText.Should().Be("원격 접속 시작");
         vm.Audit.Single().Detail.Should().Be("x");
         vm.Audit.Single().At.Should().NotBeNull();
         vm.IsBusy.Should().BeFalse();
@@ -90,7 +92,7 @@ public class AdminViewModelTests
     }
 
     [Fact]
-    public async Task Customers_AddRenameDelete()
+    public async Task Groups_AddRenameDelete()
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.AddCustomerCommand.ExecuteAsync(null);
@@ -114,7 +116,7 @@ public class AdminViewModelTests
     }
 
     [Fact]
-    public async Task Devices_RenameLineMoveRevokeDelete()
+    public async Task Devices_RenameRevokeDelete()
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
@@ -124,14 +126,8 @@ public class AdminViewModelTests
         vm.SelectedDevice = vm.Devices[0];
         h.Dialogs.Prompts.Enqueue("PC2");
         await vm.RenameDeviceCommand.ExecuteAsync(null);
-        h.Dialogs.Prompts.Enqueue("L3");
-        await vm.SetDeviceLineCommand.ExecuteAsync(null);
-        vm.DeviceTargetCustomer = vm.Customers[0];
-        await vm.MoveDeviceCommand.ExecuteAsync(null);
         var puts = h.Http.Requests.Select((r, i) => (r, i)).Where(x => x.r.Method == HttpMethod.Put).Select(x => h.Http.Bodies[x.i]).ToList();
-        puts.Should().HaveCount(3);
-        puts[0].Should().Contain("PC2").And.Contain("\"customerId\":1");
-        puts[1].Should().Contain("L3");
+        puts.Should().ContainSingle().Which.Should().Contain("PC2").And.Contain("\"customerId\":1");
 
         await vm.RevokeDeviceCommand.ExecuteAsync(null);
         h.Http.Requests.Should().Contain(r => r.RequestUri!.AbsolutePath == "/api/admin/devices/d1/revoke");
@@ -140,6 +136,37 @@ public class AdminViewModelTests
         await vm.DeleteDeviceCommand.ExecuteAsync(null);
         h.Http.Requests.Should().Contain(r => r.Method == HttpMethod.Delete && r.RequestUri!.AbsolutePath == "/api/admin/devices/d1");
         vm.RefreshDevicesCommand.Execute(null);
+    }
+
+    [Fact]
+    public async Task Groups_PickedInTheList_AreSentOnSave_AndSurviveAReload()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.GroupChoices.Select(g => g.Name).Should().Equal("그룹 없음", "ACME");
+        vm.SaveGroupsCommand.CanExecute(null).Should().BeFalse("nothing changed");
+
+        vm.EditGroup(vm.Devices[0], 0);
+        vm.SaveGroupsCommand.CanExecute(null).Should().BeTrue();
+        vm.EditGroup(vm.Devices[0], 1);
+        vm.SaveGroupsCommand.CanExecute(null).Should().BeFalse("back to the saved group");
+
+        vm.EditGroup(vm.Devices[0], 0);
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", Online = true }); // live reload of the list
+        vm.Devices[0].GroupId.Should().Be(0, "a picked group is not lost");
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+
+        var respond = h.Http.Respond;
+        h.Http.Respond = r => r.Method == HttpMethod.Put ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : respond!(r);
+        await vm.SaveGroupsCommand.ExecuteAsync(null);
+        h.Dialogs.Errors.Should().ContainSingle();
+        vm.HasGroupEdits.Should().BeTrue("it can be saved again");
+
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath == "/api/devices" ? FakeHandler.Json("""[{"id":"d1","name":"PC","customerId":0}]""") : respond!(r);
+        await vm.SaveGroupsCommand.ExecuteAsync(null);
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put)].Should().Contain("\"name\":\"PC\"").And.Contain("\"customerId\":0");
+        vm.HasGroupEdits.Should().BeFalse();
+        vm.StatusText.Should().Contain("저장");
     }
 
     [Fact]
@@ -184,11 +211,11 @@ public class AdminViewModelTests
         vm.CanEditPermissions.Should().BeFalse();
         vm.PermissionHeader.Should().Contain("boss").And.Contain("Admin 계정은");
 
-        vm.PermLevel = "control";
+        vm.PermTarget = NamedItem.NoGroup;
         vm.AddPermissionCommand.Execute(null);
         vm.SelectedPermission = vm.Permissions[0];
         vm.RemovePermissionCommand.Execute(null);
-        vm.Permissions.Should().ContainSingle().Which.Level.Should().Be("view", "neither added nor removed");
+        vm.Permissions.Should().ContainSingle("neither added nor removed").Which.ScopeId.Should().Be(1);
         vm.StatusText.Should().Contain("Admin 계정은");
     }
 
@@ -208,19 +235,20 @@ public class AdminViewModelTests
         vm.PermissionHeader.Should().Contain("kim");
         await Harness.WaitUntil(() => vm.Permissions.Count == 1);
         vm.DescribeTarget(vm.Permissions[0]).Should().Be("ACME");
-        new[] { "customer", "control", "view" }.Select(AdminViewModel.Label).Should().Equal("클라이언트", "제어", "보기");
 
-        vm.PermTarget.Should().NotBeNull();
-        vm.PermLevel = "control";
-        vm.AddPermissionCommand.Execute(null);                       // same customer: replaces the view grant
-        vm.Permissions.Should().ContainSingle().Which.Level.Should().Be("control");
+        vm.PermTarget = vm.GroupChoices[1];
+        vm.AddPermissionCommand.Execute(null);                       // already there
+        vm.Permissions.Should().ContainSingle();
+        vm.PermTarget = NamedItem.NoGroup;
+        vm.AddPermissionCommand.Execute(null);
+        vm.DescribeTarget(vm.Permissions[1]).Should().Be("그룹 없음");
         await vm.SavePermissionsCommand.ExecuteAsync(null);
         var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
-        h.Http.Bodies[i].Should().Contain("\"scope\":\"customer\"").And.Contain("\"scopeId\":1").And.Contain("control");
+        h.Http.Bodies[i].Should().Contain("\"scope\":\"customer\"").And.Contain("\"scopeId\":1").And.Contain("\"scopeId\":0").And.Contain("control").And.NotContain("view");
 
         vm.PermTarget = null;
         vm.AddPermissionCommand.Execute(null);
-        vm.StatusText.Should().Contain("클라이언트");
+        vm.StatusText.Should().Contain("그룹");
     }
 
     [Fact]
@@ -228,24 +256,25 @@ public class AdminViewModelTests
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
-        await vm.CreateCodeCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().ContainSingle();
-
-        vm.CodeCustomer = vm.Customers[0];
+        vm.CodeCustomer.Should().Be(NamedItem.NoGroup, "a group is optional");
         await vm.CreateCodeCommand.ExecuteAsync(null);              // no device name
-        h.Dialogs.Errors.Should().HaveCount(2);
+        h.Dialogs.Errors.Should().HaveCount(1);
 
         vm.CodeDeviceName = " PRESS-01 ";
         vm.CodeExpiresHours = 0;
         await vm.CreateCodeCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().HaveCount(3);
+        h.Dialogs.Errors.Should().HaveCount(2);
 
         vm.CodeExpiresHours = 12;
         await vm.CreateCodeCommand.ExecuteAsync(null);
         vm.IssuedCode.Should().Be("ABCD-1234");
         vm.HasIssuedCode.Should().BeTrue();
         vm.IssuedCodeNote.Should().Contain("한 번만");
-        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"expiresHours\":12").And.Contain("\"customerId\":1").And.Contain("\"deviceName\":\"PRESS-01\"");
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"expiresHours\":12").And.Contain("\"customerId\":0").And.Contain("\"deviceName\":\"PRESS-01\"");
+        vm.CodeCustomer = vm.GroupChoices[1];
+        vm.CodeDeviceName = "PRESS-02";
+        await vm.CreateCodeCommand.ExecuteAsync(null);
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post)].Should().Contain("\"customerId\":1");
         vm.CodeDeviceName.Should().BeEmpty("cleared for the next code");
 
         vm.CopyCodeCommand.Execute(null);
@@ -260,21 +289,45 @@ public class AdminViewModelTests
     public async Task Audit_FiltersAndPaging()
     {
         var q = AdminViewModel.BuildAuditQuery(new DateTime(2026, 1, 1), new DateTime(2026, 1, 2), "d 1", "admin", "", 100, 100);
-        q.Should().StartWith("api/admin/audit?from=").And.Contain("deviceName=d%201").And.Contain("actor=admin").And.Contain("skip=100&take=100")
+        q.Should().StartWith("?from=").And.Contain("deviceName=d%201").And.Contain("actor=admin").And.Contain("skip=100&take=100")
             .And.NotContain("action=");
-        AdminViewModel.BuildAuditQuery(null, null, "", "", "", 0, 50).Should().Be("api/admin/audit?skip=0&take=50");
+        AdminViewModel.BuildAuditQuery(null, null, "", "", "", 0, 50).Should().Be("?skip=0&take=50");
 
         var (vm, h) = Make(); using var _ = h;
         vm.AuditActor = "admin";
         await vm.SearchAuditCommand.ExecuteAsync(null);
-        vm.AuditHasMore.Should().BeFalse();
+        vm.AuditHasMore.Should().BeTrue();
+        (vm.AuditTotalText, vm.AuditPageText).Should().Be(("총 1,234건 13페이지", "1 / 13"));
         await vm.NextAuditPageCommand.ExecuteAsync(null);
         Last(h).Should().Contain("skip=100");
         await vm.PrevAuditPageCommand.ExecuteAsync(null);
         Last(h).Should().Contain("skip=0");
         await vm.PrevAuditPageCommand.ExecuteAsync(null);
         vm.AuditPage.Should().Be(0);
+        vm.AuditPage = 12;
+        await vm.SearchAuditCommand.ExecuteAsync(null);
+        vm.AuditPage.Should().Be(0);
+        vm.AuditPage = 11;
+        await vm.NextAuditPageCommand.ExecuteAsync(null);
+        vm.AuditHasMore.Should().BeFalse("page 13 is the last");
     }
+
+    /// <summary>Every action the server writes needs a Korean name here, or the admin sees a bare code.</summary>
+    [Fact]
+    public void AuditActions_AllHaveAName()
+    {
+        var server = Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src", "RemoteHub.Server");
+        var codes = Directory.EnumerateFiles(server, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar))
+            .SelectMany(f => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(f), "\"((?:admin|auth|device|file|session|terminal)\\.[a-z_.]+)\""))
+            .Select(m => m.Groups[1].Value).Distinct().ToList();
+        codes.Should().HaveCountGreaterThan(35);
+        codes.Where(c => AuditActions.Label(c) == c).Should().BeEmpty();
+        AuditActions.Label("new.code").Should().Be("new.code");
+        AuditActions.Choices.Select(c => c.Name).Should().OnlyHaveUniqueItems();
+    }
+
+    private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
 
     [Fact]
     public void Audit_ShowsDeviceName_OrIdWhenTheDeviceIsGone()
@@ -335,7 +388,7 @@ public class AdminViewModelTests
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
-        var release = vm.Releases[0];
+        var release = vm.Releases[1];
         h.Dialogs.ConfirmResult = false;
         await vm.SetRolloutAsync(release, 70);
         h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);

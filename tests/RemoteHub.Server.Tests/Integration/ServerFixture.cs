@@ -124,7 +124,7 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
     }
 
     /// <summary>Enrolls a device through the public API using an admin-issued code (for a unique device name unless one is given).</summary>
-    public async Task<(Guid DeviceId, string Token)> EnrollDeviceAsync(string adminToken, int customerId, string? line = null, string? name = null)
+    public async Task<(Guid DeviceId, string Token)> EnrollDeviceAsync(string adminToken, int customerId, string? name = null)
     {
         var admin = Client(adminToken);
         var codeRes = await admin.PostAsJsonAsync("/api/admin/enroll-codes", new { customerId, deviceName = name ?? UniqueName("dev"), expiresHours = 1 });
@@ -133,13 +133,6 @@ public sealed class ServerFixture : WebApplicationFactory<Program>, IAsyncLifeti
         var res = await Client().PostAsJsonAsync("/api/agent/enroll", new { code, machineName = UniqueName("pc"), os = "Windows 10" });
         res.EnsureSuccessStatusCode();
         var body = (await res.Content.ReadFromJsonAsync<EnrollBody>())!;
-        if (line is not null)
-        {
-            await using var db = Db();
-            var d = await db.Devices.FindAsync(body.DeviceId);
-            d!.Line = line;
-            await db.SaveChangesAsync();
-        }
         return (body.DeviceId, body.DeviceToken);
     }
 

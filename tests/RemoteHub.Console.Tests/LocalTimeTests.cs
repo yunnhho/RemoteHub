@@ -47,6 +47,70 @@ public class LocalTimeTests
         BoundPath((TextBlock)main.FindName("WarningDetail")).Should().Be("WarningText");
     });
 
+    /// <summary>The group dropdown of a row starts at the PC's group, and a pick reaches the view model; only the newest release has a rollout dropdown.</summary>
+    [Fact]
+    public void AdminLists_GroupAndRolloutDropdowns() => RunSta(() =>
+    {
+        using var h = new Harness();
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath switch
+        {
+            "/api/admin/customers" => FakeHandler.Json("""[{"id":1,"name":"ACME"},{"id":2,"name":"Beta"}]"""),
+            "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC-1","customerId":2,"customerName":"Beta","online":true},{"id":"d2","name":"PC-2","customerId":0}]"""),
+            "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.1","rolloutPercent":10},{"id":1,"version":"1.0.0","rolloutPercent":100}]"""),
+            "/api/admin/audit/count" => FakeHandler.Json("""{"total":1234}"""),
+            "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","action":"file.job_end"}]"""),
+            _ => FakeHandler.Json("[]"),
+        };
+        var vm = new ViewModels.AdminViewModel(h.Session, h.Dialogs);
+        vm.LoadAllAsync().GetAwaiter().GetResult();
+        var root = (System.Windows.FrameworkElement)new AdminWindow(vm).Content;
+        root.DataContext = vm;
+        var tabs = Descendants(root).OfType<TabControl>().Single();
+        List<ComboBox> Combos(string tab)
+        {
+            tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(t => Equals(t.Header, tab));
+            root.Measure(new System.Windows.Size(1080, 700));
+            root.Arrange(new System.Windows.Rect(0, 0, 1080, 700));
+            root.UpdateLayout();
+            Snapshot(root, tab);
+            return Visuals(root).OfType<DataGrid>().SelectMany(Visuals).OfType<ComboBox>().ToList();
+        }
+
+        var groups = Combos("원격PC");
+        groups.Select(c => ((NamedItem)c.SelectedItem).Name).Should().Equal("Beta", "그룹 없음");
+        vm.HasGroupEdits.Should().BeFalse("showing the list is no edit");
+        groups[1].SelectedIndex = 1;
+        (vm.Devices[1].GroupId, vm.HasGroupEdits).Should().Be((1, true));
+        vm.RefreshDevicesCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+        Combos("원격PC").Select(c => ((NamedItem)c.SelectedItem).Name).Should().Equal("Beta", "ACME");
+
+        Combos("릴리스").Select(c => c.Visibility).Should().Equal(System.Windows.Visibility.Visible, System.Windows.Visibility.Collapsed);
+        Combos("감사 로그");
+        Combos("계정");
+        Combos("등록 코드");
+    });
+
+    /// <summary>To look at the tabs: set RH_SNAPSHOT_DIR to a folder.</summary>
+    private static void Snapshot(System.Windows.FrameworkElement root, string name)
+    {
+        if (Environment.GetEnvironmentVariable("RH_SNAPSHOT_DIR") is not { Length: > 0 } dir) return;
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(1080, 700, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        bitmap.Render(root);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder { Frames = { System.Windows.Media.Imaging.BitmapFrame.Create(bitmap) } };
+        using var file = File.Create(Path.Combine(dir, name + ".png"));
+        png.Save(file);
+    }
+
+    private static IEnumerable<System.Windows.DependencyObject> Visuals(System.Windows.DependencyObject root)
+    {
+        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var x in Visuals(child)) yield return x;
+        }
+    }
+
     private static string? BoundPath(TextBlock t) => BindingOperations.GetBinding(t, TextBlock.TextProperty)?.Path.Path;
 
     private static string CellText(System.Windows.DependencyObject window, string header, object row)

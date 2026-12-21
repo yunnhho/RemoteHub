@@ -89,9 +89,9 @@ public class LoginViewModelTests
 
 public class MainViewModelTests
 {
-    private const string TreeJson = """[{"id":1,"name":"ACME","lines":["L1","L2"]},{"id":2,"name":"Beta","lines":[]}]""";
+    private const string TreeJson = """[{"id":1,"name":"ACME"},{"id":2,"name":"Beta"}]""";
     private const string DevicesJson = """
-        [{"id":"d1","name":"PC-A","customerId":1,"customerName":"ACME","line":"L1","online":true,"permission":"control",
+        [{"id":"d1","name":"PC-A","customerId":1,"customerName":"ACME","online":true,"permission":"control",
           "monitors":[{"index":0,"width":1920,"height":1080,"primary":true},{"index":1,"width":1280,"height":1024}]},
          {"id":"d2","name":"PC-B","customerId":2,"customerName":"Beta","online":false,"permission":"view"},
          {"id":"d3","name":"PC-C","customerId":2,"customerName":"Beta","online":true,"permission":"view"}]
@@ -121,10 +121,9 @@ public class MainViewModelTests
         vm.Devices.Should().HaveCount(3);
         vm.FilteredDevices.Should().HaveCount(3);
         var root = vm.TreeRoots.Single();
-        root.Children.Select(c => c.Name).Should().Equal("ACME", "Beta");
-        root.Children[0].Children.Select(c => c.Name).Should().Equal("L1", "L2");
+        root.Children.Select(c => c.Name).Should().Equal("ACME", "Beta", "그룹 없음");
         root.Count.Should().Be(3);
-        root.Children.Select(c => c.Count).Should().Equal(1, 2);
+        root.Children.Select(c => c.Count).Should().Equal(1, 2, 0);
         vm.IsAdmin.Should().BeTrue();
         vm.UserText.Should().Contain("Admin");
         vm.StatusText.Should().Contain("3");
@@ -150,7 +149,7 @@ public class MainViewModelTests
 
         vm.SelectTreeNode(vm.TreeRoots[0].Children[1]);          // Beta
         vm.FilteredDevices.Select(d => d.Id).Should().BeEquivalentTo(new[] { "d2", "d3" });
-        vm.SelectTreeNode(vm.TreeRoots[0].Children[0].Children[0]); // ACME/L1
+        vm.SelectTreeNode(vm.TreeRoots[0].Children[0]);          // ACME
         vm.FilteredDevices.Select(d => d.Id).Should().Equal("d1");
         vm.SelectTreeNode(null);
         vm.FilteredDevices.Should().HaveCount(3);
@@ -202,6 +201,27 @@ public class MainViewModelTests
         vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d9", Online = true });
         await Harness.WaitUntil(() => vm.Devices.Any(d => d.Id == "d9"));
         vm.FilteredDevices.Should().Contain(d => d.Id == "d9");
+    }
+
+    [Fact]
+    public async Task DeviceStatus_WithAnotherGroup_ReplacesTheRow_AndKeepsTheSelection()
+    {
+        var (h, vm) = await MakeAsync();
+        using var _ = h;
+        var respond = h.Http.Respond;
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath == "/api/devices/d1"
+            ? FakeHandler.Json("""{"id":"d1","name":"PC-A","customerId":7,"customerName":"NEW","online":true,"permission":"view"}""")
+            : respond!(r);
+        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d1");
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Online = true, CustomerId = 1 });
+        h.Http.Requests.Should().NotContain(r => r.RequestUri!.AbsolutePath == "/api/devices/d1", "same group");
+
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Online = true, CustomerId = 7 });
+        await Harness.WaitUntil(() => vm.SelectedDevice?.CustomerId == 7);
+
+        vm.Devices.Should().HaveCount(3);
+        vm.SelectedDevice!.CanControl.Should().BeFalse("the right to control goes with the group");
+        vm.TreeRoots[0].Children.Select(c => (c.Name, c.Count)).Should().Equal(("ACME", 0), ("Beta", 2), ("NEW", 1), ("그룹 없음", 0));
     }
 
     [Fact]

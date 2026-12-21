@@ -7,7 +7,7 @@ using RemoteHub.Protocol;
 
 namespace RemoteHub.Console.ViewModels;
 
-/// <summary>SV-07 admin window. Core + customers/devices; other tabs live in partial files.</summary>
+/// <summary>SV-07 admin window. Core + groups ("customers" on the server) and devices; other tabs live in partial files.</summary>
 public sealed partial class AdminViewModel : ObservableObject, IDisposable
 {
     private readonly AppSession _session;
@@ -15,6 +15,8 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     private ApiClient Api => _session.Api;
 
     public ObservableCollection<NamedItem> Customers { get; } = new();
+    /// <summary><see cref="NamedItem.NoGroup"/> and the groups: what a PC, an enroll code or a control permission can be set to.</summary>
+    public ObservableCollection<NamedItem> GroupChoices { get; } = new() { NamedItem.NoGroup };
     public ObservableCollection<DeviceDto> Devices { get; } = new();
 
     [ObservableProperty] private string _statusText = "";
@@ -24,7 +26,8 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _newCustomerName = "";
 
     [ObservableProperty] private DeviceDto? _selectedDevice;
-    [ObservableProperty] private NamedItem? _deviceTargetCustomer;
+    /// <summary>A group was picked in the list and is not saved yet.</summary>
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(SaveGroupsCommand))] private bool _hasGroupEdits;
 
     public AdminViewModel(AppSession session, IDialogService dialogs)
     {
@@ -41,13 +44,13 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     private void OnDeviceStatus(DeviceStatus s) => _session.Post(() => _ = OnDeviceStatusAsync(s));
 
     /// <summary>
-    /// A PC was enrolled, deleted, or went on/offline: reload the device and code lists. Heartbeats of PCs shown correctly
+    /// A PC was enrolled, deleted, moved to another group, or went on/offline: reload the device and code lists. Heartbeats of PCs shown correctly
     /// cost nothing. Nobody asked for this reload, so a failure goes to the status bar, not to a dialog.
     /// </summary>
     public async Task OnDeviceStatusAsync(DeviceStatus s)
     {
         var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
-        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online) return;
+        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId)) return;
         _reloadAgain = true;
         if (_reloading) return; // the running reload goes round once more
         _reloading = true;
@@ -95,8 +98,27 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         finally { IsBusy = false; }
     }
 
-    // ---- customers ----
-    private async Task LoadCustomersAsync() => Replace(Customers, await Api.GetAsync<List<NamedItem>>("api/admin/customers"));
+    // ---- groups ----
+    /// <summary>Refilling the lists empties every dropdown bound to them, so the picks are put back afterwards.</summary>
+    private async Task LoadCustomersAsync()
+    {
+        var groups = await Api.GetAsync<List<NamedItem>>("api/admin/customers");
+        var (code, target) = (CodeCustomer?.Id, PermTarget?.Id);
+        Replace(Customers, groups);
+        Replace(GroupChoices, groups.Prepend(NamedItem.NoGroup));
+        CodeCustomer = GroupChoices.FirstOrDefault(g => g.Id == code) ?? NamedItem.NoGroup;
+        PermTarget = GroupChoices.FirstOrDefault(g => g.Id == target);
+        ShowDevices(Devices.ToList());
+        Replace(Permissions, Permissions.Where(p => GroupChoices.Any(g => g.Id == p.ScopeId)).ToList());
+    }
+
+    /// <summary>After a rename or delete: the names are shown in the device and code lists too.</summary>
+    private async Task ReloadGroupsAsync()
+    {
+        await LoadCustomersAsync();
+        await LoadDevicesAsync();
+        await LoadCodesAsync();
+    }
 
     private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)
     {
@@ -107,46 +129,69 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private Task AddCustomerAsync() => Run(async () =>
     {
-        if (string.IsNullOrWhiteSpace(NewCustomerName)) throw new ApiException(0, "invalid", "클라이언트 이름을 입력하세요.");
+        if (string.IsNullOrWhiteSpace(NewCustomerName)) throw new ApiException(0, "invalid", "그룹 이름을 입력하세요.");
         await Api.SendAsync(HttpMethod.Post, "api/admin/customers", new { name = NewCustomerName.Trim() });
         NewCustomerName = "";
         await LoadCustomersAsync();
-    }, "클라이언트를 추가했습니다.");
+    }, "그룹을 추가했습니다.");
 
     [RelayCommand]
     private Task RenameCustomerAsync() => Run(async () =>
     {
-        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "클라이언트를 선택하세요.");
-        var name = _dialogs.Prompt("클라이언트 이름 변경", "새 이름", c.Name);
+        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "그룹을 선택하세요.");
+        var name = _dialogs.Prompt("그룹 이름 변경", "새 이름", c.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
         await Api.SendAsync(HttpMethod.Put, "api/admin/customers/" + c.Id, new { name = name.Trim() });
-        await LoadCustomersAsync();
-    }, "클라이언트 이름을 변경했습니다.");
+        await ReloadGroupsAsync();
+    }, "그룹 이름을 변경했습니다.");
 
     [RelayCommand]
     private Task DeleteCustomerAsync() => Run(async () =>
     {
-        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "클라이언트를 선택하세요.");
-        if (!_dialogs.Confirm("클라이언트 '" + c.Name + "'을(를) 삭제하시겠습니까?", "삭제")) return;
+        var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "그룹을 선택하세요.");
+        if (!_dialogs.Confirm("그룹 '" + c.Name + "'을(를) 삭제하시겠습니까?\n그룹에 있던 PC는 '그룹 없음'이 되고, 이 그룹의 제어 권한도 함께 삭제됩니다.", "삭제")) return;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/customers/" + c.Id, null);
-        await LoadCustomersAsync();
-    }, "클라이언트를 삭제했습니다.");
+        await ReloadGroupsAsync();
+    }, "그룹을 삭제했습니다.");
 
     // ---- devices ----
-    private async Task LoadDevicesAsync()
+    private async Task LoadDevicesAsync() => ShowDevices(await Api.GetDevicesAsync());
+
+    /// <summary>Keeps the selected row and the groups picked but not saved yet (unless that group is gone).</summary>
+    private void ShowDevices(List<DeviceDto> devices)
     {
-        var devices = await Api.GetDevicesAsync();
         var selected = SelectedDevice?.Id;
+        var edits = Devices.Where(d => d.GroupEdited).ToDictionary(d => d.Id, d => d.GroupId);
+        foreach (var d in devices)
+            d.GroupId = edits.TryGetValue(d.Id, out var g) && GroupChoices.Any(c => c.Id == g) ? g : d.CustomerId;
         Replace(Devices, devices);
         SelectedDevice = Devices.FirstOrDefault(d => d.Id == selected);
+        HasGroupEdits = Devices.Any(d => d.GroupEdited);
     }
+
+    /// <summary>From the dropdown in the list; sent by <see cref="SaveGroupsAsync"/>.</summary>
+    public void EditGroup(DeviceDto d, int groupId)
+    {
+        d.GroupId = groupId;
+        HasGroupEdits = Devices.Any(x => x.GroupEdited);
+    }
+
+    [RelayCommand(CanExecute = nameof(HasGroupEdits))]
+    private Task SaveGroupsAsync() => Run(async () =>
+    {
+        try
+        {
+            foreach (var d in Devices.Where(d => d.GroupEdited).ToList()) await SaveDeviceAsync(d, d.Name, d.GroupId);
+        }
+        finally { await LoadDevicesAsync(); } // after a failure the ones not saved stay picked
+    }, "그룹을 저장했습니다.");
 
     [RelayCommand]
     private Task RefreshDevicesAsync() => Run(LoadDevicesAsync);
 
-    private Task SaveDeviceAsync(DeviceDto d, string name, int customerId, string line) =>
+    private Task SaveDeviceAsync(DeviceDto d, string name, int customerId) =>
         Api.SendAsync(HttpMethod.Put, "api/admin/devices/" + Uri.EscapeDataString(d.Id),
-            new { name, customerId, line });
+            new { name, customerId });
 
     [RelayCommand]
     private Task RenameDeviceAsync() => Run(async () =>
@@ -154,28 +199,9 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
         var name = _dialogs.Prompt("장비 이름 변경", "새 이름", d.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
-        await SaveDeviceAsync(d, name.Trim(), d.CustomerId, d.Line ?? "");
+        await SaveDeviceAsync(d, name.Trim(), d.CustomerId);
         await LoadDevicesAsync();
     }, "장비 이름을 변경했습니다.");
-
-    [RelayCommand]
-    private Task SetDeviceLineAsync() => Run(async () =>
-    {
-        var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        var line = _dialogs.Prompt("라인 지정", "라인 이름 (비우면 해제)", d.Line ?? "");
-        if (line == null) return;
-        await SaveDeviceAsync(d, d.Name, d.CustomerId, line.Trim());
-        await LoadDevicesAsync();
-    }, "라인을 변경했습니다.");
-
-    [RelayCommand]
-    private Task MoveDeviceAsync() => Run(async () =>
-    {
-        var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        var customer = DeviceTargetCustomer ?? throw new ApiException(0, "invalid", "이동할 클라이언트를 선택하세요.");
-        await SaveDeviceAsync(d, d.Name, customer.Id, d.Line ?? "");
-        await LoadDevicesAsync();
-    }, "장비를 이동했습니다.");
 
     [RelayCommand]
     private Task RevokeDeviceAsync() => Run(async () =>

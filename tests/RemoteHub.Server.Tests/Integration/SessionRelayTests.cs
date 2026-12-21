@@ -168,9 +168,8 @@ public class SessionRelayTests(ServerFixture f)
         foreach (var everything in new[] { @"C:\", @"\\", "" })
             (await api.PostAsJsonAsync(jobs, Job("upload", everything))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await api.PostAsJsonAsync(jobs, Job("upload"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        var stranger = await f.CreateUserAsync(Roles.User);
-        (await f.Client(stranger.Token).PostAsJsonAsync(jobs, Job("upload", @"C:\mes"))).StatusCode.Should().Be(HttpStatusCode.NotFound);
-        var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", s.CustomerId, "view"));
+        (await api.PostAsJsonAsync($"/api/devices/{Guid.NewGuid()}/file-jobs", Job("upload", @"C:\mes"))).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var viewer = await f.CreateUserAsync(Roles.User);
         (await f.Client(viewer.Token).PostAsJsonAsync(jobs, Job("upload", @"C:\mes"))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await api.PostAsJsonAsync(jobs, Job("upload", @"C:\현장"))).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await api.PostAsJsonAsync(jobs, Job("upload", @"C:\현장"))).StatusCode.Should().Be(HttpStatusCode.Conflict);
@@ -205,7 +204,7 @@ public class SessionRelayTests(ServerFixture f)
         await CompleteAsync(@"C:\현장2\outside", true);
         await UploadAsync(@"C:\현장\..\dots");
 
-        (await f.Client(stranger.Token).PostAsJsonAsync($"{jobs}/{id}/end", new { result = "failed" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await f.Client(viewer.Token).PostAsJsonAsync($"{jobs}/{id}/end", new { result = "failed" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await api.PostAsJsonAsync($"{jobs}/{id}/end", new { result = "?" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await api.PostAsJsonAsync($"{jobs}/{id}/end", new { result = "completed", done = 1 })).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await api.PostAsJsonAsync($"{jobs}/{id}/end", new { result = "completed", done = 1 })).StatusCode.Should().Be(HttpStatusCode.NotFound, "it is over");
@@ -311,7 +310,7 @@ public class SessionRelayTests(ServerFixture f)
         var s = await SetupAsync();
         await using var agentCtl = s.Agent;
         await s.Console.DisposeAsync();
-        var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", s.CustomerId, "view"));
+        var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", Rbac.NoGroup, "control"));
         await using var console = await f.ConnectAsync("/ws/console", "Bearer " + viewer.Token);
         (await RequestAsync(console, s.DeviceId, SessionKind.Stream, SessionMode.Control)).Error.Code.Should().Be("forbidden");
         (await RequestAsync(console, s.DeviceId, SessionKind.File, SessionMode.Control)).Error.Code.Should().Be("forbidden");
@@ -347,7 +346,7 @@ public class SessionRelayTests(ServerFixture f)
     }
 
     [Fact]
-    public async Task RevokedDevice_IsReportedAsRevoked_OnlyToUsersWithAccess()
+    public async Task RevokedDevice_IsReportedAsRevoked()
     {
         var s = await SetupAsync();
         await using var agentCtl = s.Agent;
@@ -358,11 +357,6 @@ public class SessionRelayTests(ServerFixture f)
         (await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View)).Error.Code.Should().Be("revoked");
         await s.Console.SendAsync(MsgType.PowerCommand, new PowerCommand { RequestId = "p1", DeviceId = s.DeviceId.ToString(), Action = PowerAction.Reboot });
         (await s.Console.ExpectAsync(MsgType.CommandResult)).Unpack(CommandResult.Parser).Error.Code.Should().Be("revoked");
-
-        // No grant on the device's site: still indistinguishable from an unknown id.
-        var outsider = await f.CreateUserAsync(Roles.User);
-        await using var other = await f.ConnectAsync("/ws/console", "Bearer " + outsider.Token);
-        (await RequestAsync(other, s.DeviceId, SessionKind.Stream, SessionMode.View)).Error.Code.Should().Be("not_found");
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 namespace RemoteHub.Server.Data;
 
+/// <summary>A group of devices ("그룹" in the Console). A device needs none.</summary>
 public class Customer
 {
     public int Id { get; set; }
@@ -9,11 +10,10 @@ public class Customer
 public class Device
 {
     public Guid Id { get; set; }
-    public int CustomerId { get; set; }
+    public int? CustomerId { get; set; }
     public Customer? Customer { get; set; }
     /// <summary>The name the admin gave on the enroll code: unique across all devices.</summary>
     public string Name { get; set; } = "";
-    public string Line { get; set; } = "";
     public string MachineName { get; set; } = "";
     public string Os { get; set; } = "";
     public string AgentVersion { get; set; } = "";
@@ -30,7 +30,7 @@ public class EnrollCode
 {
     public int Id { get; set; }
     public string CodeHash { get; set; } = "";
-    public int CustomerId { get; set; }
+    public int? CustomerId { get; set; }
     public Customer? Customer { get; set; }
     /// <summary>The device enrolled with this code gets this name.</summary>
     public string DeviceName { get; set; } = "";

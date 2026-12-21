@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:v="clr-namespace:RemoteHub.Console.Views"
         xmlns:vm="clr-namespace:RemoteHub.Console.ViewModels"
-        Title="RemoteHub 클라이언트별 모니터링" Width="1440" Height="900" WindowStartupLocation="CenterScreen" Background="#111">
+        Title="RemoteHub 그룹별 모니터링" Width="1440" Height="900" WindowStartupLocation="CenterScreen" Background="#111">
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Theme.xaml"/></ResourceDictionary.MergedDictionaries>
@@ -14,7 +14,7 @@
     <DockPanel>
         <DockPanel DockPanel.Dock="Top" Background="#F0F0F0">
             <StackPanel Orientation="Horizontal" Margin="6">
-                <TextBlock Text="클라이언트" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <TextBlock Text="그룹" VerticalAlignment="Center" Margin="0,0,6,0"/>
                 <ComboBox Width="220" ItemsSource="{Binding Customers}" SelectedItem="{Binding SelectedCustomer}" DisplayMemberPath="Name"/>
                 <Button Content="◀ 이전" Margin="12,0,0,0" Padding="10,2" Command="{Binding PrevPageCommand}"/>
                 <TextBlock Text="{Binding PageText}" VerticalAlignment="Center" Margin="10,0" MinWidth="50" TextAlignment="Center" FontWeight="Bold"/>
@@ -51,7 +51,6 @@
                                 <TextBlock Foreground="White" Margin="6,2" TextTrimming="CharacterEllipsis">
                                     <Run Text="{Binding Device.Name, Mode=OneWay}" FontWeight="Bold"/>
                                     <Run Text="{Binding Device.CustomerName, Mode=OneWay}" Foreground="#AAA"/>
-                                    <Run Text="{Binding Device.Line, Mode=OneWay}" Foreground="#AAA"/>
                                 </TextBlock>
                             </DockPanel>
                             <TextBlock DockPanel.Dock="Bottom" Foreground="#FF9C5C" Margin="6,2" Text="{Binding ErrorText}" TextTrimming="CharacterEllipsis"/>

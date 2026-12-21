@@ -7,7 +7,6 @@ using RemoteHub.Protocol;
 using RemoteHub.Server.Api;
 using RemoteHub.Server.Data;
 using RemoteHub.Server.Security;
-using RemoteHub.Protocol;
 
 namespace RemoteHub.Server.Tests.Integration;
 
@@ -17,7 +16,7 @@ public class AdminApiTests(ServerFixture f)
     private sealed record IdName(int Id, string Name);
 
     [Fact]
-    public async Task Customers_Crud_WithConflicts()
+    public async Task Groups_Crud_WithConflicts()
     {
         var admin = f.Client((await f.CreateUserAsync(Roles.Admin)).Token);
         var name = ServerFixture.UniqueName("acme");
@@ -31,7 +30,6 @@ public class AdminApiTests(ServerFixture f)
         (await admin.GetFromJsonAsync<List<IdName>>("/api/admin/customers"))!.Should().Contain(c => c.Id == customer.Id);
 
         var (deviceId, _) = await f.EnrollDeviceAsync((await f.CreateUserAsync(Roles.Admin)).Token, customer.Id);
-        (await admin.DeleteAsync($"/api/admin/customers/{customer.Id}")).StatusCode.Should().Be(HttpStatusCode.Conflict); // has a device
         (await admin.DeleteAsync($"/api/admin/devices/{deviceId}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await admin.DeleteAsync($"/api/admin/devices/{deviceId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await admin.DeleteAsync($"/api/admin/customers/{customer.Id}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
@@ -79,22 +77,25 @@ public class AdminApiTests(ServerFixture f)
 
         var customerId = await f.CreateCustomerAsync();
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "customer", scopeId = customerId, level = "view" } }))
-            .StatusCode.Should().Be(HttpStatusCode.Conflict, "an Admin already controls every customer");
+            .StatusCode.Should().Be(HttpStatusCode.Conflict, "an Admin already controls every group");
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", Array.Empty<object>())).StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}", new { role = "User", disabled = false })).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "line", scopeId = 1, level = "view" } }))
+        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "line", scopeId = 1, level = "control" } }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "customer", scopeId = 999999, level = "view" } }))
+        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "customer", scopeId = 999999, level = "control" } }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await admin.PutAsJsonAsync("/api/admin/users/999999/permissions", Array.Empty<object>())).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "site", scopeId = customerId, level = "control" } }))
-            .StatusCode.Should().Be(HttpStatusCode.BadRequest); // per-customer grants only
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest); // per-group grants only
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions", new[] { new { scope = "customer", scopeId = customerId, level = "view" } }))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest, "every account may view: only control is granted");
+        (await admin.PutAsJsonAsync($"/api/admin/users/{id}/permissions",
+                new[] { new { scope = "customer", scopeId = customerId, level = "control" }, new { scope = "customer", scopeId = 0, level = "control" } }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         var perms = await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/users/{id}/permissions");
-        perms.Should().HaveCount(1);
+        perms.Should().HaveCount(2);
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}", new { role = "User", disabled = false })).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/users/{id}/permissions")).Should().HaveCount(1, "the role did not change");
+        (await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/users/{id}/permissions")).Should().HaveCount(2, "the role did not change");
         (await admin.PutAsJsonAsync($"/api/admin/users/{id}", new { role = "Admin", disabled = false })).StatusCode.Should().Be(HttpStatusCode.OK);
         (await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/users/{id}/permissions")).Should().BeEmpty("an Admin holds no grants");
         (await admin.GetAsync("/api/admin/users/999999/permissions")).StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -141,8 +142,31 @@ public class AdminApiTests(ServerFixture f)
         (await admin.PostAsJsonAsync("/api/admin/enroll-codes", new { customerId, deviceName = name })).StatusCode
             .Should().Be(HttpStatusCode.Conflict, "a device already has the name");
         var (other, _) = await f.EnrollDeviceAsync(adminUser.Token, customerId);
-        (await admin.PutAsJsonAsync($"/api/admin/devices/{other}", new { name, customerId, line = "" })).StatusCode
+        (await admin.PutAsJsonAsync($"/api/admin/devices/{other}", new { name, customerId })).StatusCode
             .Should().Be(HttpStatusCode.Conflict, "rename to a taken name");
+    }
+
+    [Fact]
+    public async Task Device_WithoutGroup_CanGetOneLater()
+    {
+        var adminUser = await f.CreateUserAsync(Roles.Admin);
+        var admin = f.Client(adminUser.Token);
+        var name = ServerFixture.UniqueName("free");
+        var (deviceId, _) = await f.EnrollDeviceAsync(adminUser.Token, 0, name: name); // never connected
+        async Task<JsonElement> Get() => await admin.GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}");
+        (await Get()).GetProperty("customerId").GetInt32().Should().Be(0);
+        (await admin.GetFromJsonAsync<List<JsonElement>>("/api/admin/enroll-codes"))!
+            .Single(c => c.GetProperty("deviceName").GetString() == name).GetProperty("customerName").GetString().Should().BeEmpty();
+
+        await using var console = await f.ConnectAsync("/ws/console", "Bearer " + adminUser.Token);
+        await AgentTests.ExpectStatusAsync(console, deviceId, s => s is { HasCustomerId: true, CustomerId: 0 });
+        var customerId = await f.CreateCustomerAsync();
+        (await admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId })).StatusCode.Should().Be(HttpStatusCode.OK);
+        await AgentTests.ExpectStatusAsync(console, deviceId, s => s.CustomerId == customerId);
+        (await Get()).GetProperty("customerId").GetInt32().Should().Be(customerId);
+
+        (await admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId = 0 })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Get()).GetProperty("customerName").GetString().Should().BeEmpty();
     }
 
     [Fact]
@@ -153,20 +177,16 @@ public class AdminApiTests(ServerFixture f)
         var customerId = await f.CreateCustomerAsync();
         var newCustomer = await f.CreateCustomerAsync();
         var name = ServerFixture.UniqueName("press");
-        var (deviceId, oldToken) = await f.EnrollDeviceAsync(adminUser.Token, customerId, line: "L1", name: name);
+        var (deviceId, oldToken) = await f.EnrollDeviceAsync(adminUser.Token, customerId, name: name);
         await using (await f.ConnectAsync("/ws/agent", "Device " + oldToken, new string('a', 64))) { } // pins a hardware id
         (await admin.PostAsync($"/api/admin/devices/{deviceId}/revoke", null)).EnsureSuccessStatusCode();
-        var oldUser = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "view"));
-        await using var oldConsole = await f.ConnectAsync("/ws/console", "Bearer " + oldUser.Token);
 
         var (again, newToken) = await f.EnrollDeviceAsync(adminUser.Token, newCustomer, name: name);
 
-        await AgentTests.ExpectStatusAsync(oldConsole, deviceId, s => s.Removed); // moved away from the only customer this user sees
         again.Should().Be(deviceId, "the revoked device is enrolled again, with its audit history");
         var dto = await admin.GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}");
         dto.GetProperty("revoked").GetBoolean().Should().BeFalse();
         dto.GetProperty("customerId").GetInt32().Should().Be(newCustomer);
-        dto.GetProperty("line").GetString().Should().Be("L1");
         (await f.ConnectFailureAsync("/ws/agent", "Device " + oldToken)).Should().Be(401, "the revoked token stays dead");
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + newToken, new string('b', 64)); // another PC may take the name over
         await agent.ExpectAsync(MsgType.AgentConfig);
@@ -230,6 +250,8 @@ public class AdminApiTests(ServerFixture f)
         (await admin.GetAsync("/api/admin/audit?skip=-1")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var rows = await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/audit?actor={me.Login}&action=auth.*&take=10");
         rows.Should().NotBeEmpty().And.OnlyContain(r => r.GetProperty("actor").GetString() == me.Login);
+        (await admin.GetFromJsonAsync<JsonElement>($"/api/admin/audit/count?actor={me.Login}&action=auth.*")).GetProperty("total").GetInt32().Should().Be(rows!.Count);
+        (await f.Client((await f.CreateUserAsync(Roles.User)).Token).GetAsync("/api/admin/audit/count")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         var from = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddHours(-1).ToString("o"));
         var to = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddHours(1).ToString("o"));
         (await admin.GetFromJsonAsync<List<JsonElement>>($"/api/admin/audit?from={from}&to={to}&action=auth.login&deviceId={Guid.NewGuid()}"))

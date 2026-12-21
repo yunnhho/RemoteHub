@@ -9,6 +9,23 @@ using RemoteHub.Server.Security;
 namespace RemoteHub.Server.Api;
 
 public sealed record RolloutRequest(int RolloutPercent);
+/// <summary>Query string of the audit list and its count. An action ending in * matches by prefix.</summary>
+public sealed record AuditFilter(DateTimeOffset? From, DateTimeOffset? To, Guid? DeviceId, string? DeviceName, string? Actor, string? Action)
+{
+    public IQueryable<AuditLog> Apply(AppDb db)
+    {
+        var q = db.AuditLogs.AsNoTracking();
+        if (From is not null) q = q.Where(a => a.At >= From);
+        if (To is not null) q = q.Where(a => a.At < To);
+        if (DeviceId is not null) q = q.Where(a => a.DeviceId == DeviceId);
+        if (!string.IsNullOrEmpty(DeviceName)) q = q.Where(a => db.Devices.Any(d => d.Id == a.DeviceId && d.Name.Contains(DeviceName)));
+        if (!string.IsNullOrEmpty(Actor)) q = q.Where(a => a.Actor == Actor);
+        if (string.IsNullOrEmpty(Action)) return q;
+        var prefix = Action.TrimEnd('*');
+        return Action.EndsWith('*') ? q.Where(a => a.Action.StartsWith(prefix)) : q.Where(a => a.Action == Action);
+    }
+}
+
 public sealed record SettingsRequest(string? AgentProtectionPassword);
 
 /// <summary>Audit query, agent releases (AG-06), global settings (AG-07). Admin role only.</summary>
@@ -19,6 +36,7 @@ public static class AdminSystemEndpoints
     public static void Map(RouteGroupBuilder admin)
     {
         admin.MapGet("/audit", QueryAuditAsync);
+        admin.MapGet("/audit/count", async (AppDb db, [AsParameters] AuditFilter filter) => Results.Ok(new { total = await filter.Apply(db).CountAsync() }));
         admin.MapGet("/releases", async (AppDb db) => Results.Ok(await db.AgentReleases.OrderByDescending(r => r.CreatedAt)
             .Select(r => new { r.Id, r.Version, r.Size, r.Sha256, r.RolloutPercent, r.CreatedAt }).ToListAsync()));
         admin.MapPost("/releases", CreateReleaseAsync);
@@ -31,19 +49,11 @@ public static class AdminSystemEndpoints
     }
 
     private static async Task<IResult> QueryAuditAsync(
-        AppDb db, DateTimeOffset? from, DateTimeOffset? to, Guid? deviceId, string? deviceName, string? actor, string? action, int? skip, int? take)
+        AppDb db, [AsParameters] AuditFilter filter, int? skip, int? take)
     {
         var size = take ?? 100;
         if (size is < 1 or > 500 || skip is < 0) return Api.BadRequest("invalid_paging", "take는 1~500입니다.");
-        var q = db.AuditLogs.AsNoTracking();
-        if (from is not null) q = q.Where(a => a.At >= from);
-        if (to is not null) q = q.Where(a => a.At < to);
-        if (deviceId is not null) q = q.Where(a => a.DeviceId == deviceId);
-        if (!string.IsNullOrEmpty(deviceName)) q = q.Where(a => db.Devices.Any(d => d.Id == a.DeviceId && d.Name.Contains(deviceName)));
-        if (!string.IsNullOrEmpty(actor)) q = q.Where(a => a.Actor == actor);
-        if (!string.IsNullOrEmpty(action))
-            q = action.EndsWith('*') ? q.Where(a => a.Action.StartsWith(action.TrimEnd('*'))) : q.Where(a => a.Action == action);
-        var rows = await q.OrderByDescending(a => a.Id).Skip(skip ?? 0).Take(size)
+        var rows = await filter.Apply(db).OrderByDescending(a => a.Id).Skip(skip ?? 0).Take(size)
             .Select(a => new
             {
                 a.Id, a.At, a.Actor, a.DeviceId,
@@ -103,6 +113,7 @@ public static class AdminSystemEndpoints
     {
         if (req.RolloutPercent is < 0 or > 100) return Api.BadRequest("invalid_rollout");
         if (!await db.AgentReleases.AnyAsync(r => r.Id == id)) return Api.NotFound();
+        if (await db.AgentReleases.AnyAsync(r => r.Id > id)) return Api.Conflict("not_latest", "가장 최근에 올린 버전의 배포 비율만 바꿀 수 있습니다.");
         await audit.SaveAuditedAsync(db, me.Login, "admin.release.update", null, () => new { id, req.RolloutPercent },
             () => db.AgentReleases.Where(r => r.Id == id).ExecuteUpdateAsync(u => u.SetProperty(r => r.RolloutPercent, req.RolloutPercent)));
         await push.OfferToAllAsync();

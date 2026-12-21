@@ -25,14 +25,13 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         {
             e.Property(x => x.Name).HasMaxLength(200);
             e.HasIndex(x => x.Name).IsUnique();
-            e.Property(x => x.Line).HasMaxLength(100);
             e.Property(x => x.MachineName).HasMaxLength(200);
             e.Property(x => x.Os).HasMaxLength(300);
             e.Property(x => x.AgentVersion).HasMaxLength(50);
             e.Property(x => x.TokenHash).HasMaxLength(64);
             e.Property(x => x.HardwareId).HasMaxLength(64);
             e.HasIndex(x => x.TokenHash);
-            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.SetNull);
         });
         b.Entity<EnrollCode>(e =>
         {
@@ -40,7 +39,7 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
             e.HasIndex(x => x.CodeHash).IsUnique();
             e.Property(x => x.CreatedBy).HasMaxLength(100);
             e.Property(x => x.DeviceName).HasMaxLength(200);
-            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.SetNull);
         });
         b.Entity<AdminUser>(e =>
         {

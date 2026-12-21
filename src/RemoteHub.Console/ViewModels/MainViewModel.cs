@@ -146,12 +146,8 @@ public sealed partial class MainViewModel : ObservableObject
     {
         TreeRoots.Clear();
         var root = new TreeNodeVm("전체", null);
-        foreach (var c in tree)
-        {
-            var cn = new TreeNodeVm(c.Name, new TreeSelection(c.Id));
-            foreach (var line in c.Lines) cn.Children.Add(new TreeNodeVm(line, new TreeSelection(c.Id, line)));
-            root.Children.Add(cn);
-        }
+        foreach (var c in tree) root.Children.Add(new TreeNodeVm(c.Name, new TreeSelection(c.Id)));
+        root.Children.Add(new TreeNodeVm(NamedItem.NoGroupName, new TreeSelection(NamedItem.NoGroup.Id)));
         TreeRoots.Add(root);
     }
 
@@ -166,20 +162,33 @@ public sealed partial class MainViewModel : ObservableObject
             ApplyFilter();
             return;
         }
-        if (row != null) { row.ApplyStatus(s); ApplyFilter(); return; }
-        _ = LoadUnknownDeviceAsync(s.DeviceId);
+        row?.ApplyStatus(s);
+        if (row != null) ApplyFilter();
+        // Also for another group: its name and this account's right to control the PC change with it.
+        if (row == null || (s.HasCustomerId && s.CustomerId != row.CustomerId)) _ = LoadDeviceAsync(s.DeviceId);
     }
 
-    private async Task LoadUnknownDeviceAsync(string id)
+    /// <summary>Adds the PC, or replaces its row after a move to another group.</summary>
+    private void ShowDevice(DeviceRow row)
+    {
+        var groups = TreeRoots.FirstOrDefault()?.Children;
+        if (groups != null && groups.All(n => n.Selection?.CustomerId != row.CustomerId))
+            groups.Insert(groups.Count - 1, new TreeNodeVm(row.CustomerName, new TreeSelection(row.CustomerId))); // before 그룹 없음
+        var old = Devices.FirstOrDefault(d => d.Id == row.Id);
+        var selected = old != null && SelectedDevice == old;
+        if (old == null) Devices.Add(row);
+        else Devices[Devices.IndexOf(old)] = row;
+        ApplyFilter();
+        if (selected) SelectedDevice = row;
+    }
+
+    private async Task LoadDeviceAsync(string id)
     {
         lock (_pendingDevices) if (!_pendingDevices.Add(id)) return;
         try
         {
             var dto = await _session.Api.GetDeviceAsync(id);
-            _session.Post(() =>
-            {
-                if (Devices.All(d => d.Id != dto.Id)) { Devices.Add(new DeviceRow(dto)); ApplyFilter(); }
-            });
+            _session.Post(() => ShowDevice(new DeviceRow(dto)));
         }
         catch (Exception ex) when (ex is ApiException or System.Text.Json.JsonException) { /* not visible to this account / bad body */ }
         finally { lock (_pendingDevices) _pendingDevices.Remove(id); }

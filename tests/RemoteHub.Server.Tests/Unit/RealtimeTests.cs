@@ -164,7 +164,7 @@ public class NotifierTests
         var presence = new Presence(new FakeTimeProvider());
         var consoles = new ConsoleRegistry();
         var id = Guid.NewGuid();
-        presence.Connect(id, 2, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+        presence.Connect(id, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
         var stalled = new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new StalledStream(), new() { IsServer = true }));
         consoles.Add(new ConsoleClient(1, "kim", isAdmin: true, [], "hash", stalled));
 
@@ -278,7 +278,7 @@ public class RelayFilterTests
         RelayFilter.Inspect(s, false, Env(MsgType.FileOp, new FileOp { Kind = FileOpKind.Delete, Path = @"C:\a" })).Audit!.Action.Should().Be("file.op");
         var zip = new FileOp { Kind = FileOpKind.Zip, Path = @"C:\a.zip", Paths = { Enumerable.Range(0, 60).Select(i => @"C:\f" + i) } };
         System.Text.Json.JsonSerializer.Serialize(RelayFilter.Inspect(s, false, Env(MsgType.FileOp, zip)).Audit!.Detail)
-            .Should().Contain("f49").And.NotContain("f50").And.Contain("\"sourceCount\":60");
+            .Should().Contain("f49").And.NotContain(@"\\f50").And.Contain("\"sourceCount\":60");
         RelayFilter.Inspect(s, false, Env(MsgType.FileComplete, new FileComplete { Ok = true })).Audit!.Action.Should().Be("file.complete");
         RelayFilter.Inspect(s, true, Env(MsgType.FileDownloadInfo, new FileDownloadInfo { RemotePath = @"C:\b", Size = 9 })).Audit!.Action.Should().Be("file.download");
         RelayFilter.Inspect(s, true, Env(MsgType.FileDownloadInfo, new FileDownloadInfo { Error = new Error { Code = "x" } })).Audit.Should().BeNull();
@@ -332,7 +332,7 @@ public class PresenceTests
     {
         var p = new Presence(_clock);
         var id = Guid.NewGuid();
-        p.Connect(id, 2, Conn()).Should().BeNull();
+        p.Connect(id, Conn()).Should().BeNull();
         p.OnlineCount.Should().Be(1);
         _clock.Advance(TimeSpan.FromSeconds(20));
         p.Heartbeat(id, new Heartbeat { AgentVersion = "1.0.0" });
@@ -349,7 +349,7 @@ public class PresenceTests
     {
         var p = new Presence(_clock);
         var id = Guid.NewGuid();
-        p.Connect(id, 2, Conn());
+        p.Connect(id, Conn());
         Heartbeat Beat(string user) => new() { AgentVersion = "1.0.0", LoggedInUser = user, CpuPercent = 5 };
 
         p.Heartbeat(id, Beat("kim")).Should().BeTrue("first heartbeat");
@@ -370,8 +370,8 @@ public class PresenceTests
         var id = Guid.NewGuid();
         var first = Conn();
         var second = Conn();
-        p.Connect(id, 2, first);
-        p.Connect(id, 2, second).Should().BeSameAs(first);
+        p.Connect(id, first);
+        p.Connect(id, second).Should().BeSameAs(first);
         p.Disconnect(id, first).Should().BeFalse();
         p.Get(id)!.Online.Should().BeTrue();
         p.Disconnect(id, second).Should().BeTrue();
@@ -383,12 +383,12 @@ public class PresenceTests
     {
         var p = new Presence(_clock);
         var id = Guid.NewGuid();
-        p.Connect(id, 2, Conn());
+        p.Connect(id, Conn());
         var before = new Heartbeat { LoggedInUser = "operator", AgentVersion = "1.0.0" };
         p.Heartbeat(id, before);
         p.Disconnect(id, p.Get(id)!.Agent!);
 
-        p.Connect(id, 2, Conn()); // e.g. back after a reboot, before auto-logon finished
+        p.Connect(id, Conn()); // e.g. back after a reboot, before auto-logon finished
 
         var st = p.StatusOf(p.Get(id)!);
         st.LastHeartbeat.LoggedInUser.Should().BeEmpty();
@@ -401,7 +401,7 @@ public class PresenceTests
     {
         var p = new Presence(_clock);
         var id = Guid.NewGuid();
-        p.Connect(id, 2, Conn());
+        p.Connect(id, Conn());
         p.TakeDirty().Should().BeEmpty();
         p.Heartbeat(id, new Heartbeat { Os = "Win" });
         p.TakeDirty().Should().ContainSingle(x => x.Id == id && x.Heartbeat.Os == "Win");
@@ -409,19 +409,18 @@ public class PresenceTests
     }
 
     [Fact]
-    public void StatusOf_CarriesSessionsAndHeartbeat_AndPlacementUpdates()
+    public void StatusOf_CarriesSessionsAndHeartbeat_ButNoGroup()
     {
         var p = new Presence(_clock);
         var id = Guid.NewGuid();
-        p.Connect(id, 2, Conn());
+        p.Connect(id, Conn());
         p.Heartbeat(id, new Heartbeat { CpuPercent = 12 });
         p.Get(id)!.ActiveSessions.Add("control:kim");
-        p.UpdatePlacement(id, 6);
         var st = p.StatusOf(p.Get(id)!);
         st.ActiveSessions.Should().Equal("control:kim");
         st.LastHeartbeat.CpuPercent.Should().Be(12);
         st.LastSeenUnixMs.Should().BeGreaterThan(0);
-        p.Get(id)!.CustomerId.Should().Be(6);
+        st.HasCustomerId.Should().BeFalse("only a move names the group: a stale copy would make consoles reload for ever");
         p.Forget(id);
         p.Get(id).Should().BeNull();
         p.All.Should().BeEmpty();

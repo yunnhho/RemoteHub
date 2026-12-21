@@ -185,7 +185,7 @@ namespace RemoteHub.Server.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<int>("CustomerId")
+                    b.Property<int?>("CustomerId")
                         .HasColumnType("int");
 
                     b.Property<string>("HardwareId")
@@ -194,11 +194,6 @@ namespace RemoteHub.Server.Data.Migrations
 
                     b.Property<DateTimeOffset?>("LastSeen")
                         .HasColumnType("datetimeoffset");
-
-                    b.Property<string>("Line")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("nvarchar(100)");
 
                     b.Property<string>("MachineName")
                         .IsRequired()
@@ -260,7 +255,7 @@ namespace RemoteHub.Server.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
-                    b.Property<int>("CustomerId")
+                    b.Property<int?>("CustomerId")
                         .HasColumnType("int");
 
                     b.Property<string>("DeviceName")
@@ -380,8 +375,7 @@ namespace RemoteHub.Server.Data.Migrations
                     b.HasOne("RemoteHub.Server.Data.Customer", "Customer")
                         .WithMany()
                         .HasForeignKey("CustomerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Customer");
                 });
@@ -391,8 +385,7 @@ namespace RemoteHub.Server.Data.Migrations
                     b.HasOne("RemoteHub.Server.Data.Customer", "Customer")
                         .WithMany()
                         .HasForeignKey("CustomerId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Customer");
                 });

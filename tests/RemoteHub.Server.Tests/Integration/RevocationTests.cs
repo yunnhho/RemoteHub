@@ -54,7 +54,7 @@ public class RevocationTests(ServerFixture f)
     private bool IsActive(string sessionId) => f.Get<SessionManager>().Get(Guid.Parse(sessionId)) is not null;
 
     [Fact]
-    public async Task PermissionDowngrade_EndsFileSession_ButKeepsViewSession()
+    public async Task ControlGrantRemoved_EndsFileSession_ButKeepsViewSession()
     {
         var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
         await using var agentCtl = l.Agent;
@@ -62,15 +62,12 @@ public class RevocationTests(ServerFixture f)
         var file = await OpenAsync(l, SessionKind.File, SessionMode.Control);
         var view = await OpenAsync(l, SessionKind.Stream, SessionMode.View);
 
-        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/users/{l.User.Id}/permissions", new[] { new { scope = "customer", scopeId = l.CustomerId, level = "view" } }))
+        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/users/{l.User.Id}/permissions", Array.Empty<object>()))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
         await ExpectRevokedAsync(l, file.Id, file.AgentRelay);
-        IsActive(view.Id).Should().BeTrue();
-
-        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/users/{l.User.Id}/permissions", Array.Empty<object>()))
-            .StatusCode.Should().Be(HttpStatusCode.OK);
-        await ExpectRevokedAsync(l, view.Id, view.AgentRelay);
+        IsActive(view.Id).Should().BeTrue("every account may view");
+        await f.Get<SessionManager>().EndForDeviceAsync(l.DeviceId, "closed");
     }
 
     [Fact]
@@ -93,9 +90,33 @@ public class RevocationTests(ServerFixture f)
         await using var consoleCtl = l.Console;
         var s = await OpenAsync(l, SessionKind.Stream, SessionMode.Control);
         var otherCustomer2 = await f.CreateCustomerAsync();
-        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/devices/{l.DeviceId}", new { name = "pc", customerId = otherCustomer2, line = "" }))
+        (await f.Client(l.Admin.Token).PutAsJsonAsync($"/api/admin/devices/{l.DeviceId}", new { name = "pc", customerId = otherCustomer2 }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         await ExpectRevokedAsync(l, s.Id, s.AgentRelay);
+    }
+
+    [Fact]
+    public async Task GroupDeleted_ItsDevicesStayWithoutGroup_AndItsControlEnds()
+    {
+        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "control"));
+        await using var agentCtl = l.Agent;
+        await using var consoleCtl = l.Console;
+        var s = await OpenAsync(l, SessionKind.Stream, SessionMode.Control);
+        var admin = f.Client(l.Admin.Token);
+
+        (await admin.DeleteAsync($"/api/admin/customers/{l.CustomerId}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        await ExpectRevokedAsync(l, s.Id, s.AgentRelay);
+        await AgentTests.ExpectStatusAsync(l.Console, l.DeviceId, x => x is { HasCustomerId: true, CustomerId: Rbac.NoGroup });
+        var dto = await f.Client(l.User.Token).GetFromJsonAsync<System.Text.Json.JsonElement>($"/api/devices/{l.DeviceId}");
+        dto.GetProperty("customerId").GetInt32().Should().Be(0);
+        dto.GetProperty("customerName").GetString().Should().BeEmpty();
+        dto.GetProperty("permission").GetString().Should().Be("view");
+
+        (await admin.PutAsJsonAsync($"/api/admin/users/{l.User.Id}/permissions", new[] { new { scope = "customer", scopeId = 0, level = "control" } }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        dto = await f.Client(l.User.Token).GetFromJsonAsync<System.Text.Json.JsonElement>($"/api/devices/{l.DeviceId}");
+        dto.GetProperty("permission").GetString().Should().Be("control", "the 그룹 없음 grant");
     }
 
     [Fact]
@@ -153,7 +174,7 @@ public class RevocationTests(ServerFixture f)
     [Fact]
     public async Task ViewSessions_AreCappedPerUserPerDevice()
     {
-        var l = await SetupAsync(Roles.User, customer => new Grant("customer", customer, "view"));
+        var l = await SetupAsync(Roles.User);
         await using var agentCtl = l.Agent;
         await using var consoleCtl = l.Console;
         for (var i = 0; i < SessionPolicy.MaxViewSessionsPerUserPerDevice; i++)

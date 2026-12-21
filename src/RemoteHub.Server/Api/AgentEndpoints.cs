@@ -36,10 +36,9 @@ public static class AgentEndpoints
         }
 
         var token = Tokens.New();
-        // A code for a revoked device's name brings that device back, keeping its line and audit history.
+        // A code for a revoked device's name brings that device back, keeping its audit history.
         var revoked = await db.Devices.FirstOrDefaultAsync(d => d.Name == code.DeviceName && d.Revoked);
         var device = revoked ?? new Device { Id = Guid.NewGuid(), Name = code.DeviceName, CreatedAt = now };
-        var oldCustomerId = device.CustomerId;
         device.CustomerId = code.CustomerId;
         device.MachineName = req.MachineName!.Trim();
         device.Os = req.Os?.Trim() ?? "";
@@ -70,8 +69,7 @@ public static class AgentEndpoints
         if (revoked is not null)
         {
             presence.ClearHardwareConflict(device.Id);
-            // Consoles listing it under the old customer drop it; the agent's first connection adds it under the new one.
-            if (oldCustomerId != device.CustomerId) notifier.DeviceRemoved(device.Id, oldCustomerId);
+            notifier.DeviceMoved(device.Id, device.CustomerId ?? Rbac.NoGroup);
         }
         await audit.WriteAsync("agent:" + device.Name, "device.enroll", device.Id,
             new { device.CustomerId, device.MachineName, device.Os, enrollCodeId = code.Id, reenrolled = revoked is not null });

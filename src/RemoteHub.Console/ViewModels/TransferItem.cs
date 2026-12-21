@@ -95,7 +95,7 @@ public sealed partial class TransferItem : ObservableObject
             }
             IsIndeterminate = false;
             Percent = p.Total == 0 ? 100 : Math.Round(p.Done * 100.0 / p.Total, 1);
-            Status = FileItem.FormatSize(p.Done) + " / " + FileItem.FormatSize(p.Total);
+            Status = FormatMb(p.Done) + " / " + FormatMb(p.Total);
             Detail = RateText(p.Done - _firstDone, p.Total - p.Done, _elapsed.Elapsed);
         }
     }
@@ -126,6 +126,14 @@ public sealed partial class TransferItem : ObservableObject
         }
     }
 
+    /// <summary>Like <see cref="FileItem.FormatSize"/> but never below MB: "0.3 MB" for 300 KB. Anything above zero is at least 0.1 MB.</summary>
+    public static string FormatMb(long bytes)
+    {
+        const double Mb = 1024 * 1024;
+        if (bytes >= Mb) return FileItem.FormatSize(bytes);
+        return (bytes <= 0 ? 0 : Math.Max(0.1, bytes / Mb)).ToString("0.#") + " MB";
+    }
+
     /// <summary>"12.5 MB/s · 약 3분 남음" from the average so far; empty in the first second.</summary>
     public static string RateText(long moved, long left, TimeSpan elapsed)
     {
@@ -134,6 +142,6 @@ public sealed partial class TransferItem : ObservableObject
         var seconds = left / perSecond;
         var time = seconds < 60 ? "1분 미만" : seconds < 3600 ? "약 " + Math.Ceiling(seconds / 60) + "분"
             : "약 " + Math.Floor(seconds / 3600) + "시간 " + Math.Floor(seconds % 3600 / 60) + "분";
-        return FileItem.FormatSize((long)perSecond) + "/s · " + time + " 남음";
+        return FormatMb((long)perSecond) + "/s · " + time + " 남음";
     }
 }

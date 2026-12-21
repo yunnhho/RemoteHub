@@ -19,7 +19,7 @@ public sealed partial class AdminViewModel
     public ObservableCollection<ReleaseDto> Releases { get; } = new();
 
     // enroll codes
-    [ObservableProperty] private NamedItem? _codeCustomer;
+    [ObservableProperty] private NamedItem? _codeCustomer = NamedItem.NoGroup;
     [ObservableProperty] private string _codeDeviceName = "";
     [ObservableProperty] private int _codeExpiresHours = 24;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(HasIssuedCode))] private string _issuedCode = "";
@@ -36,6 +36,8 @@ public sealed partial class AdminViewModel
     [ObservableProperty] private string _auditAction = "";
     [ObservableProperty] private int _auditPage;
     [ObservableProperty] private bool _auditHasMore;
+    [ObservableProperty] private string _auditPageText = "";
+    [ObservableProperty] private string _auditTotalText = "";
 
     // releases
     [ObservableProperty] private string _releaseVersion = "";
@@ -61,11 +63,10 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private Task CreateCodeAsync() => Run(async () =>
     {
-        if (CodeCustomer == null) throw new ApiException(0, "invalid", "등록 코드를 발급할 클라이언트를 선택하세요.");
         if (string.IsNullOrWhiteSpace(CodeDeviceName)) throw new ApiException(0, "invalid", "장비 이름을 입력하세요.");
         if (CodeExpiresHours <= 0) throw new ApiException(0, "invalid", "만료 시간은 1시간 이상이어야 합니다.");
         var r = await Api.SendAsync<EnrollCodeDto>(HttpMethod.Post, "api/admin/enroll-codes",
-            new { customerId = CodeCustomer.Id, deviceName = CodeDeviceName.Trim(), expiresHours = CodeExpiresHours });
+            new { customerId = (CodeCustomer ?? NamedItem.NoGroup).Id, deviceName = CodeDeviceName.Trim(), expiresHours = CodeExpiresHours });
         CodeDeviceName = "";
         IssuedCode = r.Code ?? "";
         IssuedCodeNote = "지금 한 번만 표시됩니다. 복사해서 안전한 곳에 전달하세요. 만료: " + r.ExpiresAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
@@ -98,15 +99,19 @@ public sealed partial class AdminViewModel
         Add("to", to?.AddDays(1).ToUniversalTime().ToString("o")); // inclusive end date
         Add(Guid.TryParse(device.Trim(), out _) ? "deviceId" : "deviceName", device); Add("actor", actor); Add("action", action);
         q.Add("skip=" + skip); q.Add("take=" + take);
-        return "api/admin/audit?" + string.Join("&", q);
+        return "?" + string.Join("&", q);
     }
 
     private async Task LoadAuditPageAsync()
     {
-        var rows = await Api.GetAsync<List<AuditEntryDto>>(
-            BuildAuditQuery(AuditFrom, AuditTo, AuditDevice, AuditActor, AuditAction, AuditPage * AuditPageSize, AuditPageSize));
+        var query = BuildAuditQuery(AuditFrom, AuditTo, AuditDevice, AuditActor, AuditAction, AuditPage * AuditPageSize, AuditPageSize);
+        var rows = await Api.GetAsync<List<AuditEntryDto>>("api/admin/audit" + query);
+        var total = (await Api.GetAsync<AuditCountDto>("api/admin/audit/count" + query)).Total;
         Replace(Audit, rows);
-        AuditHasMore = rows.Count == AuditPageSize;
+        var pages = Math.Max(1, (total + AuditPageSize - 1) / AuditPageSize);
+        AuditHasMore = AuditPage + 1 < pages;
+        AuditPageText = (AuditPage + 1) + " / " + pages;
+        AuditTotalText = "총 " + total.ToString("N0") + "건 " + pages.ToString("N0") + "페이지";
     }
 
     [RelayCommand]
@@ -131,7 +136,12 @@ public sealed partial class AdminViewModel
     }
 
     // ---- releases ----
-    private async Task LoadReleasesAsync() => Replace(Releases, await Api.GetAsync<List<ReleaseDto>>("api/admin/releases"));
+    private async Task LoadReleasesAsync()
+    {
+        var releases = await Api.GetAsync<List<ReleaseDto>>("api/admin/releases");
+        foreach (var r in releases) r.IsLatest = releases.All(x => x.Id <= r.Id);
+        Replace(Releases, releases);
+    }
 
     [RelayCommand]
     private void PickPackage()

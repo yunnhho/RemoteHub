@@ -33,15 +33,7 @@ public sealed class BytesToImageConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
 
-[ExcludeFromCodeCoverage]
-public sealed class PermissionLabelConverter : IValueConverter
-{
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => AdminViewModel.Label(value as string ?? "");
-
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
-}
-
-/// <summary>[PermissionDto, AdminViewModel] → name of the customer.</summary>
+/// <summary>[PermissionDto, AdminViewModel] → name of the group.</summary>
 [ExcludeFromCodeCoverage]
 public sealed class PermissionTargetConverter : IMultiValueConverter
 {

@@ -25,6 +25,9 @@ public sealed class ConsoleClient(int userId, string login, bool isAdmin, IReadO
     {
         lock (_pending)
         {
+            // A move is told once: a heartbeat overtaking it must carry it on. Clone: the other consoles share the object.
+            if (!status.HasCustomerId && !status.Removed && _pending.TryGetValue(status.DeviceId, out var unsent) && unsent.HasCustomerId)
+                status = new DeviceStatus(status) { CustomerId = unsent.CustomerId };
             _pending[status.DeviceId] = status;
             if (_sending) return;
             _sending = true;
@@ -53,7 +56,7 @@ public sealed class ConsoleClient(int userId, string login, bool isAdmin, IReadO
     }
 }
 
-/// <summary>Live /ws/console connections; pushes DeviceStatus only to consoles allowed to see the device.</summary>
+/// <summary>Live /ws/console connections; pushes DeviceStatus to all of them (every account may view every device).</summary>
 public sealed class ConsoleRegistry
 {
     private readonly ConcurrentDictionary<ConsoleClient, byte> _clients = new();
@@ -64,13 +67,13 @@ public sealed class ConsoleRegistry
     public void Remove(ConsoleClient c) => _clients.TryRemove(c, out _);
     public IEnumerable<ConsoleClient> ForUser(int userId) => All.Where(c => c.UserId == userId);
 
-    public void Push(DeviceStatus status, int customerId)
+    public void Push(DeviceStatus status)
     {
-        foreach (var c in _clients.Keys.Where(c => c.LevelFor(customerId) != AccessLevel.None)) c.Enqueue(status);
+        foreach (var c in _clients.Keys) c.Enqueue(status);
     }
 }
 
-/// <summary>Publishes the current status of a device to authorized consoles.</summary>
+/// <summary>Publishes the current status of a device to the consoles.</summary>
 public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
 {
     /// <summary>
@@ -80,10 +83,21 @@ public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
     public void DeviceChanged(Guid deviceId)
     {
         var s = presence.Get(deviceId);
-        if (s is not null) consoles.Push(presence.StatusOf(s), s.CustomerId);
+        if (s is not null) consoles.Push(presence.StatusOf(s));
+    }
+
+    /// <summary>
+    /// The device is in another group now (0 = none). Only this message and a console's first snapshot name the group, both
+    /// from the database: a remembered copy could go stale and make consoles reload on every heartbeat.
+    /// </summary>
+    public void DeviceMoved(Guid deviceId, int customerId)
+    {
+        var status = presence.Get(deviceId) is { } s ? presence.StatusOf(s) : new DeviceStatus { DeviceId = deviceId.ToString() };
+        status.CustomerId = customerId;
+        consoles.Push(status);
     }
 
     /// <summary>The device was deleted (it may never have been in <see cref="Presence"/>): consoles drop it from their lists.</summary>
-    public void DeviceRemoved(Guid deviceId, int customerId) =>
-        consoles.Push(new DeviceStatus { DeviceId = deviceId.ToString(), Removed = true }, customerId);
+    public void DeviceRemoved(Guid deviceId) =>
+        consoles.Push(new DeviceStatus { DeviceId = deviceId.ToString(), Removed = true });
 }

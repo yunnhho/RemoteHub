@@ -880,6 +880,17 @@ public class FileTransferViewModelTests : IDisposable
     }
 
     [Fact]
+    public void FormatMb_NeverShowsKb()
+    {
+        TransferItem.FormatMb(0).Should().Be("0 MB");
+        TransferItem.FormatMb(10).Should().Be("0.1 MB", "not 0: something was sent");
+        TransferItem.FormatMb(300 * 1024).Should().Be("0.3 MB");
+        TransferItem.FormatMb(1024 * 1024 - 1).Should().Be("1 MB");
+        TransferItem.FormatMb(5L * 1024 * 1024 * 1024).Should().Be("5 GB");
+        TransferItem.RateText(300 * 1024, 1, TimeSpan.FromSeconds(1)).Should().StartWith("0.3 MB/s");
+    }
+
+    [Fact]
     public void FormatSize_Units()
     {
         FileItem.FormatSize(10).Should().Be("10 B");

@@ -26,10 +26,9 @@ public static class FileJobEndpoints
             || req.Paths is not { Count: > 0 and <= FileJobs.MaxPaths } || req.Count < req.Paths.Count
             || req.Paths.Any(p => p is null || p.TrimEnd('\\').Length <= "C:".Length || p.Length > MaxPathLength))
             return Api.BadRequest("invalid_request");
-        var customerId = await db.Devices.Where(d => d.Id == deviceId).Select(d => (int?)d.CustomerId).FirstOrDefaultAsync();
-        var level = customerId is { } c ? me.LevelFor(c) : AccessLevel.None;
-        if (level == AccessLevel.None) return Api.NotFound();
-        if (level != AccessLevel.Control) return Api.Error(403, "forbidden");
+        var device = await db.Devices.Where(d => d.Id == deviceId).Select(d => new { CustomerId = d.CustomerId ?? Rbac.NoGroup }).FirstOrDefaultAsync();
+        if (device is null) return Api.NotFound();
+        if (me.LevelFor(device.CustomerId) != AccessLevel.Control) return Api.Error(403, "forbidden");
         if (jobs.Exists(req.Id)) return Api.Conflict("job_exists");
         var job = new FileJob(req.Id, deviceId, me.Id, me.Login, Tokens.Hash(me.Token), req.Direction,
             req.Paths.Select(p => p!.TrimEnd('\\')).ToList(), clock.GetUtcNow());
