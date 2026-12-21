@@ -516,7 +516,7 @@ public class FileTransferViewModelTests : IDisposable
         var agent = new FakeFileAgent(a);
         agent.Start(h.Cts.Token);
         var svc = new FileTransferService(_ => Task.FromResult(session), 2, _ => TimeSpan.Zero);
-        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs, svc) { LocalPath = _local };
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs, svc, maxParallel: 1) { LocalPath = _local };
         return (vm, agent, h.Dialogs, h);
     }
 
@@ -534,7 +534,7 @@ public class FileTransferViewModelTests : IDisposable
         vm.StatusText.Should().Be("장비가 오프라인입니다.");
 
         var upload = vm.UploadCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a.txt", FullPath = file } });
-        await Harness.WaitUntil(() => vm.Transfers.SingleOrDefault()?.Status == FileTransferViewModel.WaitingText);
+        await Harness.WaitUntil(() => vm.Transfers.SingleOrDefault()?.Status == TransferItem.DeviceWaitText);
         vm.Transfers.Single().IsFailed.Should().BeFalse();
 
         vm.Dispose();
@@ -671,7 +671,7 @@ public class FileTransferViewModelTests : IDisposable
         agent.Files[@"C:\d\c"].Should().Equal(Bytes("new"));
         dialogs.Conflicts.Should().Equal((@"C:\d\a", true), (@"C:\d\b", true));
         vm.Transfers.Select(t => t.Status).Should().Equal("완료", "완료 (이미 있는 파일 1개 건너뜀)", "완료");
-        vm.ActiveTransfer.Should().BeNull();
+        vm.IsTransferring.Should().BeFalse();
     }
 
     [Fact]
@@ -709,10 +709,10 @@ public class FileTransferViewModelTests : IDisposable
 
         await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new"), Local("b", "new") });
 
-        vm.Transfers.Single().Status.Should().Be("취소됨");
+        vm.Transfers.Select(t => t.Status).Should().Equal("취소됨", "취소됨");
         agent.Files[@"C:\d\a"].Should().Equal(Bytes("old"));
-        agent.Files.Should().NotContainKey(@"C:\d\b");
-        vm.ActiveTransfer.Should().BeNull();
+        agent.Files.Keys.Should().NotContain(@"C:\d\b");
+        vm.IsTransferring.Should().BeFalse();
     }
 
     [Fact]
@@ -738,15 +738,16 @@ public class FileTransferViewModelTests : IDisposable
     public void TransferItem_ShowsChecks_Rate_AndKeepsTheResult()
     {
         var t = new TransferItem();
-        t.Apply(new TransferProgress("a", 0, 0, TransferStage.CheckingRemote));
+        var (run, _) = t.Start(CancellationToken.None);
+        t.Apply(new TransferProgress("a", 0, 0, TransferStage.CheckingRemote), run);
         t.IsIndeterminate.Should().BeTrue();
         t.Percent.Should().Be(0);
         t.Status.Should().Contain("검사 중");
-        t.Apply(new TransferProgress("a", 50, 200));
+        t.Apply(new TransferProgress("a", 50, 200), run);
         t.IsIndeterminate.Should().BeFalse();
         t.Percent.Should().Be(25);
-        t.Finish("완료", failed: false, percent: 100);
-        t.Apply(new TransferProgress("a", 60, 200)); // late update
+        t.Finish(TransferPhase.Done, "완료");
+        t.Apply(new TransferProgress("a", 60, 200), run); // late update
         t.Status.Should().Be("완료");
         t.Percent.Should().Be(100);
 

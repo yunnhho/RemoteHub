@@ -21,7 +21,7 @@ public sealed class FileSessionClosedException : IOException
 }
 
 /// <summary>What a transfer is doing; everything but Transferring is reported only when it takes a while.</summary>
-public enum TransferStage { Transferring, CheckingLocal, CheckingRemote, Listing }
+public enum TransferStage { Transferring, CheckingLocal, CheckingRemote, Listing, WaitingForDevice }
 
 public readonly record struct TransferProgress(string Name, long Done, long Total, TransferStage Stage = TransferStage.Transferring);
 
@@ -172,7 +172,8 @@ public sealed class FileSession : IDisposable
     {
         var id = NewId();
         var env = await RequestAsync(MsgType.FileOp,
-            new FileOp { RequestId = id, Kind = kind, Path = path, NewPath = newPath, Recursive = recursive }, id, _timeout, ct);
+            new FileOp { RequestId = id, Kind = kind, Path = path, NewPath = newPath, Recursive = recursive }, id,
+            recursive ? _checkTimeout : _timeout, ct); // deleting a large folder takes a while
         var r = env.Unpack(FileOpResult.Parser);
         if (!r.Ok) throw new FileTransferException(ErrorText.ToKorean(r.Error));
     }
@@ -208,7 +209,7 @@ public sealed class FileSession : IDisposable
     /// <param name="onAccepted">Called once the agent has accepted the upload.</param>
     /// <returns>False when the file was skipped.</returns>
     public async Task<bool> UploadAsync(string localPath, string remotePath, bool overwrite, IProgress<TransferProgress>? progress, CancellationToken ct,
-        Func<bool>? onExists = null, Action? onAccepted = null)
+        Func<Task<bool>>? onExists = null, Action? onAccepted = null)
     {
         var name = Path.GetFileName(localPath);
         long size = new FileInfo(localPath).Length;
@@ -221,7 +222,7 @@ public sealed class FileSession : IDisposable
             var ready = await BeginUploadAsync();
             if (ready.Error?.Code == "exists" && !overwrite && onExists != null)
             {
-                if (!onExists()) return false;
+                if (!await onExists()) return false;
                 overwrite = true;
                 ready = await BeginUploadAsync();
             }

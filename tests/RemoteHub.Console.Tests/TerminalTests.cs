@@ -30,9 +30,14 @@ public class TerminalTests
         (await agent.ReceiveAsync(h.Cts.Token))!.Unpack(TerminalInput.Parser).Text.Should().Be("hostname");
         vm.Input.Should().BeEmpty();
 
+        int exited = 0;
+        vm.ShellExited += () => exited++;
+        await agent.SendAsync(MsgType.TerminalExit, new TerminalExit { ExitCode = -1, Error = new Error { Code = "shell_failed", Message = "no shell" } }, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.Output.Contains("no shell"));
+        exited.Should().Be(0, "the window stays open to show why");
         await agent.SendAsync(MsgType.TerminalOutput, new TerminalOutput { Text = "PC-A\r\n" }, h.Cts.Token);
         await agent.SendAsync(MsgType.TerminalExit, new TerminalExit { ExitCode = 3 }, h.Cts.Token);
-        await Harness.WaitUntil(() => vm.Output.Contains("코드 3"));
+        await Harness.WaitUntil(() => vm.Output.Contains("코드 3") && exited == 1);
         vm.Output.Should().Contain("PC-A\r\n");
 
         vm.History(-1);

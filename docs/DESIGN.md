@@ -161,8 +161,10 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 업로드: `FileUploadBegin` → Agent는 `<path>.rhpart` 크기로 `FileUploadReady{resume_offset}` (`.rhpart` 옆 `<path>.rhpart.sha256`에 기록된 최종 SHA-256이 이번 업로드와 같을 때만 이어받기, 다르거나 기록이 없으면 `.rhpart`를 지우고 0부터. 완료·해시 불일치 시 기록 삭제) → Console `FileChunk`(1 MiB) 순차 전송, 매 chunk `FileChunkAck` 받고 다음 (stop-and-wait) → 마지막 ACK 후 Agent가 전체 SHA-256 계산·비교, `.rhpart`→최종 이름, `FileComplete`.
 - 다운로드: `FileDownloadBegin{offset}` → Agent `FileDownloadInfo{size,sha256}` 후 offset부터 chunk 전송, Console이 ACK → 끝나면 Console이 검증 후 `FileComplete`를 Agent로 보냄. Console은 로컬 `<local>.rhpart` 옆 `<local>.rhpart.sha256`에 원본 SHA-256을 기록하고, offset>0인데 기록이 없거나 이번 `FileDownloadInfo`의 해시와 다르면(원격 파일이 바뀜) `FileError{cancelled}`로 그 전송을 취소, 임시 파일을 지우고 0부터 다시 Begin. 완료·해시 불일치 시 기록 삭제.
 - 끊기면 Console이 새 FILE 세션을 열고 같은 경로로 다시 Begin → 이어받기. 장비가 `offline`이면 전송(폴더 전송 포함)은 "장비 복구 대기 중"으로 표시하고 3초마다 다시 요청하며 최대 10분 기다림(watchdog이 멈춘 Agent를 되살리는 데 약 6분). 목록·삭제 같은 단일 작업은 기다리지 않고 바로 오류.
-- 같은 이름의 파일: 업로드는 `overwrite=false`로 시작해 Agent가 `exists`로 답하면, 다운로드는 시작 전에 로컬 파일을 보고 **덮어쓰기/건너뛰기/취소**를 묻는다(여러 개면 "모두 적용"). 취소는 그 묶음의 남은 전송도 멈춘다. Agent가 받아들인 뒤의 재시도는 묻지 않고 덮어쓴다.
-- 응답 제한 시간: 응답 하나에 30초. 단 상대가 파일 전체의 SHA-256이나 하위 폴더 전체 목록을 만들어야 하는 응답(`FileDownloadInfo`, 업로드의 `FileComplete`, recursive 목록)은 1시간. Agent는 메시지를 처리하는 동안에도 다음 수신을 걸어 두어 서버 ping에 답한다(아니면 약 45초 뒤 서버가 끊음).
+- 같은 이름의 파일: 업로드는 `overwrite=false`로 시작해 Agent가 `exists`로 답하면, 다운로드는 시작 전에 로컬 파일을 보고 **덮어쓰기/건너뛰기/취소**를 묻는다(여러 개면 "모두 적용"). 취소는 그 묶음의 남은 전송도 멈춘다. Agent가 받아들인 뒤의 재시도와 재개는 묻지 않고 덮어쓴다.
+- 응답 제한 시간: 응답 하나에 30초. 단 상대가 파일 전체의 SHA-256이나 하위 폴더 전체 목록을 만들어야 하는 응답(`FileDownloadInfo`, 업로드의 `FileComplete`, recursive 목록)과 recursive 삭제는 1시간. Agent는 메시지를 처리하는 동안에도 다음 수신을 걸어 두어 서버 ping에 답한다(아니면 약 45초 뒤 서버가 끊음).
+- 동시 전송: 최대 3개, 나머지는 대기. 전송마다 FILE 세션을 따로 쓴다(Agent는 세션 안에서 메시지를 순서대로 처리하므로 한 세션으로는 병렬이 되지 않음). 모두 끝나면 세션 하나만 남긴다. 서버·Agent는 FILE 세션 수를 제한하지 않는다. 같은 대상으로 가는 전송은 중복해서 넣지 않는다.
+- 전송 목록: 선택한 파일·폴더 하나가 한 줄(폴더 안의 현재 파일은 진행 창에만 표시). 진행·대기 중인 줄은 취소, 취소·실패한 줄은 재개(끝난 파일은 다시 보내지 않음). 한 번에 요청한 묶음이 모두 끝나면 결과 알림을 하나 띄운다(전부 취소하면 띄우지 않음).
 - 다운로드 전 로컬 디스크 여유 공간을 확인(부족하면 거부, 네트워크 경로는 확인하지 않음). 1초 넘게 걸리는 전송은 진행 창(진행률·속도·남은 시간·검사 단계·취소)을 띄운다. 취소해도 `.rhpart`는 남아 다음에 이어받는다.
 - 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별.
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).
@@ -175,6 +177,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - PTY가 아님(Win7엔 ConPTY 없음, 리다이렉트된 stdio): Ctrl+C·전체 화면 프로그램(edit, 대화형 프롬프트 일부) 불가. cmd와 PowerShell 모두 현재 경로가 든 프롬프트와 입력한 줄을 셸이 직접 출력하므로 Console은 아무것도 덧붙이지 않음(PowerShell에 `-Command -`를 주면 프롬프트가 나오지 않음). Console 출력은 최근 200,000자만 유지, ↑/↓로 입력 기록.
 - 감사(fail-closed): `terminal.open`(shell), `terminal.input`(**입력 전문**). 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 `TerminalExit{error=audit_unavailable}` / `TerminalOutput`(안내 문구)로 응답. 출력은 기록하지 않음.
 - 터미널 메시지는 TERMINAL 세션에서만 중계(다른 세션에서 보낸 4xx는 relay가 버림 → control 권한만 있는 사용자가 파일 세션으로 셸에 닿을 수 없음).
+- 셸이 스스로 끝나면(`exit`) Console은 터미널 창을 닫는다. 셸을 시작하지 못한 경우는 이유를 보여주려고 열어 둔다.
 - 세션이 끝나면(창 닫기·SessionEnd·Agent 연결 끊김) Agent가 셸 프로세스 트리를 종료. 한계: Agent 서비스가 비정상 종료되면 셸이 남을 수 있음(Job object로 보완 가능). 터미널 세션도 활성 세션이라 그동안 자동 업데이트 설치가 미뤄짐. 현장 PC에 접속 배너는 뜨지 않음(사용자 화면과 무관한 SYSTEM 세션).
 
 ### 자동 업데이트 (AG-06)

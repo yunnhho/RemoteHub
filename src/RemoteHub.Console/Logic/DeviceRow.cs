@@ -53,7 +53,7 @@ public sealed partial class DeviceRow : ObservableObject
         _diskUsedPercent = WorstDiskUsed(d.Disks.Select(x => (x.TotalBytes, x.FreeBytes)));
         _loggedInUser = d.LoggedInUser ?? ""; _ipText = string.Join(", ", d.IpAddresses);
         _os = d.Os ?? ""; _agentVersion = d.AgentVersion ?? ""; _lastSeen = d.LastSeen;
-        _sessionsText = string.Join(", ", d.ActiveSessions); _monitors = d.Monitors;
+        _sessionsText = string.Join(", ", d.ActiveSessions.Distinct()); _monitors = d.Monitors;
         _warningText = WarningFor(d.HardwareConflict, d.HardwareIdMissing);
     }
 
@@ -71,7 +71,7 @@ public sealed partial class DeviceRow : ObservableObject
     {
         Online = s.Online;
         if (s.LastSeenUnixMs > 0) LastSeen = DateTimeOffset.FromUnixTimeMilliseconds(s.LastSeenUnixMs);
-        SessionsText = string.Join(", ", s.ActiveSessions);
+        SessionsText = string.Join(", ", s.ActiveSessions.Distinct()); // parallel transfers: one session each
         WarningText = WarningFor(s.HardwareConflict, s.HardwareIdMissing);
         var hb = s.LastHeartbeat;
         if (hb == null) return;

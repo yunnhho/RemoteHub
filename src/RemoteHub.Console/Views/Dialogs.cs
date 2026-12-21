@@ -17,7 +17,7 @@ public sealed class MessageDialog : Window
 {
     private const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
 
-    private MessageDialog(string message, string title, DialogKind kind)
+    private MessageDialog(string message, string title, DialogKind kind, bool modal = true)
     {
         DialogChrome.Apply(this, title);
         var (glyph, color) = kind switch
@@ -39,7 +39,11 @@ public sealed class MessageDialog : Window
 
         var primary = DialogChrome.Button(kind == DialogKind.Question ? "예" : "확인", accent: true);
         primary.IsDefault = true;
-        primary.Click += (_, _) => DialogResult = true;
+        primary.Click += (_, _) =>
+        {
+            if (modal) DialogResult = true;
+            else Close();
+        };
         Button? secondary = null;
         if (kind == DialogKind.Question) { secondary = DialogChrome.Button("아니요", accent: false); secondary.IsCancel = true; }
         else primary.IsCancel = true; // Esc closes a notice too
@@ -55,6 +59,13 @@ public sealed class MessageDialog : Window
         else d.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         return d.ShowDialog() == true;
     }
+
+    /// <summary>Does not block or take the keyboard (the user may be typing into a remote screen); stays on top until closed.</summary>
+    public static void Notify(string message, string title, DialogKind kind) =>
+        new MessageDialog(message, title, kind, modal: false)
+        {
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Topmost = true, ShowActivated = false,
+        }.Show();
 }
 
 /// <summary>Tiny single-input dialog built in code (no XAML needed).</summary>

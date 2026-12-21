@@ -20,6 +20,7 @@ public partial class TerminalWindow : Window
             InputBox.Focus();
             await _vm.InitAsync();
         };
+        _vm.ShellExited += Close;
         Closed += (_, _) => _vm.Dispose();
     }
 

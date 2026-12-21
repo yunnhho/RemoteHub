@@ -1,0 +1,320 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using RemoteHub.Console.Logic;
+using RemoteHub.Console.Models;
+using RemoteHub.Console.Services;
+using RemoteHub.Console.ViewModels;
+using RemoteHub.Console.Views;
+using RemoteHub.Protocol;
+using RemoteHub.Protocol.Transport;
+
+namespace RemoteHub.Console.Tests;
+
+/// <summary>Parallel transfers, cancel/resume, notices. Runs on a dispatcher thread like the real window.</summary>
+public sealed class TransferQueueTests : IDisposable
+{
+    private readonly string _local = Path.Combine(Path.GetTempPath(), "rh-queue-" + Guid.NewGuid().ToString("N"));
+    private readonly List<FakeFileAgent> _agents = new();
+    private readonly List<TransferNotice> _notices = new();
+    private readonly CancellationTokenSource _cts = new(TimeSpan.FromSeconds(30));
+    private TaskCompletionSource _hold = new(); // agents answer uploads/downloads once this completes
+
+    public TransferQueueTests() => Directory.CreateDirectory(_local);
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        try { Directory.Delete(_local, true); } catch (IOException) { }
+    }
+
+    private static void RunUi(Func<Task> body)
+    {
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            var ui = Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(ui));
+            ui.BeginInvoke(async () =>
+            {
+                try { await body(); }
+                catch (Exception ex) { error = ex; }
+                ui.BeginInvokeShutdown(DispatcherPriority.Normal);
+            });
+            Dispatcher.Run();
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(40)).Should().BeTrue("the test must finish");
+        if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+    }
+
+    private FileTransferViewModel Make(Harness h)
+    {
+        var svc = new FileTransferService(_ =>
+        {
+            var (c, a) = MemoryTransport.CreatePair();
+            var session = new FileSession(new EnvelopeConnection(c, Channel.File, "F"));
+            session.Start(_cts.Token);
+            var agent = new FakeFileAgent(a, _agents.FirstOrDefault()) { Hold = () => _hold.Task };
+            agent.Start(_cts.Token);
+            _agents.Add(agent);
+            return Task.FromResult(session);
+        }, 2, _ => TimeSpan.Zero);
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs, svc)
+        {
+            LocalPath = _local, RemoteDir = @"C:\d",
+        };
+        vm.Finished += _notices.Add;
+        return vm;
+    }
+
+    private FileItem Local(string name)
+    {
+        var path = Path.Combine(_local, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, name);
+        return new FileItem { Name = name, FullPath = path };
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        for (int i = 0; !condition(); i++)
+        {
+            i.Should().BeLessThan(1000, "the condition must become true");
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
+    public void ThreeRun_TheRestWait_AWaitingOneCanBeCancelledAndResumed() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var selected = new List<FileItem> { Local("1"), Local("2"), Local("3"), Local("4"), Local("5") };
+
+        var all = vm.UploadCommand.ExecuteAsync(selected);
+        await Until(() => vm.ActiveTransfers.Count == FileTransferViewModel.MaxParallel);
+        vm.IsTransferring.Should().BeTrue();
+        vm.WaitingText.Should().Be("대기 중 2개");
+        vm.SelectedLocal = Local("6");
+        vm.UploadCommand.CanExecute(null).Should().BeTrue("more can be queued while transfers run");
+
+        var fifth = new List<TransferItem> { vm.Transfers[4] };
+        vm.CancelTransfersCommand.CanExecute(fifth).Should().BeTrue();
+        vm.CancelTransfersCommand.Execute(fifth);
+        await Until(() => vm.Transfers[4].Phase == TransferPhase.Cancelled);
+        vm.ResumeTransfersCommand.CanExecute(fifth).Should().BeTrue();
+
+        _hold.SetResult();
+        await all;
+        vm.Transfers.Take(4).Should().OnlyContain(t => t.Phase == TransferPhase.Done);
+        _agents[0].Files.Should().HaveCount(4);
+        _notices.Should().ContainSingle();
+        _notices[0].Should().Be(new TransferNotice("업로드 완료", "성공 4개, 실패 0개, 취소 1개", false));
+        selected.Should().BeEmpty("finished transfers are deselected");
+
+        await vm.ResumeTransfersCommand.ExecuteAsync(fifth);
+        _agents[0].Files.Keys.Should().Contain(@"C:\d\5");
+        _notices.Last().Message.Should().Be("5\n완료");
+        vm.IsTransferring.Should().BeFalse();
+        vm.WaitingText.Should().BeEmpty();
+    });
+
+    [Fact]
+    public void CancelledFolder_Resumes_WithoutRedoingOrAskingAgain_AndKeepsItsName() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        foreach (var n in new[] { "a", "b", "c" }) Local(@"proj\" + n);
+        var proj = new FileItem { Name = "proj", FullPath = Path.Combine(_local, "proj"), IsDirectory = true };
+        await vm.RefreshRemoteAsync(); // creates the first agent
+        // The first file goes through, the second one hangs in the agent
+        _hold.SetResult();
+        _agents[0].OnUploaded = n => { if (n == 1) _hold = new TaskCompletionSource(); };
+        var run = vm.UploadCommand.ExecuteAsync(new List<FileItem> { proj });
+        await Until(() => _agents[0].Files.Count == 1 && vm.Transfers[0].CurrentName == "a");
+        vm.Transfers[0].Name.Should().Be("proj");
+        vm.Transfers[0].Cancel();
+        await run;
+        _notices.Should().BeEmpty("the user cancelled everything");
+
+        _agents.ForEach(a => a.OnUploaded = null);
+        _hold.TrySetResult();
+        await vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+
+        vm.Transfers.Single().Status.Should().Be("완료");
+        _agents[0].Files.Should().HaveCount(3);
+        h.Dialogs.Conflicts.Should().BeEmpty("the first file is this transfer's own");
+        _agents.Sum(a => a.BeginsOf(@"C:\d\proj\a")).Should().Be(1);
+    });
+
+    [Fact]
+    public void SameTargetTwice_IsNotQueued() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var one = Local("1");
+        var first = vm.UploadCommand.ExecuteAsync(new List<FileItem> { one });
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { one });
+        vm.Transfers.Should().ContainSingle();
+        vm.StatusText.Should().Contain("이미 전송 중");
+        _hold.SetResult();
+        await first;
+    });
+
+    [Fact]
+    public void Notice_ListsFailuresFirst() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        _hold.SetResult();
+        var missing = new FileItem { Name = "gone", FullPath = Path.Combine(_local, "gone") };
+
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), missing });
+
+        _notices.Single().Title.Should().Be("업로드 일부 실패");
+        _notices.Single().Failed.Should().BeTrue();
+        _notices.Single().Message.Should().StartWith("성공 1개, 실패 1개\n\ngone - 실패: ");
+    });
+
+    [Fact]
+    public void Delete_SeveralItems_AsksOnce_ReportsWhatFailed() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var items = new List<FileItem>
+        {
+            new() { Name = "x", FullPath = @"C:\d\x" }, new() { Name = "bad", FullPath = @"C:\bad", IsDirectory = true },
+            new() { Name = "y", FullPath = @"C:\d\y" },
+        };
+
+        h.Dialogs.ConfirmResult = false;
+        await vm.RemoteDeleteCommand.ExecuteAsync(items);
+        _agents.Should().BeEmpty();
+
+        h.Dialogs.ConfirmResult = true;
+        await vm.RemoteDeleteCommand.ExecuteAsync(items);
+        h.Dialogs.Confirms.Last().Should().Contain("3개").And.Contain("폴더 1개").And.Contain("bad");
+        _agents.SelectMany(a => a.Deleted).Should().Equal(@"C:\d\x", @"C:\d\y");
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().StartWith("bad - ");
+    });
+
+    [Fact]
+    public void Replace_KeepsUnchangedRows()
+    {
+        FileItem Item(string name, long size = 1) => new() { Name = name, Size = size };
+        var a = Item("a");
+        var list = new ObservableCollection<FileItem> { a, Item("b"), Item("c") };
+        FileTransferViewModel.Replace(list, new List<FileItem> { Item("a"), Item("aa"), Item("b", 2), Item("d") });
+        list.Select(i => i.Name + i.Size).Should().Equal("a1", "aa1", "b2", "d1");
+        list[0].Should().BeSameAs(a);
+        FileTransferViewModel.Replace(list, new List<FileItem> { Item("z") });
+        list.Select(i => i.Name).Should().Equal("z");
+        FileTransferViewModel.Replace(list, new List<FileItem>());
+        list.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ResumedTogether_CancelInTheQuestion_StopsAllOfThem() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        await vm.RefreshRemoteAsync(); // creates the first agent
+        foreach (var n in new[] { "1", "2" }) _agents[0].Files[@"C:\d\" + n] = new byte[] { 9 };
+        foreach (var n in new[] { "1", "2" }) // two separate clicks, each cancelled before the agent answers
+        {
+            var run = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local(n) });
+            await Until(() => vm.ActiveTransfers.Count == 1);
+            vm.CancelAllCommand.Execute(null);
+            await run;
+        }
+        _hold.SetResult();
+        h.Dialogs.ConflictAnswers.Enqueue((ConflictChoice.Cancel, false));
+
+        await vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+
+        h.Dialogs.Conflicts.Should().ContainSingle();
+        vm.Transfers.Should().HaveCount(2).And.OnlyContain(t => t.Phase == TransferPhase.Cancelled);
+    });
+
+    [Fact]
+    public void RemoteList_LatestRequestWins_WhenAnswersComeOutOfOrder() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var slow = new TaskCompletionSource();
+        int opened = 0;
+        var svc = new FileTransferService(async _ =>
+        {
+            var name = ++opened == 1 ? "old" : "new";
+            var (c, a) = MemoryTransport.CreatePair();
+            var session = new FileSession(new EnvelopeConnection(c, Channel.File, "F"));
+            session.Start(_cts.Token);
+            var agent = new FakeFileAgent(a);
+            agent.ListEntries.Add(new FileEntry { Name = name, FullPath = @"C:\" + name });
+            agent.Start(_cts.Token);
+            if (name == "old") await slow.Task;
+            return session;
+        });
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs, svc);
+
+        var first = vm.RefreshRemoteAsync();
+        await vm.RefreshRemoteAsync();
+        slow.SetResult();
+        await first;
+
+        vm.RemoteItems.Select(i => i.Name).Should().Equal("new");
+    });
+
+    [Fact]
+    public void BrokenOffCopy_DoesNotLeaveItsSessionForOthers() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        _hold.SetResult();
+        await vm.RefreshRemoteAsync();
+        _agents[0].BadAckOffset = true;
+
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") }); // refreshes the remote list afterwards
+
+        vm.Transfers.Single().Phase.Should().Be(TransferPhase.Failed);
+        _agents.Should().HaveCount(2, "the refresh opened a new session");
+    });
+
+    /// <summary>The drag itself needs a real mouse; this covers which rows a band selects.</summary>
+    [Fact]
+    public void RubberBand_SelectsTheRowsPassedOver_FromARowOrTheEmptyArea() => RunUi(async () =>
+    {
+        var list = new ListView
+        {
+            SelectionMode = SelectionMode.Extended, ItemsSource = Enumerable.Range(0, 200).Select(i => "row " + i).ToList(),
+            View = new GridView { Columns = { new GridViewColumn { Header = "h", Width = 200 } } },
+        };
+        var window = new Window { Content = list, Width = 300, Height = 300, Left = -5000, ShowActivated = false, ShowInTaskbar = false };
+        window.Show();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Point Row(int i)
+        {
+            var row = (ListViewItem)list.ItemContainerGenerator.ContainerFromIndex(i);
+            return row.TranslatePoint(new Point(5, row.ActualHeight / 2), list);
+        }
+        string Selected() => string.Join(",", list.SelectedItems.Cast<string>().Select(s => s[4..]).OrderBy(int.Parse));
+
+        list.SelectedIndex = 7;
+        var band = new RubberBand(list, Row(3));
+        band.MoveTo(Row(5));
+        Selected().Should().Be("3,4,5");
+        band.MoveTo(Row(1));
+        Selected().Should().Be("1,2,3");
+
+        list.ItemsSource = new List<string> { "row 0", "row 1", "row 2" };
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var fromBelow = new RubberBand(list, new Point(20, list.ActualHeight - 10));
+        fromBelow.MoveTo(new Point(40, list.ActualHeight - 20));
+        Selected().Should().BeEmpty();
+        fromBelow.MoveTo(Row(1));
+        Selected().Should().Be("1,2");
+        window.Close();
+    });
+}
