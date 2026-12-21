@@ -57,6 +57,9 @@ public sealed class WpfDialogService : IDialogService
     public string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false) =>
         PromptDialog.Ask(Owner, title, label, defaultValue, isPassword);
 
+    public string? PromptPassword(string title, string label, Func<string, Task<string?>> check) =>
+        PromptDialog.Ask(Owner, title, label, "", isPassword: true, check);
+
     public string[]? PickFiles(string filter)
     {
         var d = new OpenFileDialog { Multiselect = true, Filter = filter };

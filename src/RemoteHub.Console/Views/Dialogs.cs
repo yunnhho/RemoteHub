@@ -74,29 +74,51 @@ public sealed class PromptDialog : Window
 {
     private readonly TextBox? _text;
     private readonly PasswordBox? _password;
+    private string Value => _text?.Text ?? _password!.Password;
 
-    private PromptDialog(string title, string label, string defaultValue, bool isPassword)
+    internal PromptDialog(string title, string label, string defaultValue, bool isPassword, Func<string, Task<string?>>? check = null)
     {
         DialogChrome.Apply(this, title);
         var panel = new StackPanel { Margin = new Thickness(24, 12, 24, 20) };
         panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 6), TextWrapping = TextWrapping.Wrap });
         if (isPassword) { _password = new PasswordBox(); panel.Children.Add(_password); }
         else { _text = new TextBox { Text = defaultValue }; panel.Children.Add(_text); }
+        var error = new TextBlock { Foreground = Brushes.Firebrick, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        panel.Children.Add(error);
         var ok = DialogChrome.Button("확인", accent: true);
         ok.IsDefault = true;
-        ok.Click += (_, _) => DialogResult = true;
+        ok.Click += async (_, _) =>
+        {
+            if (check != null)
+            {
+                panel.IsEnabled = ok.IsEnabled = false;
+                var problem = await check(Value);
+                if (!IsVisible) return; // cancelled, or closed by a logout, meanwhile
+                panel.IsEnabled = ok.IsEnabled = true;
+                if (problem != null)
+                {
+                    error.Text = problem;
+                    error.Visibility = Visibility.Visible;
+                    _password?.Clear();
+                    (_text as UIElement ?? _password)!.Focus();
+                    return;
+                }
+            }
+            DialogResult = true;
+        };
         var cancel = DialogChrome.Button("취소", accent: false);
         cancel.IsCancel = true;
         Content = DialogChrome.Layout(panel, ok, cancel);
         Loaded += (_, _) => { (_text as UIElement ?? _password)!.Focus(); _text?.SelectAll(); };
     }
 
-    public static string? Ask(Window? owner, string title, string label, string defaultValue, bool isPassword)
+    public static string? Ask(Window? owner, string title, string label, string defaultValue, bool isPassword,
+        Func<string, Task<string?>>? check = null)
     {
-        var d = new PromptDialog(title, label, defaultValue, isPassword);
+        var d = new PromptDialog(title, label, defaultValue, isPassword, check);
         if (owner is { IsLoaded: true }) d.Owner = owner;
         else d.WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        return d.ShowDialog() == true ? (d._text?.Text ?? d._password!.Password) : null;
+        return d.ShowDialog() == true ? d.Value : null;
     }
 }
 

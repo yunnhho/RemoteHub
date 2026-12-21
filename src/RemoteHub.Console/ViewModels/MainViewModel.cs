@@ -294,19 +294,26 @@ public sealed partial class MainViewModel : ObservableObject
     private async Task ChangePasswordAsync()
     {
         const string title = "비밀번호 변경";
-        var current = _dialogs.Prompt(title, "현재 비밀번호", "", true);
-        if (string.IsNullOrEmpty(current)) return;
-        try { await _session.Api.SendAsync(HttpMethod.Post, "api/auth/verify-password", new { password = current }); }
-        catch (ApiException ex)
+        const int minLength = 10; // the server checks it too
+        var expired = false;
+        var current = _dialogs.PromptPassword(title, "현재 비밀번호", async entered =>
         {
-            if (ex.StatusCode != System.Net.HttpStatusCode.Unauthorized) _dialogs.Error(ex.Message, title);
-            return;
-        }
-        var next = _dialogs.Prompt(title, "새 비밀번호 (10자 이상)", "", true);
-        if (string.IsNullOrEmpty(next)) return;
-        var again = _dialogs.Prompt(title, "새 비밀번호 확인", "", true);
+            if (entered.Length == 0) return "현재 비밀번호를 입력하세요.";
+            try { await _session.Api.SendAsync(HttpMethod.Post, "api/auth/verify-password", new { password = entered }); }
+            catch (ApiException ex)
+            {
+                expired = ex.StatusCode == System.Net.HttpStatusCode.Unauthorized; // back to the login window
+                return expired ? null : ex.Message;
+            }
+            return null;
+        });
+        if (current == null || expired) return;
+        var next = _dialogs.PromptPassword(title, "새 비밀번호 (" + minLength + "자 이상)", entered =>
+            Task.FromResult(entered.Length < minLength ? "비밀번호는 " + minLength + "자 이상이어야 합니다." : null));
+        if (next == null) return;
+        var again = _dialogs.PromptPassword(title, "새 비밀번호 확인", entered =>
+            Task.FromResult(entered != next ? "새 비밀번호와 다릅니다. 다시 입력하세요." : null));
         if (again == null) return;
-        if (next != again) { _dialogs.Error("새 비밀번호가 서로 다릅니다. 다시 시도하세요.", title); return; }
         try
         {
             await _session.Api.SendAsync(HttpMethod.Post, "api/auth/change-password", new { currentPassword = current, newPassword = next });
