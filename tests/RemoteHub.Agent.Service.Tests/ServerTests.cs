@@ -506,6 +506,89 @@ namespace RemoteHub.Agent.Service.Tests
             }
         }
 
+        /// <summary>Device deleted on the server, then re-enrolled with a new code: device.dat survives an uninstall and used to win over the code.</summary>
+        [Theory]
+        [InlineData(401)]
+        [InlineData(409)]
+        public async Task Host_OldTokenRefused_EnrollsWithTheNewCode(int refusal)
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                var statuses = new ConcurrentQueue<string>();
+                var wsAuth = new ConcurrentQueue<string>();
+                int enrolls = 0;
+                using (var cts = new CancellationTokenSource(20000)) // limit only: the new token's connection ends the run
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    if (ctx.Request.Url.AbsolutePath == "/api/agent/enroll")
+                    {
+                        Interlocked.Increment(ref enrolls);
+                        if (File.Exists(paths.StatusJson)) statuses.Enqueue(File.ReadAllText(paths.StatusJson));
+                        await TestHttpServer.WriteAsync(ctx, 200, Encoding.UTF8.GetBytes("{\"deviceId\":\"new\",\"deviceToken\":\"newtok\"}"));
+                        return;
+                    }
+                    var auth = ctx.Request.Headers["Authorization"];
+                    wsAuth.Enqueue(auth);
+                    if (auth == "Device newtok") cts.Cancel();
+                    await TestHttpServer.WriteAsync(ctx, refusal, new byte[0]);
+                }))
+                {
+                    new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
+                    DeviceStore.Save(paths.DeviceDat, new DeviceCredentials("old", "oldtok"));
+                    await new AgentHost(paths).RunAsync(cts.Token);
+                }
+                Assert.Equal(new[] { "Device oldtok", "Device newtok" }, wsAuth);
+                Assert.Equal(1, enrolls);
+                Assert.Empty(statuses); // no "revoked" in between: the setup program would report it as the result
+                Assert.Equal("new", DeviceStore.Load(paths.DeviceDat).DeviceId);
+                Assert.Null(AgentSettings.Load(paths.AgentJson).EnrollCode);
+            }
+        }
+
+        /// <summary>Reinstall with a code while device.dat is still valid: a code left on disk would undo a later revocation.</summary>
+        [Fact]
+        public async Task Host_OldTokenAccepted_DropsTheUnusedCode()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                int connects = 0;
+                using (var cts = new CancellationTokenSource(20000)) // limit only: the second connection ends the run
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    if (Interlocked.Increment(ref connects) >= 2) { cts.Cancel(); return; }
+                    var ws = (await ctx.AcceptWebSocketAsync(null)).WebSocket;
+                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+                }))
+                {
+                    new AgentSettings { ServerUrl = server.Url, EnrollCode = "CODE" }.Save(paths.AgentJson);
+                    DeviceStore.Save(paths.DeviceDat, new DeviceCredentials("d", "t"));
+                    await new AgentHost(paths).RunAsync(cts.Token);
+                }
+                Assert.Null(AgentSettings.Load(paths.AgentJson).EnrollCode);
+                Assert.Equal("d", DeviceStore.Load(paths.DeviceDat).DeviceId);
+            }
+        }
+
+        [Fact]
+        public async Task Host_OldTokenRefused_BadNewCode_KeepsTheOldCredentials()
+        {
+            using (var dir = new TempDir())
+            {
+                var paths = new AgentPaths(dir.Path);
+                using (var server = new TestHttpServer(ctx => TestHttpServer.WriteAsync(ctx, 401, new byte[0])))
+                {
+                    new AgentSettings { ServerUrl = server.Url, EnrollCode = "USED" }.Save(paths.AgentJson);
+                    DeviceStore.Save(paths.DeviceDat, new DeviceCredentials("old", "oldtok"));
+                    using (var cts = new CancellationTokenSource(3000))
+                        await new AgentHost(paths).RunAsync(cts.Token);
+                }
+                Assert.Contains("invalid_code", File.ReadAllText(paths.StatusJson));
+                Assert.Equal("old", DeviceStore.Load(paths.DeviceDat).DeviceId);
+            }
+        }
+
         [Fact]
         public async Task Host_Revoked401_RetriesWithoutCrashing()
         {

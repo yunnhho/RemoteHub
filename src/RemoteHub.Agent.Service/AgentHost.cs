@@ -102,11 +102,21 @@ namespace RemoteHub.Agent.Service
                     _runtime.SetConnectedCertificate(transport.ServerCertFingerprint);
                     Log.Info("connected to " + settings.ServerUrl + " as device " + creds.DeviceId);
                     AgentStatus.Write(_paths, AgentStatus.Connected);
+                    DropUnusedCode(settings);
                     up = Stopwatch.StartNew();
                     await new ControlSession(conn, _runtime, () => { Liveness.Touch(_paths); return _collector.Collect(); }).RunAsync(ct).ConfigureAwait(false);
                     Log.Info("control connection closed by server");
                     AgentStatus.Write(_paths, AgentStatus.Unreachable);
                 }
+            }
+            // A code next to refused credentials means someone re-enrolls this PC (device.dat survives an uninstall). No "revoked" status
+            // here: setup would show it as the result. The old credentials stay until the server accepts the code.
+            catch (WsHandshakeException ex) when ((ex.StatusCode == 401 || ex.StatusCode == 409) && !string.IsNullOrEmpty(settings.EnrollCode))
+            {
+                Log.Warn("device token refused (" + ex.StatusCode + ") - enrolling with the new code");
+                if (await EnrollAsync(settings, ct).ConfigureAwait(false) == null) return _backoff.Next();
+                SaveEnrollment(settings);
+                return TimeSpan.Zero;
             }
             catch (WsHandshakeException ex) when (ex.StatusCode == 401)
             {
@@ -149,6 +159,21 @@ namespace RemoteHub.Agent.Service
                 Log.Error("enrollment failed", ex);
                 AgentStatus.Write(_paths, AgentStatus.Classify(ex), ex);
                 return null;
+            }
+        }
+
+        /// <summary>The server accepted the stored credentials: a code left on disk would let a later revoked or cloned PC enroll itself again.</summary>
+        private void DropUnusedCode(AgentSettings settings)
+        {
+            if (string.IsNullOrEmpty(settings.EnrollCode)) return;
+            try
+            {
+                settings.EnrollCode = null;
+                settings.Save(_paths.AgentJson);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Log.Error("removing the unused enrollment code failed (will retry on the next connection)", ex);
             }
         }
 

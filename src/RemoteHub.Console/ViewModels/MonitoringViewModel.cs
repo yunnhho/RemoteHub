@@ -72,7 +72,7 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
         _dialogs = dialogs;
         _devices.CollectionChanged += OnDevicesChanged;
         SyncCustomers();
-        SelectedCustomer = Customers.Skip(1).FirstOrDefault() ?? Customers.FirstOrDefault(); // first real customer, as before "전체" existed
+        SelectedCustomer = All;
     }
 
     public void Dispose()

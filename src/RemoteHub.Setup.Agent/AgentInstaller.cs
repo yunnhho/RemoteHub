@@ -110,6 +110,12 @@ namespace RemoteHub.Setup.Agent
             if (r.ExitCode != 0) throw new SetupException("등록 정보를 저장하지 못했습니다. " + r.Output.Trim());
         }
 
+        /// <summary>Refused credentials too: an attempt that began before the new code was written still reports them; the next one uses the code.</summary>
+        private static bool MayStillRecover(string state)
+        {
+            return state == "unreachable" || state == "error" || state == AgentStatusReader.Revoked || state == AgentStatusReader.HardwareConflict;
+        }
+
         private string WaitForState(DateTime since)
         {
             string last = null;
@@ -117,7 +123,7 @@ namespace RemoteHub.Setup.Agent
             while (DateTime.UtcNow < deadline)
             {
                 last = AgentStatusReader.TryRead(StatusPath, since) ?? last;
-                if (last != null && last != "unreachable" && last != "error") break; // those two may still recover
+                if (last != null && !MayStillRecover(last)) break;
                 Thread.Sleep(PollMilliseconds);
             }
             // "connected" is written once; if that happened just before `since`, the file still holds it.
