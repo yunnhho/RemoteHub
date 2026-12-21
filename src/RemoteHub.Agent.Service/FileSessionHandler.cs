@@ -74,10 +74,14 @@ namespace RemoteHub.Agent.Service
 
         public async Task RunAsync(CancellationToken ct)
         {
+            // The next receive is already pending while a message is handled: it answers the server's pings. Hashing a large
+            // file takes minutes, and a side that stays silent for about 45 s is disconnected.
+            var next = _conn.ReceiveAsync(ct);
             while (!ct.IsCancellationRequested)
             {
-                var env = await _conn.ReceiveAsync(ct).ConfigureAwait(false);
+                var env = await next.ConfigureAwait(false);
                 if (env == null) return;
+                next = _conn.ReceiveAsync(ct);
                 await HandleAsync(env, ct).ConfigureAwait(false);
             }
         }

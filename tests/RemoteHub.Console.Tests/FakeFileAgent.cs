@@ -17,7 +17,7 @@ internal sealed class FakeFileAgent
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
     public bool CorruptHash, FailDownloadInfo, BadAckOffset, FailComplete;
     public int ChunksReceived;
-    public int DownloadBegins;
+    public int DownloadBegins, UploadBegins;
     public readonly List<string> PeerErrors = new();
     public Task Loop = Task.CompletedTask;
 
@@ -40,6 +40,12 @@ internal sealed class FakeFileAgent
                 {
                     case MsgType.FileUploadBegin:
                         var b = env.Unpack(FileUploadBegin.Parser);
+                        UploadBegins++;
+                        if (!b.Overwrite && Files.ContainsKey(b.RemotePath)) // like the real agent
+                        {
+                            await Conn.SendAsync(MsgType.FileUploadReady, new FileUploadReady { TransferId = b.TransferId, Error = new Error { Code = "exists" } }, ct);
+                            break;
+                        }
                         upPath = b.RemotePath; upSize = b.Size; upSha = b.Sha256Hex;
                         Partials.TryAdd(upPath, Array.Empty<byte>());
                         await Conn.SendAsync(MsgType.FileUploadReady, new FileUploadReady { TransferId = b.TransferId, ResumeOffset = (ulong)Partials[upPath].Length }, ct);

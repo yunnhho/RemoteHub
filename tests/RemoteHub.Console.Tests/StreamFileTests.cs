@@ -368,7 +368,7 @@ public class FileTransferTests : IDisposable
         }, 3, _ => TimeSpan.FromMilliseconds(5));
 
         var data = Data(ProtocolInfo.FileChunkSize * 2 + 10);
-        await svc.UploadAsync(WriteLocal("res.bin", data), @"C:\res", true, null, cts.Token);
+        await svc.UploadAsync(WriteLocal("res.bin", data), @"C:\res", null, null, cts.Token);
 
         opens.Should().Be(2);
         agents[1].Files[@"C:\res"].Should().Equal(data);
@@ -404,7 +404,7 @@ public class FileTransferTests : IDisposable
         var data = Data(ProtocolInfo.FileChunkSize * 2 + 10);
 
         // Act
-        await svc.UploadAsync(WriteLocal("off.bin", data), @"C:\off", true, null, cts.Token);
+        await svc.UploadAsync(WriteLocal("off.bin", data), @"C:\off", null, null, cts.Token);
 
         // Assert
         waits.Should().Be(5);
@@ -423,7 +423,7 @@ public class FileTransferTests : IDisposable
         opens.Should().Be(1);
 
         var folder = Directory.CreateDirectory(Path.Combine(_dir, "offline-folder")).FullName;
-        await Assert.ThrowsAsync<DeviceOfflineException>(() => svc.UploadFolderAsync(folder, @"C:\d", true, null, CancellationToken.None));
+        await Assert.ThrowsAsync<DeviceOfflineException>(() => svc.UploadFolderAsync(folder, @"C:\d", null, null, CancellationToken.None));
         opens.Should().BeGreaterThan(2);
     }
 
@@ -441,9 +441,113 @@ public class FileTransferTests : IDisposable
             new FakeFileAgent(a).Start(cts.Token);
             return Task.FromResult(s);
         }, 3, _ => TimeSpan.Zero);
-        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadAsync(@"C:\nope", Path.Combine(_dir, "n"), null, cts.Token));
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadAsync(@"C:\nope", Path.Combine(_dir, "n"), null, null, cts.Token));
         opens.Should().Be(1);
         svc.Dispose();
+    }
+
+    [Fact]
+    public async Task Upload_LostAnswerAfterFinish_RetriesWithoutAsking()
+    {
+        // Arrange: the first agent accepts the upload, stores the file and drops before saying so
+        var agents = new List<FakeFileAgent>();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var svc = new FileTransferService(async _ =>
+        {
+            var (c, a) = MemoryTransport.CreatePair();
+            var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F"));
+            s.Start(cts.Token);
+            var agent = new FakeFileAgent(a);
+            if (agents.Count == 0) agent.DropAfterChunks = 1;
+            else { await agents[0].Loop; agent.Files[@"C:\one"] = Data(10); }
+            agent.Start(cts.Token);
+            agents.Add(agent);
+            return s;
+        }, 3, _ => TimeSpan.Zero);
+
+        // Act
+        var skipped = await svc.UploadAsync(WriteLocal("one.bin", Data(10)), @"C:\one", _ => throw new InvalidOperationException("asked"), null, cts.Token);
+
+        // Assert
+        skipped.Should().Be(0);
+        agents.Should().HaveCount(2);
+    }
+
+    /// <summary>The agent hashes the whole file before its first answer: longer than the normal reply timeout.</summary>
+    [Fact]
+    public async Task Download_SlowRemoteCheck_IsNotATimeout_AndIsReported()
+    {
+        var (c, a) = MemoryTransport.CreatePair();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F"), TimeSpan.FromMilliseconds(200));
+        s.Start(cts.Token);
+        var agent = new EnvelopeConnection(a, Channel.File);
+        var stages = new System.Collections.Concurrent.ConcurrentQueue<TransferStage>();
+        var data = Data(5);
+
+        var download = s.DownloadAsync(@"C:\big", Path.Combine(_dir, "big"), new SyncProgress(p => stages.Enqueue(p.Stage)), cts.Token);
+        var begin = (await agent.ReceiveAsync(cts.Token))!.Unpack(FileDownloadBegin.Parser);
+        await Task.Delay(1300);
+        await agent.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo
+        {
+            TransferId = begin.TransferId, Size = 5, Sha256Hex = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)),
+        }, cts.Token);
+        await agent.SendAsync(MsgType.FileChunk, new FileChunk { TransferId = begin.TransferId, Data = Google.Protobuf.ByteString.CopyFrom(data) }, cts.Token);
+
+        await download;
+        File.ReadAllBytes(Path.Combine(_dir, "big")).Should().Equal(data);
+        stages.First().Should().Be(TransferStage.CheckingRemote);
+    }
+
+    /// <summary>The user cancels while the agent is still checking a large file: the next request must not wait for that agent.</summary>
+    [Fact]
+    public async Task Service_CancelledTransfer_NextRequestUsesANewSession()
+    {
+        using var life = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var cancel = new CancellationTokenSource();
+        var silent = new List<EnvelopeConnection>();
+        int opens = 0;
+        using var svc = new FileTransferService(_ =>
+        {
+            var (c, a) = MemoryTransport.CreatePair();
+            var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F"));
+            s.Start(life.Token);
+            if (opens++ == 0) silent.Add(new EnvelopeConnection(a, Channel.File));
+            else new FakeFileAgent(a).Start(life.Token);
+            return Task.FromResult(s);
+        }, 1);
+
+        var download = svc.DownloadAsync(@"C:\big", Path.Combine(_dir, "big"), null, null, cancel.Token);
+        await silent[0].ReceiveAsync(life.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download);
+
+        await svc.ListAsync("", false, life.Token);
+        opens.Should().Be(2);
+    }
+
+    private sealed class SyncProgress(Action<TransferProgress> report) : IProgress<TransferProgress>
+    {
+        public void Report(TransferProgress value) => report(value);
+    }
+
+    [Fact]
+    public async Task Download_LocalDiskFull_IsRefusedBeforeCopying()
+    {
+        var (c, a) = MemoryTransport.CreatePair();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F"), freeBytes: _ => 9);
+        s.Start(cts.Token);
+        var agent = new FakeFileAgent(a);
+        agent.Files[@"C:\ten"] = Data(10);
+        agent.Files[@"C:\nine"] = Data(9);
+        agent.Start(cts.Token);
+
+        var ex = await Assert.ThrowsAsync<FileTransferException>(() => s.DownloadAsync(@"C:\ten", Path.Combine(_dir, "ten"), null, cts.Token));
+        ex.Message.Should().Contain("디스크 공간").And.Contain("10 B").And.Contain("9 B");
+        Directory.GetFiles(_dir, "ten*").Should().BeEmpty();
+        await s.DownloadAsync(@"C:\nine", Path.Combine(_dir, "nine"), null, cts.Token); // the session is still usable
+        agent.PeerErrors.Should().ContainSingle();
     }
 
     [Fact]
@@ -466,7 +570,7 @@ public class FileTransferTests : IDisposable
         File.WriteAllBytes(Path.Combine(root, "sub", "b.txt"), Data(20));
         var progress = new List<TransferProgress>();
 
-        await svc.UploadFolderAsync(root, @"C:\dest", true, new Progress<TransferProgress>(progress.Add), cts.Token);
+        await svc.UploadFolderAsync(root, @"C:\dest", null, new Progress<TransferProgress>(progress.Add), cts.Token);
         await Task.Delay(50);
 
         agent.Dirs.Should().BeEquivalentTo(new[] { @"C:\dest\proj", @"C:\dest\proj\sub" });
@@ -486,7 +590,7 @@ public class FileTransferTests : IDisposable
         agent.ListEntries.Add(new FileEntry { Name = "b.txt", FullPath = @"C:\r\sub\b.txt", Size = 20 });
         agent.ListEntries.Add(new FileEntry { Name = "other", FullPath = @"C:\elsewhere\o.txt", Size = 1 });
 
-        await svc.DownloadFolderAsync(@"C:\r", _dir, null, cts.Token);
+        await svc.DownloadFolderAsync(@"C:\r", _dir, null, null, cts.Token);
 
         File.Exists(Path.Combine(_dir, "r", "a.txt")).Should().BeTrue();
         File.Exists(Path.Combine(_dir, "r", "sub", "b.txt")).Should().BeTrue();
@@ -524,12 +628,12 @@ public class FileTransferTests : IDisposable
         var svc = new FileTransferService(_ => Task.FromResult(s));
         var target = Path.Combine(_dir, "target"); Directory.CreateDirectory(target);
 
-        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"x/../../..", target, null, cts.Token));
-        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"C:\a\..", target, null, cts.Token));
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"x/../../..", target, null, null, cts.Token));
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"C:\a\..", target, null, null, cts.Token));
 
         agent.Files[@"C:\r\..\evil.txt"] = Data(5);
         agent.ListEntries.Add(new FileEntry { Name = "evil.txt", FullPath = @"C:\r\..\evil.txt", Size = 5 });
-        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"C:\r", target, null, cts.Token));
+        await Assert.ThrowsAsync<FileTransferException>(() => svc.DownloadFolderAsync(@"C:\r", target, null, null, cts.Token));
         File.Exists(Path.Combine(_dir, "evil.txt")).Should().BeFalse();
         File.Exists(Path.Combine(target, "evil.txt")).Should().BeFalse();
     }

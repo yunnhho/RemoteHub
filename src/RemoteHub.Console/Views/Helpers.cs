@@ -58,6 +58,7 @@ public sealed class WpfDialogService : IDialogService
 
     public bool Confirm(string message, string title) => MessageDialog.Show(Owner, message, title, DialogKind.Question);
 
+    public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) => ConflictDialog.Ask(Owner, path, several);
     public void Info(string message, string title = "RemoteHub") => MessageDialog.Show(Owner, message, title, DialogKind.Info);
     public void Error(string message, string title = "오류") => MessageDialog.Show(Owner, message, title, DialogKind.Error);
 

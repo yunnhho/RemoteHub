@@ -409,6 +409,37 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.True(_transport.NothingSent);
         }
 
+        /// <summary>Pings are answered inside ReceiveAsync, so one must be pending while a large file is hashed.</summary>
+        [Fact]
+        public async Task RunAsync_KeepsReceiving_WhileAMessageIsHandled()
+        {
+            var receives = 0;
+            var pendingDuringWork = 0;
+            var transport = new CountingTransport(_transport, () => Interlocked.Increment(ref receives));
+            var handler = new FileSessionHandler(new EnvelopeConnection(transport, Channel.File, "s1"), freeBytes: _ =>
+            {
+                pendingDuringWork = Volatile.Read(ref receives);
+                return long.MaxValue;
+            });
+            _transport.Push(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = _dir.Combine("a"), Size = 5, Sha256Hex = "x" }, Channel.File);
+            var run = handler.RunAsync(CancellationToken.None);
+            Expect(MsgType.FileUploadReady, FileUploadReady.Parser);
+            Assert.Equal(2, pendingDuringWork);
+            _transport.Incoming.CompleteAdding();
+            await run;
+        }
+
+        private sealed class CountingTransport : IMessageTransport
+        {
+            private readonly IMessageTransport _inner;
+            private readonly Action _onReceive;
+            public CountingTransport(IMessageTransport inner, Action onReceive) { _inner = inner; _onReceive = onReceive; }
+            public Task SendAsync(byte[] message, CancellationToken ct) { return _inner.SendAsync(message, ct); }
+            public Task<byte[]> ReceiveAsync(CancellationToken ct) { _onReceive(); return _inner.ReceiveAsync(ct); }
+            public Task CloseAsync(CancellationToken ct) { return _inner.CloseAsync(ct); }
+            public void Dispose() { _inner.Dispose(); }
+        }
+
         [Fact]
         public async Task RunAsync_ProcessesUntilPeerCloses()
         {

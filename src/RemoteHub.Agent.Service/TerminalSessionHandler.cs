@@ -81,8 +81,9 @@ namespace RemoteHub.Agent.Service
         private ProcessStartInfo StartInfo(TerminalShell shell)
         {
             var sys = Environment.SystemDirectory;
+            // No "-Command -": reading stdin interactively, PowerShell writes its prompt (current path) and echoes the line, like cmd.
             var psi = shell == TerminalShell.Powershell
-                ? new ProcessStartInfo(Path.Combine(sys, @"WindowsPowerShell\v1.0\powershell.exe"), "-NoLogo -NoProfile -ExecutionPolicy Bypass -Command -")
+                ? new ProcessStartInfo(Path.Combine(sys, @"WindowsPowerShell\v1.0\powershell.exe"), "-NoLogo -NoProfile -ExecutionPolicy Bypass")
                 : new ProcessStartInfo(Path.Combine(sys, "cmd.exe"));
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;

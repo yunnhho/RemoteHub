@@ -10,6 +10,7 @@ public sealed class FakeDialogs : IDialogService
     public Queue<string?> Prompts { get; } = new();
     public List<string> Errors { get; } = new();
 
+    public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) => (ConflictChoice.Overwrite, true);
     public bool Confirm(string message, string title) => true;
     public void Info(string message, string title = "RemoteHub") { }
     public void Error(string message, string title = "오류") => Errors.Add(title + ": " + message);

@@ -79,6 +79,12 @@ public sealed class FileTransferService : IDisposable
                 session = await (waitForDevice ? SessionWhenOnlineAsync(ct) : SessionAsync(ct));
                 return await op(session);
             }
+            catch (OperationCanceledException) when (waitForDevice && ct.IsCancellationRequested)
+            {
+                // The agent may still be reading a large file for the cancelled transfer; the next request gets a fresh session.
+                session?.Dispose();
+                throw;
+            }
             catch (Exception ex) when (IsRetryable(ex, opening: session == null) && attempt + 1 < _maxAttempts && !ct.IsCancellationRequested)
             {
                 await Task.Delay(_backoff(attempt), ct);
@@ -98,18 +104,42 @@ public sealed class FileTransferService : IDisposable
     public Task OpAsync(FileOpKind kind, string path, string newPath, bool recursive, CancellationToken ct, bool waitForDevice = false) =>
         WithRetryAsync(async s => { await s.OpAsync(kind, path, newPath, recursive, ct); return 0; }, ct, waitForDevice);
 
-    public Task UploadAsync(string local, string remote, bool overwrite, IProgress<TransferProgress>? p, CancellationToken ct) =>
-        WithRetryAsync(async s => { await s.UploadAsync(local, remote, overwrite, p, ct); return 0; }, ct, waitForDevice: true);
+    /// <param name="onExists">Asked with the destination path when that file exists: true = overwrite, false = skip. Null = overwrite.
+    /// Asked at most once per file; an OperationCanceledException thrown by it ends the transfer.</param>
+    /// <returns>Number of skipped files.</returns>
+    public Task<int> UploadAsync(string local, string remote, Func<string, bool>? onExists, IProgress<TransferProgress>? p, CancellationToken ct)
+    {
+        // Once accepted, a retry overwrites without asking: the file there may be this very upload, finished just before the drop.
+        var overwrite = onExists == null;
+        return WithRetryAsync(async s =>
+        {
+            var sent = await s.UploadAsync(local, remote, overwrite, p, ct,
+                () => overwrite = onExists!(remote), () => overwrite = true);
+            return sent ? 0 : 1;
+        }, ct, waitForDevice: true);
+    }
 
-    public Task DownloadAsync(string remote, string local, IProgress<TransferProgress>? p, CancellationToken ct) =>
-        WithRetryAsync(async s => { await s.DownloadAsync(remote, local, p, ct); return 0; }, ct, waitForDevice: true);
+    /// <inheritdoc cref="UploadAsync"/>
+    public async Task<int> DownloadAsync(string remote, string local, Func<string, bool>? onExists, IProgress<TransferProgress>? p, CancellationToken ct)
+    {
+        if (onExists != null && File.Exists(local) && !onExists(local)) return 1;
+        return await WithRetryAsync(async s => { await s.DownloadAsync(remote, local, p, ct); return 0; }, ct, waitForDevice: true);
+    }
+
+    /// <summary>One file's progress as part of its folder's. Not a Progress&lt;T&gt;: a second hop would let updates arrive late.</summary>
+    private sealed class FolderProgress(IProgress<TransferProgress> outer, long before, long total) : IProgress<TransferProgress>
+    {
+        public void Report(TransferProgress x) => outer.Report(x with { Done = before + x.Done, Total = total });
+    }
 
     /// <summary>Uploads a local folder as <paramref name="remoteParent"/>\folderName (MKDIR each dir, then each file).</summary>
-    public async Task UploadFolderAsync(string localDir, string remoteParent, bool overwrite, IProgress<TransferProgress>? p, CancellationToken ct)
+    /// <inheritdoc cref="UploadAsync"/>
+    public async Task<int> UploadFolderAsync(string localDir, string remoteParent, Func<string, bool>? onExists, IProgress<TransferProgress>? p, CancellationToken ct)
     {
         var root = RemotePath.Combine(remoteParent, Path.GetFileName(localDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
         var files = Directory.EnumerateFiles(localDir, "*", SearchOption.AllDirectories).ToList();
         long total = files.Sum(f => new FileInfo(f).Length), done = 0;
+        int skipped = 0;
 
         await MakeDirAsync(root, ct);
         foreach (var dir in Directory.EnumerateDirectories(localDir, "*", SearchOption.AllDirectories))
@@ -117,12 +147,12 @@ public sealed class FileTransferService : IDisposable
 
         foreach (var file in files)
         {
-            long baseDone = done;
-            var inner = p == null ? null : new Progress<TransferProgress>(x => p.Report(new TransferProgress(x.Name, baseDone + x.Done, total)));
-            await UploadAsync(file, RemotePath.Combine(root, ToRemoteRelative(localDir, file)), overwrite, inner, ct);
+            var inner = p == null ? null : new FolderProgress(p, done, total);
+            skipped += await UploadAsync(file, RemotePath.Combine(root, ToRemoteRelative(localDir, file)), onExists, inner, ct);
             done += new FileInfo(file).Length;
         }
         p?.Report(new TransferProgress(Path.GetFileName(localDir), total, total));
+        return skipped;
     }
 
     private static string ToRemoteRelative(string root, string full) =>
@@ -135,26 +165,33 @@ public sealed class FileTransferService : IDisposable
     }
 
     /// <summary>Downloads <paramref name="remoteDir"/> into <paramref name="localParent"/>\folderName using a recursive listing.</summary>
-    public async Task DownloadFolderAsync(string remoteDir, string localParent, IProgress<TransferProgress>? p, CancellationToken ct)
+    /// <inheritdoc cref="UploadAsync"/>
+    public async Task<int> DownloadFolderAsync(string remoteDir, string localParent, Func<string, bool>? onExists, IProgress<TransferProgress>? p, CancellationToken ct)
     {
         var localRoot = SafeLocal(localParent, RemotePath.FileName(remoteDir));
         Directory.CreateDirectory(localRoot);
-        var entries = await ListAsync(remoteDir, true, ct, waitForDevice: true);
+        var entries = await FileSession.WithSlowNoticeAsync(ListAsync(remoteDir, true, ct, waitForDevice: true),
+            () => p?.Report(new TransferProgress(RemotePath.FileName(remoteDir), 0, 0, TransferStage.Listing)), ct);
         long total = entries.Where(e => !e.IsDirectory).Sum(e => (long)e.Size), done = 0;
+        int skipped = 0;
 
         foreach (var e in entries.Where(e => e.IsDirectory))
             if (RemotePath.Relative(remoteDir, e.FullPath) is { } rel) Directory.CreateDirectory(SafeLocal(localRoot, rel));
 
-        foreach (var e in entries.Where(e => !e.IsDirectory))
+        var files = entries.Where(e => !e.IsDirectory && RemotePath.Relative(remoteDir, e.FullPath) != null)
+            .Select(e => (Entry: e, Local: SafeLocal(localRoot, RemotePath.Relative(remoteDir, e.FullPath)!))).ToList();
+        // Up front, so a large folder does not fail halfway. Files already here (skipped, replaced or resumed) are checked one by one.
+        var fresh = files.Where(f => !File.Exists(f.Local) && !File.Exists(f.Local + FileSession.PartialSuffix)).Sum(f => (long)f.Entry.Size);
+        FileSession.EnsureLocalSpace(localRoot, fresh);
+
+        foreach (var (e, local) in files)
         {
-            var rel = RemotePath.Relative(remoteDir, e.FullPath);
-            if (rel == null) continue;
-            long baseDone = done;
-            var inner = p == null ? null : new Progress<TransferProgress>(x => p.Report(new TransferProgress(x.Name, baseDone + x.Done, total)));
-            await DownloadAsync(e.FullPath, SafeLocal(localRoot, rel), inner, ct);
+            var inner = p == null ? null : new FolderProgress(p, done, total);
+            skipped += await DownloadAsync(e.FullPath, local, onExists, inner, ct);
             done += (long)e.Size;
         }
         p?.Report(new TransferProgress(RemotePath.FileName(remoteDir), total, total));
+        return skipped;
     }
 
     private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)

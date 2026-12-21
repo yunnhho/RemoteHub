@@ -28,11 +28,68 @@ public sealed class FileItem
 
 public sealed partial class TransferItem : ObservableObject
 {
+    private readonly System.Diagnostics.Stopwatch _elapsed = new();
+    private long _firstDone;
+    private bool _finished;
+
     public string Direction { get; init; } = "";
+    /// <summary>"업로드 (2/5)": place in the batch, for the progress window.</summary>
+    public string Heading { get; init; } = "";
+    /// <summary>Stops the whole batch this item belongs to.</summary>
+    public IRelayCommand? CancelCommand { get; init; }
     [ObservableProperty] private string _name = "";
     [ObservableProperty] private double _percent;
     [ObservableProperty] private string _status = "대기 중";
+    /// <summary>Speed and time left.</summary>
+    [ObservableProperty] private string _detail = "";
+    /// <summary>A check without a percentage is running before or after the copy itself.</summary>
+    [ObservableProperty] private bool _isIndeterminate;
     [ObservableProperty] private bool _isFailed;
+
+    public void Apply(TransferProgress p)
+    {
+        if (_finished) return; // a late update must not replace the result
+        Name = p.Name;
+        if (p.Stage != TransferStage.Transferring)
+        {
+            Status = p.Stage switch
+            {
+                TransferStage.CheckingLocal => "내 PC에서 파일 검사 중…",
+                TransferStage.CheckingRemote => "원격 PC에서 파일 검사 중…",
+                _ => "폴더 목록을 가져오는 중…",
+            };
+            Detail = "파일이 크거나 많으면 몇 분 걸릴 수 있습니다.";
+            IsIndeterminate = true;
+            return;
+        }
+        if (!_elapsed.IsRunning) { _elapsed.Start(); _firstDone = p.Done; } // a resumed part does not count as speed
+        IsIndeterminate = false;
+        Percent = p.Total == 0 ? 100 : Math.Round(p.Done * 100.0 / p.Total, 1);
+        Status = FileItem.FormatSize(p.Done) + " / " + FileItem.FormatSize(p.Total);
+        Detail = RateText(p.Done - _firstDone, p.Total - p.Done, _elapsed.Elapsed);
+    }
+
+    /// <param name="percent">null = leave the bar where it is</param>
+    public void Finish(string status, bool failed, double? percent = null)
+    {
+        _finished = true;
+        if (percent is { } v) Percent = v;
+        IsIndeterminate = false;
+        IsFailed = failed;
+        Detail = "";
+        Status = status;
+    }
+
+    /// <summary>"12.5 MB/s · 약 3분 남음" from the average so far; empty in the first second.</summary>
+    public static string RateText(long moved, long left, TimeSpan elapsed)
+    {
+        if (moved <= 0 || elapsed < TimeSpan.FromSeconds(1)) return "";
+        var perSecond = moved / elapsed.TotalSeconds;
+        var seconds = left / perSecond;
+        var time = seconds < 60 ? "1분 미만" : seconds < 3600 ? "약 " + Math.Ceiling(seconds / 60) + "분"
+            : "약 " + Math.Floor(seconds / 3600) + "시간 " + Math.Floor(seconds % 3600 / 60) + "분";
+        return FileItem.FormatSize((long)perSecond) + "/s · " + time + " 남음";
+    }
 }
 
 public sealed partial class FileTransferViewModel : ObservableObject, IDisposable
@@ -51,8 +108,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [ObservableProperty] private string _localPath = "";
     [ObservableProperty] private string _remoteDir = "";
     [ObservableProperty] private string _statusText = "";
-    [ObservableProperty] private FileItem? _selectedLocal;
-    [ObservableProperty] private FileItem? _selectedRemote;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(UploadCommand))] private FileItem? _selectedLocal;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(DownloadCommand))] private FileItem? _selectedRemote;
+    /// <summary>The transfer running now, null when nothing runs: drives the progress window.</summary>
+    [ObservableProperty] private TransferItem? _activeTransfer;
+    private int _batches;
 
     public string Title => _device.Name + " - 파일 전송";
 
@@ -199,36 +259,77 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     }
 
     // ---- transfers ----
-    [RelayCommand]
+    private bool CanUpload => SelectedLocal != null;
+    private bool CanDownload => SelectedRemote != null;
+
+    [RelayCommand(CanExecute = nameof(CanUpload))]
     private async Task UploadAsync(System.Collections.IList? selected)
     {
         var items = SelectedItems(selected, SelectedLocal);
         if (RemoteDir.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
-        foreach (var item in items)
-        {
-            var t = NewTransfer("업로드", item.Name);
-            var remote = RemoteDir;
-            await RunTransferAsync(t, p => item.IsDirectory
-                ? _service.UploadFolderAsync(item.FullPath, remote, true, p, _cts.Token)
-                : _service.UploadAsync(item.FullPath, RemotePath.Combine(remote, item.Name), true, p, _cts.Token));
-        }
-        await RefreshRemoteAsync();
+        var remote = RemoteDir;
+        await RunBatchAsync("업로드", items, (item, onExists, p, ct) => item.IsDirectory
+            ? _service.UploadFolderAsync(item.FullPath, remote, onExists, p, ct)
+            : _service.UploadAsync(item.FullPath, RemotePath.Combine(remote, item.Name), onExists, p, ct));
+        if (!_cts.IsCancellationRequested) await RefreshRemoteAsync();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanDownload))]
     private async Task DownloadAsync(System.Collections.IList? selected)
     {
         var items = SelectedItems(selected, SelectedRemote);
         if (string.IsNullOrEmpty(LocalPath)) { _dialogs.Error("다운로드할 로컬 폴더를 먼저 선택하세요."); return; }
-        foreach (var item in items)
-        {
-            var t = NewTransfer("다운로드", item.Name);
-            var local = LocalPath;
-            await RunTransferAsync(t, p => item.IsDirectory
-                ? _service.DownloadFolderAsync(item.FullPath, local, p, _cts.Token)
-                : _service.DownloadAsync(item.FullPath, FileTransferService.SafeLocal(local, item.Name), p, _cts.Token));
-        }
+        var local = LocalPath;
+        await RunBatchAsync("다운로드", items, (item, onExists, p, ct) => item.IsDirectory
+            ? _service.DownloadFolderAsync(item.FullPath, local, onExists, p, ct)
+            : _service.DownloadAsync(item.FullPath, FileTransferService.SafeLocal(local, item.Name), onExists, p, ct));
         RefreshLocal();
+    }
+
+    /// <summary>Runs one transfer and returns the number of skipped files.</summary>
+    private delegate Task<int> TransferWork(FileItem item, Func<string, bool> onExists, IProgress<TransferProgress> progress, CancellationToken ct);
+
+    /// <summary>One click on 업로드/다운로드: the items one after another; 취소 stops the rest too.</summary>
+    private async Task RunBatchAsync(string direction, List<FileItem> items, TransferWork work)
+    {
+        // Not disposed: the progress window may still offer this batch's 취소 while the next one waits.
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var cancel = new RelayCommand(cts.Cancel);
+        var onExists = ConflictPrompt(several: items.Count > 1 || items.Any(i => i.IsDirectory));
+        _batches++;
+        try
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                var t = new TransferItem
+                {
+                    Direction = direction, Name = item.Name, CancelCommand = cancel,
+                    Heading = direction + (items.Count > 1 ? " (" + (i + 1) + "/" + items.Count + ")" : ""),
+                };
+                Transfers.Add(t);
+                if (!await RunTransferAsync(t, p => work(item, onExists, p, cts.Token), cts.Token)) return;
+            }
+        }
+        finally
+        {
+            if (--_batches == 0) ActiveTransfer = null;
+        }
+    }
+
+    /// <summary>Asks about each existing file until "모두 적용" is chosen; 취소 ends the batch.</summary>
+    private Func<string, bool> ConflictPrompt(bool several)
+    {
+        ConflictChoice? forAll = null;
+        return path =>
+        {
+            if (forAll is not { } choice)
+            {
+                (choice, var remember) = _dialogs.AskConflict(path, several);
+                if (remember) forAll = choice;
+            }
+            return choice == ConflictChoice.Cancel ? throw new OperationCanceledException() : choice == ConflictChoice.Overwrite;
+        };
     }
 
     private static List<FileItem> SelectedItems(System.Collections.IList? list, FileItem? single)
@@ -238,43 +339,45 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         return items;
     }
 
-    private TransferItem NewTransfer(string direction, string name)
-    {
-        var t = new TransferItem { Direction = direction, Name = name };
-        Transfers.Add(t);
-        return t;
-    }
-
     public const string WaitingText = "장비 복구 대기 중… (연결되면 이어서 전송)";
 
-    private async Task RunTransferAsync(TransferItem t, Func<IProgress<TransferProgress>, Task> work)
+    /// <summary>False when it was cancelled.</summary>
+    private async Task<bool> RunTransferAsync(TransferItem t, Func<IProgress<TransferProgress>, Task<int>> work, CancellationToken ct)
     {
-        await _queue.WaitAsync(_cts.Token);
-        void OnWaiting() => t.Status = WaitingText;
-        _service.WaitingForDevice += OnWaiting; // one transfer at a time (_queue), so the event is about this one
+        void OnWaiting()
+        {
+            t.Status = WaitingText;
+            t.Detail = "";
+        }
+        var running = false;
         try
         {
+            await _queue.WaitAsync(ct);
+            running = true;
+            _service.WaitingForDevice += OnWaiting; // one transfer at a time (_queue), so the event is about this one
             t.Status = "진행 중";
-            var progress = new Progress<TransferProgress>(p =>
-            {
-                t.Name = p.Name;
-                t.Percent = p.Total == 0 ? 100 : Math.Round(p.Done * 100.0 / p.Total, 1);
-                t.Status = FileItem.FormatSize(p.Done) + " / " + FileItem.FormatSize(p.Total);
-            });
-            await work(progress);
-            t.Percent = 100;
-            t.Status = "완료 (SHA-256 검증됨)";
+            ActiveTransfer = t;
+            var skipped = await work(new Progress<TransferProgress>(t.Apply));
+            t.Finish(skipped == 0 ? "완료" : "완료 (이미 있는 파일 " + skipped + "개 건너뜀)", failed: false, percent: 100);
+            return true;
         }
-        catch (OperationCanceledException) { t.Status = "취소됨"; t.IsFailed = true; }
+        catch (OperationCanceledException)
+        {
+            t.Finish("취소됨", failed: true);
+            return false;
+        }
         catch (Exception ex) when (IsReportable(ex))
         {
-            t.IsFailed = true;
-            t.Status = "실패: " + ex.Message;
+            t.Finish("실패: " + ex.Message, failed: true);
+            return true;
         }
         finally
         {
-            _service.WaitingForDevice -= OnWaiting;
-            _queue.Release();
+            if (running)
+            {
+                _service.WaitingForDevice -= OnWaiting;
+                _queue.Release();
+            }
         }
     }
 

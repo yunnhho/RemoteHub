@@ -77,6 +77,14 @@ namespace RemoteHub.Agent.Service.Tests
         }
 
         [Fact]
+        public void PowerShell_PromptShowsTheCurrentPath()
+        {
+            _transport.Push(MsgType.TerminalOpen, new TerminalOpen { Shell = TerminalShell.Powershell }, Channel.Terminal);
+            _transport.Push(MsgType.TerminalInput, new TerminalInput { Text = "cd $env:windir" }, Channel.Terminal);
+            OutputUntil("PS " + Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "> ");
+        }
+
+        [Fact]
         public void Input_WithoutShell_IsAnsweredWithAHint()
         {
             _transport.Push(MsgType.TerminalInput, new TerminalInput { Text = "dir" }, Channel.Terminal);
