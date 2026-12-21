@@ -26,6 +26,8 @@ public sealed partial class TransferItem : ObservableObject
     public string Name { get; init; } = "";
     /// <summary>Direction and target path: two unfinished transfers must not write the same target.</summary>
     public string Key { get; init; } = "";
+    /// <summary>The file or folder on the remote PC; empty when nothing is transferred (zip).</summary>
+    public string RemotePath { get; init; } = "";
     public TransferWork Work { get; init; } = (_, _, _) => Task.FromResult(0);
 
     /// <summary>Items started by the same click.</summary>

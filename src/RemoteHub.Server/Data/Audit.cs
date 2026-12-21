@@ -12,7 +12,11 @@ public sealed class AuditUnavailableException(string action, Exception inner)
 /// <remarks>Rows written while handling a request also record the caller's address as <c>ip</c> in Detail.</remarks>
 public sealed class Audit(IDbContextFactory<AppDb> dbFactory, TimeProvider clock, ILogger<Audit> log, IHttpContextAccessor http)
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        // Shown as is in the admin window: Korean file names must stay readable, not \uXXXX.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     /// <summary>Best-effort: a failure is logged and the caller carries on (logins, session ends, telemetry-like rows).</summary>
     public async Task WriteAsync(string actor, string action, Guid? deviceId = null, object? detail = null) =>

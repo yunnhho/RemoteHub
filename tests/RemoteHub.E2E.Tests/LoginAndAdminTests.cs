@@ -176,9 +176,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         rel.Id.Should().BePositive();
         rel.CreatedAt.Should().NotBeNull();
         rel.RolloutPercent.Should().Be(0);
-        vm.SelectedRelease = rel;
-        dialogs.Prompts.Enqueue("30");
-        await vm.EditRolloutCommand.ExecuteAsync(null);
+        await vm.SetRolloutAsync(rel, 30);
         vm.Releases.Single(r => r.Version == version).RolloutPercent.Should().Be(30);
 
         // ---- settings ----

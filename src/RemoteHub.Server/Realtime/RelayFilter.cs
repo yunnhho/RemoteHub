@@ -7,7 +7,12 @@ namespace RemoteHub.Server.Realtime;
 /// Set for writes on the field PC (upload, file operation): they must not happen unaudited. When the audit row cannot
 /// be written the message is dropped and this answer goes back to the console instead.
 /// </param>
-public sealed record AuditEntry(string Action, object Detail, (MsgType Type, IMessage Message)? Refusal = null);
+/// <param name="Transfer">
+/// Set for the ordinary steps of an upload/download, which a <see cref="FileJob"/> records as a whole. Failures, deletes,
+/// renames and zips never are. Path is null when the message has none (it only ends a file that began before).
+/// </param>
+public sealed record AuditEntry(string Action, object Detail, (MsgType Type, IMessage Message)? Refusal = null,
+    (string Direction, string? Path, string TransferId)? Transfer = null);
 
 /// <summary>
 /// Relay inspection (SV-05/SV-06): payloads pass through untouched; the relay only drops input in view mode
@@ -76,14 +81,16 @@ public static class RelayFilter
                 case MsgType.FileUploadBegin:
                     var up = env.Unpack(FileUploadBegin.Parser);
                     return new AuditEntry("file.upload", new { sessionId = s.Id, path = up.RemotePath, size = up.Size, sha256 = up.Sha256Hex, up.Overwrite },
-                        (MsgType.FileUploadReady, new FileUploadReady { TransferId = up.TransferId, Error = AuditUnavailable }));
+                        (MsgType.FileUploadReady, new FileUploadReady { TransferId = up.TransferId, Error = AuditUnavailable }),
+                        (FileJobs.Upload, up.RemotePath, up.TransferId));
                 case MsgType.FileOp:
                     var op = env.Unpack(FileOp.Parser);
                     return new AuditEntry("file.op", new { sessionId = s.Id, kind = op.Kind.ToString(), path = op.Path, newPath = op.NewPath, op.Recursive,
                             sources = op.Paths.Take(MaxAuditedPaths), sourceCount = op.Paths.Count },
-                        (MsgType.FileOpResult, new FileOpResult { RequestId = op.RequestId, Error = AuditUnavailable }));
+                        (MsgType.FileOpResult, new FileOpResult { RequestId = op.RequestId, Error = AuditUnavailable }),
+                        op.Kind == FileOpKind.Mkdir ? (FileJobs.Upload, op.Path, op.RequestId) : null);
                 case MsgType.FileComplete:
-                    return Complete(s.Id, env, "console");
+                    return Complete(s.Id, env, "console", FileJobs.Download);
                 case MsgType.TerminalOpen:
                     var open = env.Unpack(TerminalOpen.Parser);
                     return new AuditEntry("terminal.open", new { sessionId = s.Id, shell = open.Shell.ToString() },
@@ -112,9 +119,10 @@ public static class RelayFilter
                 case MsgType.FileDownloadInfo:
                     var info = env.Unpack(FileDownloadInfo.Parser);
                     return info.Error is not null ? null
-                        : new AuditEntry("file.download", new { sessionId = s.Id, path = info.RemotePath, size = info.Size, sha256 = info.Sha256Hex });
+                        : new AuditEntry("file.download", new { sessionId = s.Id, path = info.RemotePath, size = info.Size, sha256 = info.Sha256Hex },
+                            Transfer: (FileJobs.Download, info.RemotePath, info.TransferId));
                 case MsgType.FileComplete:
-                    return Complete(s.Id, env, "agent");
+                    return Complete(s.Id, env, "agent", FileJobs.Upload);
                 default:
                     return null;
             }
@@ -125,9 +133,10 @@ public static class RelayFilter
         }
     }
 
-    private static AuditEntry Complete(Guid sessionId, Envelope env, string reporter)
+    private static AuditEntry Complete(Guid sessionId, Envelope env, string reporter, string direction)
     {
         var c = env.Unpack(FileComplete.Parser);
-        return new AuditEntry("file.complete", new { sessionId, transferId = c.TransferId, c.Ok, sha256 = c.Sha256Hex, reporter, error = c.Error?.Code });
+        return new AuditEntry("file.complete", new { sessionId, transferId = c.TransferId, c.Ok, sha256 = c.Sha256Hex, reporter, error = c.Error?.Code },
+            Transfer: c.Ok ? (direction, null, c.TransferId) : null);
     }
 }

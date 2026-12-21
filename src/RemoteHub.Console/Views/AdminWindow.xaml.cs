@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Windows;
+using System.Windows.Controls;
+using RemoteHub.Console.Models;
 using RemoteHub.Console.ViewModels;
 
 namespace RemoteHub.Console.Views;
@@ -18,5 +20,12 @@ public partial class AdminWindow : Window
     }
 
     private void OnNewUserPasswordChanged(object sender, RoutedEventArgs e) => _vm.NewUserPassword = NewUserPasswordBox.Password;
+    /// <summary>Deferred: the question must not open while the dropdown still holds the mouse.</summary>
+    private void OnRolloutPicked(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ComboBox { DataContext: ReleaseDto r, SelectedItem: int percent } && percent != r.RolloutPercent)
+            Dispatcher.InvokeAsync(() => _vm.SetRolloutAsync(r, percent));
+    }
+
     private void OnProtectionChanged(object sender, RoutedEventArgs e) => _vm.ProtectionPassword = ProtectionBox.Password;
 }

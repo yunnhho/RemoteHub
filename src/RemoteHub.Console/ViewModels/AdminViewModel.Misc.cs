@@ -12,6 +12,7 @@ public sealed partial class AdminViewModel
     public const int AuditPageSize = 100;
     /// <summary>A new release goes to a few PCs first; raise it once they are fine.</summary>
     public const int DefaultRollout = 10;
+    public static int[] Rollouts { get; } = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 
     public ObservableCollection<EnrollCodeDto> Codes { get; } = new();
     public ObservableCollection<AuditEntryDto> Audit { get; } = new();
@@ -39,7 +40,9 @@ public sealed partial class AdminViewModel
     // releases
     [ObservableProperty] private string _releaseVersion = "";
     [ObservableProperty] private string _releasePackagePath = "";
+    /// <summary>Read from <see cref="ReleaseSignaturePath"/>.</summary>
     [ObservableProperty] private string _releaseSignature = "";
+    [ObservableProperty] private string _releaseSignaturePath = "";
     [ObservableProperty] private int _releaseRollout = DefaultRollout;
     [ObservableProperty] private ReleaseDto? _selectedRelease;
 
@@ -133,8 +136,40 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private void PickPackage()
     {
-        var files = _dialogs.PickFiles();
+        var files = _dialogs.PickFiles("MSI 패키지 (*.msi)|*.msi");
         if (files is { Length: > 0 }) ReleasePackagePath = files[0];
+    }
+
+    private const int MaxSignatureFileBytes = 64 * 1024;
+
+    /// <summary>Takes the signature, and the version it was made for, from the file written with tools/sign-package.ps1.</summary>
+    [RelayCommand]
+    private Task PickSignatureAsync() => Run(async () =>
+    {
+        if (_dialogs.PickFiles("서명 파일 (*.txt)|*.txt") is not { Length: > 0 } files) return;
+        ReleaseSignature = ReleaseSignaturePath = "";
+        string text;
+        try
+        {
+            if (new FileInfo(files[0]).Length > MaxSignatureFileBytes) throw new ApiException(0, "invalid", "서명 파일이 아닙니다: 파일이 너무 큽니다.");
+            text = await File.ReadAllTextAsync(files[0]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new ApiException(0, "invalid", "서명 파일을 읽을 수 없습니다: " + ex.Message); }
+        var (version, signature) = ParseSignature(text);
+        if (signature == null) throw new ApiException(0, "invalid", "파일에서 서명을 찾을 수 없습니다. sign-package.ps1이 만든 signature.txt를 선택하세요.");
+        ReleaseSignature = signature;
+        ReleaseSignaturePath = files[0];
+        if (version != null) ReleaseVersion = version;
+    });
+
+    /// <summary>"VERSION : …" and "SIGNATURE : …" lines, or a file with nothing but the signature.</summary>
+    internal static (string? Version, string? Signature) ParseSignature(string text)
+    {
+        var values = text.Split('\n').Select(l => l.Split(':', 2)).Where(p => p.Length == 2)
+            .GroupBy(p => p[0].Trim().ToUpperInvariant()).ToDictionary(g => g.Key, g => g.First()[1].Trim());
+        var signature = values.GetValueOrDefault("SIGNATURE") ?? text.Trim();
+        var valid = signature.Length > 0 && Convert.TryFromBase64String(signature, new byte[signature.Length], out _);
+        return (values.GetValueOrDefault("VERSION"), valid ? signature : null);
     }
 
     [RelayCommand]
@@ -142,8 +177,7 @@ public sealed partial class AdminViewModel
     {
         if (string.IsNullOrWhiteSpace(ReleaseVersion)) throw new ApiException(0, "invalid", "버전을 입력하세요.");
         if (!File.Exists(ReleasePackagePath)) throw new ApiException(0, "invalid", "MSI 패키지 파일을 선택하세요.");
-        if (string.IsNullOrWhiteSpace(ReleaseSignature)) throw new ApiException(0, "invalid", "서명(base64)을 입력하세요.");
-        if (ReleaseRollout is < 0 or > 100) throw new ApiException(0, "invalid", "배포 비율은 0~100 사이여야 합니다.");
+        if (string.IsNullOrWhiteSpace(ReleaseSignature)) throw new ApiException(0, "invalid", "서명 파일을 선택하세요.");
 
         await using var file = File.OpenRead(ReleasePackagePath);
         using var form = new MultipartFormDataContent();
@@ -154,20 +188,22 @@ public sealed partial class AdminViewModel
         form.Add(new StringContent(ReleaseSignature.Trim()), "signature");
         form.Add(new StringContent(ReleaseRollout.ToString()), "rolloutPercent");
         await Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
-        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ""; ReleaseRollout = DefaultRollout;
+        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ReleaseSignaturePath = ""; ReleaseRollout = DefaultRollout;
         await LoadReleasesAsync();
     }, "릴리스를 업로드했습니다.");
 
-    [RelayCommand]
-    private Task EditRolloutAsync() => Run(async () =>
+    /// <summary>From the dropdown in the list. PCs start updating at once, so it asks first.</summary>
+    public Task SetRolloutAsync(ReleaseDto r, int percent) => Run(async () =>
     {
-        var r = SelectedRelease ?? throw new ApiException(0, "invalid", "릴리스를 선택하세요.");
-        var text = _dialogs.Prompt("배포 비율 변경", "배포 비율 (0~100%)", r.RolloutPercent.ToString());
-        if (text == null) return;
-        if (!int.TryParse(text, out var pct) || pct is < 0 or > 100) throw new ApiException(0, "invalid", "배포 비율은 0~100 사이의 정수여야 합니다.");
-        await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { rolloutPercent = pct });
-        await LoadReleasesAsync();
-    }, "배포 비율을 변경했습니다.");
+        try
+        {
+            if (!_dialogs.Confirm(r.Version + " 버전의 배포 비율을 " + r.RolloutPercent + "%에서 " + percent + "%로 바꾸시겠습니까?", "배포 비율 변경")) return;
+            await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { rolloutPercent = percent });
+            await LoadReleasesAsync();
+            StatusText = "배포 비율을 변경했습니다.";
+        }
+        finally { Replace(Releases, Releases.ToList()); } // the dropdown shows the real value again after a refusal
+    });
 
     // ---- settings ----
     [RelayCommand]

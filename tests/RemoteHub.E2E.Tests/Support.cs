@@ -16,7 +16,7 @@ public sealed class FakeDialogs : IDialogService
     public void Error(string message, string title = "오류") => Errors.Add(title + ": " + message);
     public string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false) =>
         Prompts.Count > 0 ? Prompts.Dequeue() : defaultValue;
-    public string[]? PickFiles() => null;
+    public string[]? PickFiles(string filter) => null;
     public string? PickFolder() => null;
     public void CopyText(string text) { }
 }

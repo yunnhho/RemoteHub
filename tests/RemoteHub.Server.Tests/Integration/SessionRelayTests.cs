@@ -155,6 +155,108 @@ public class SessionRelayTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task FileJob_WritesStartAndEnd_InsteadOfARowPerFile()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var api = f.Client(s.Controller.Token);
+        var jobs = $"/api/devices/{s.DeviceId}/file-jobs";
+        var id = Guid.NewGuid();
+        object Job(string direction, params string[] paths) => new { id, direction, count = paths.Length, paths };
+        (await api.PostAsJsonAsync(jobs, Job("sideways", @"C:\mes"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        foreach (var everything in new[] { @"C:\", @"\\", "" })
+            (await api.PostAsJsonAsync(jobs, Job("upload", everything))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await api.PostAsJsonAsync(jobs, Job("upload"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var stranger = await f.CreateUserAsync(Roles.User);
+        (await f.Client(stranger.Token).PostAsJsonAsync(jobs, Job("upload", @"C:\mes"))).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", s.CustomerId, "view"));
+        (await f.Client(viewer.Token).PostAsJsonAsync(jobs, Job("upload", @"C:\mes"))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await api.PostAsJsonAsync(jobs, Job("upload", @"C:\현장"))).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await api.PostAsJsonAsync(jobs, Job("upload", @"C:\현장"))).StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.File, SessionMode.Control);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        await using var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        await using var agentRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+        async Task UploadAsync(string path)
+        {
+            await consoleRelay.SendAsync(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = path, RemotePath = path }, Channel.File);
+            await agentRelay.ExpectAsync(MsgType.FileUploadBegin);
+        }
+        async Task OpAsync(FileOpKind kind, string path)
+        {
+            await consoleRelay.SendAsync(MsgType.FileOp, new FileOp { Kind = kind, Path = path }, Channel.File);
+            await agentRelay.ExpectAsync(MsgType.FileOp);
+        }
+        async Task CompleteAsync(string path, bool ok)
+        {
+            await agentRelay.SendAsync(MsgType.FileComplete, new FileComplete { TransferId = path, Ok = ok }, Channel.File);
+            await consoleRelay.ExpectAsync(MsgType.FileComplete);
+        }
+        await OpAsync(FileOpKind.Mkdir, @"C:\현장");
+        await UploadAsync(@"C:\현장\a");
+        await CompleteAsync(@"C:\현장\a", true);
+        await UploadAsync(@"C:\현장\bad");
+        await CompleteAsync(@"C:\현장\bad", false);
+        await UploadAsync(@"C:\현장\last");
+        await OpAsync(FileOpKind.Delete, @"C:\현장\b");
+        await UploadAsync(@"C:\현장2\outside");
+        await CompleteAsync(@"C:\현장2\outside", true);
+        await UploadAsync(@"C:\현장\..\dots");
+
+        (await f.Client(stranger.Token).PostAsJsonAsync($"{jobs}/{id}/end", new { result = "failed" })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await api.PostAsJsonAsync($"{jobs}/{id}/end", new { result = "?" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await api.PostAsJsonAsync($"{jobs}/{id}/end", new { result = "completed", done = 1 })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await api.PostAsJsonAsync($"{jobs}/{id}/end", new { result = "completed", done = 1 })).StatusCode.Should().Be(HttpStatusCode.NotFound, "it is over");
+        await CompleteAsync(@"C:\현장\last", true); // the last one may be overtaken by the end
+        await UploadAsync(@"C:\현장\later");
+
+        await using var db = f.Db();
+        var rows = await db.AuditLogs.Where(a => a.DeviceId == s.DeviceId && a.Action.StartsWith("file.")).OrderBy(a => a.Id).ToListAsync();
+        rows.Select(r => r.Action).Should().Equal("file.job_start", "file.complete", "file.op", "file.upload", "file.complete", "file.upload", "file.job_end", "file.upload");
+        rows[0].Detail.Should().Contain(@"C:\\현장").And.Contain("\"direction\":\"upload\"");
+        rows[1].Detail.Should().Contain("\"ok\":false");
+        rows[3].Detail.Should().Contain("outside");
+        rows[5].Detail.Should().Contain("dots");
+        rows[6].Detail.Should().Contain("\"result\":\"정상완료\"");
+        rows[7].Detail.Should().Contain("later");
+    }
+
+    [Fact]
+    public async Task FileJob_OfAConsoleThatIsGone_EndsAsFailed()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        var id = Guid.NewGuid();
+        (await f.Client(s.Controller.Token).PostAsJsonAsync($"/api/devices/{s.DeviceId}/file-jobs",
+            new { id, direction = "download", count = 1, paths = new[] { @"C:\log" } })).EnsureSuccessStatusCode();
+        var jobs = f.Get<FileJobs>();
+        await jobs.SweepAsync(DateTimeOffset.UtcNow + FileJobs.ConsoleGone * 2);
+        await using var db = f.Db();
+        var ends = db.AuditLogs.Where(a => a.DeviceId == s.DeviceId && a.Action == "file.job_end");
+        (await ends.CountAsync()).Should().Be(0, "the Console is still connected");
+
+        await s.Console.DisposeAsync();
+        for (var i = 0; i < 100 && f.Get<ConsoleRegistry>().ForUser(s.Controller.Id).Any(); i++) await Task.Delay(50);
+        await jobs.SweepAsync(DateTimeOffset.UtcNow + FileJobs.ConsoleGone * 4);
+        (await ends.SingleAsync()).Detail.Should().Contain("실패").And.Contain("console_disconnected");
+    }
+
+    [Fact]
+    public async Task FileJob_WhoseEndIsNeverReported_IsEndedAfterADay()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        (await f.Client(s.Controller.Token).PostAsJsonAsync($"/api/devices/{s.DeviceId}/file-jobs",
+            new { id = Guid.NewGuid(), direction = "upload", count = 1, paths = new[] { @"C:\log" } })).EnsureSuccessStatusCode();
+        await f.Get<FileJobs>().SweepAsync(DateTimeOffset.UtcNow + FileJobs.MaxDuration + TimeSpan.FromMinutes(1));
+        await using var db = f.Db();
+        (await db.AuditLogs.SingleAsync(a => a.DeviceId == s.DeviceId && a.Action == "file.job_end")).Detail.Should().Contain("timeout");
+    }
+
+    [Fact]
     public async Task TerminalSession_IsAdminOnly_AndAuditsEveryInputLine()
     {
         var s = await SetupAsync();
