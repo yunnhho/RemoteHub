@@ -36,6 +36,7 @@
 
         <!-- filter chips (radio buttons) and the 제어/보기 segment -->
         <Style x:Key="Chip" TargetType="RadioButton">
+            <Setter Property="Height" Value="30"/>
             <Setter Property="Margin" Value="2,0"/>
             <Setter Property="Padding" Value="12,4"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -58,6 +59,7 @@
             </Setter>
         </Style>
         <Style x:Key="Toggle" TargetType="ToggleButton">
+            <Setter Property="Height" Value="30"/>
             <Setter Property="Padding" Value="12,4"/>
             <Setter Property="Margin" Value="2"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -97,15 +99,17 @@
             </Setter>
         </Style>
 
-        <!-- forms and button rows: every control 32 high, 6 between buttons, 8 from a label to its box, 14 to the next label, 8 between rows -->
+        <!-- every control follows the 전체/온라인/접속 중 chips: 30 high, 12 inside, 4 between buttons.
+             Forms: 8 from a label to its box, 14 to the next label, 8 between rows. -->
         <Style x:Key="FormButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Padding" Value="12,4"/>
-            <Setter Property="MinHeight" Value="32"/>
-            <Setter Property="Margin" Value="0,4,6,4"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Margin" Value="0,4,4,4"/>
         </Style>
         <Style x:Key="FormPrimary" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
             <Setter Property="Padding" Value="12,4"/>
-            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Height" Value="30"/>
             <Setter Property="MinWidth" Value="80"/>
             <Setter Property="Margin" Value="0,4"/>
         </Style>
@@ -114,22 +118,30 @@
             <Setter Property="Margin" Value="0,4,8,4"/>
         </Style>
         <Style x:Key="FormText" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="10,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,4,14,4"/>
         </Style>
         <Style x:Key="FormPassword" TargetType="PasswordBox" BasedOn="{StaticResource {x:Type PasswordBox}}">
-            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="10,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,4,14,4"/>
         </Style>
         <Style x:Key="FormCombo" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
-            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="10,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,4,14,4"/>
         </Style>
         <Style x:Key="FormDate" TargetType="DatePicker" BasedOn="{StaticResource {x:Type DatePicker}}">
-            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="10,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,4,8,4"/>
         </Style>

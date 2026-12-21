@@ -81,8 +81,8 @@ public sealed class PromptDialog : Window
         DialogChrome.Apply(this, title);
         var panel = new StackPanel { Margin = new Thickness(24, 12, 24, 20) };
         panel.Children.Add(new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 6), TextWrapping = TextWrapping.Wrap });
-        if (isPassword) { _password = new PasswordBox(); panel.Children.Add(_password); }
-        else { _text = new TextBox { Text = defaultValue }; panel.Children.Add(_text); }
+        if (isPassword) { _password = Sized(new PasswordBox()); panel.Children.Add(_password); }
+        else { _text = Sized(new TextBox { Text = defaultValue }); panel.Children.Add(_text); }
         var error = new TextBlock { Foreground = Brushes.Firebrick, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         panel.Children.Add(error);
         var ok = DialogChrome.Button("확인", accent: true);
@@ -110,6 +110,16 @@ public sealed class PromptDialog : Window
         cancel.IsCancel = true;
         Content = DialogChrome.Layout(panel, ok, cancel);
         Loaded += (_, _) => { (_text as UIElement ?? _password)!.Focus(); _text?.SelectAll(); };
+    }
+
+    /// <summary>Same size as FormText in Theme.xaml.</summary>
+    private static T Sized<T>(T box) where T : Control
+    {
+        box.MinHeight = 0;
+        box.Height = 30;
+        box.Padding = new Thickness(10, 0, 10, 0);
+        box.VerticalContentAlignment = VerticalAlignment.Center;
+        return box;
     }
 
     public static string? Ask(Window? owner, string title, string label, string defaultValue, bool isPassword,
@@ -177,7 +187,7 @@ internal static class DialogChrome
     /// <summary>Accent = Fluent's filled button (AccentButtonStyle; the default look if the theme is not loaded).</summary>
     public static Button Button(string text, bool accent)
     {
-        var b = new Button { Content = text, MinWidth = 96, Height = 32, Margin = new Thickness(8, 0, 0, 0) };
+        var b = new Button { Content = text, MinWidth = 96, Height = 30, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(4, 0, 0, 0) };
         if (accent && Application.Current?.TryFindResource("AccentButtonStyle") is Style s) b.Style = s;
         return b;
     }
