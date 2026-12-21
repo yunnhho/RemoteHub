@@ -47,7 +47,14 @@
 
             <DockPanel>
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
-                    <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshLocalCommand}"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="새 폴더" Command="{Binding LocalMkdirCommand}"/>
+                        <Button Content="이름 바꾸기" Command="{Binding LocalRenameCommand}"/>
+                        <Button Content="삭제" Command="{Binding LocalDeleteCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"/>
+                        <Button Content="zip 압축" Command="{Binding LocalZipCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"
+                                ToolTip="선택한 파일·폴더를 같은 위치에 zip 하나로 묶습니다."/>
+                        <Button Content="새로고침" Command="{Binding RefreshLocalCommand}"/>
+                    </StackPanel>
                     <TextBlock Text="내 PC (로컬)" Style="{StaticResource PaneTitle}"/>
                 </DockPanel>
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
@@ -71,6 +78,8 @@
                         <Button Content="새 폴더" Command="{Binding RemoteMkdirCommand}"/>
                         <Button Content="이름 바꾸기" Command="{Binding RemoteRenameCommand}"/>
                         <Button Content="삭제" Command="{Binding RemoteDeleteCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"/>
+                        <Button Content="zip 압축" Command="{Binding RemoteZipCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"
+                                ToolTip="선택한 파일·폴더를 원격 장비의 같은 위치에 zip 하나로 묶습니다."/>
                         <Button Content="새로고침" Command="{Binding RefreshRemoteCommand}"/>
                     </StackPanel>
                     <TextBlock Text="원격 장비" Style="{StaticResource PaneTitle}"/>
@@ -91,7 +100,7 @@
                     <Button Content="취소" Command="{Binding CancelTransfersCommand}" CommandParameter="{Binding SelectedItems, ElementName=TransferList}"
                             ToolTip="선택한 진행 중·대기 중 항목을 멈춥니다. 재개하면 이어서 전송합니다."/>
                     <Button Content="재개" Command="{Binding ResumeTransfersCommand}" CommandParameter="{Binding SelectedItems, ElementName=TransferList}"
-                            ToolTip="선택한 취소·실패 항목을 이어서 전송합니다."/>
+                            ToolTip="선택한 취소·실패 항목을 다시 시작합니다. 전송은 이어서 합니다."/>
                     <Button Content="진행 창" Click="OnShowProgress" IsEnabled="{Binding IsTransferring}"/>
                     <Button Content="끝난 항목 지우기" Command="{Binding ClearFinishedCommand}"/>
                 </StackPanel>
@@ -101,7 +110,7 @@
                       SelectionChanged="OnTransferSelectionChanged">
                 <ListView.View>
                     <GridView>
-                        <GridViewColumn Header="방향" DisplayMemberBinding="{Binding Direction}" Width="70"/>
+                        <GridViewColumn Header="작업" DisplayMemberBinding="{Binding Direction}" Width="80"/>
                         <GridViewColumn Header="파일" DisplayMemberBinding="{Binding Name}" Width="320"/>
                         <GridViewColumn Header="진행률" Width="220">
                             <GridViewColumn.CellTemplate>

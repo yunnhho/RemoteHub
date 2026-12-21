@@ -51,11 +51,15 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [ObservableProperty] private string _localPath = "";
     [ObservableProperty] private string _remoteDir = "";
     [ObservableProperty] private string _statusText = "";
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(UploadCommand))] private FileItem? _selectedLocal;
-    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(DownloadCommand))] private FileItem? _selectedRemote;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(UploadCommand), nameof(LocalRenameCommand), nameof(LocalDeleteCommand), nameof(LocalZipCommand))]
+    private FileItem? _selectedLocal;
+    [ObservableProperty, NotifyCanExecuteChangedFor(nameof(DownloadCommand), nameof(RemoteRenameCommand), nameof(RemoteDeleteCommand), nameof(RemoteZipCommand))]
+    private FileItem? _selectedRemote;
     /// <summary>Anything running or waiting: drives the progress window.</summary>
     [ObservableProperty] private bool _isTransferring;
     [ObservableProperty] private string _waitingText = "";
+    /// <summary>More than one running or waiting: only then "모두 취소" differs from the item's own "취소".</summary>
+    [ObservableProperty] private bool _hasSeveral;
     private int _groups;
     public ObservableCollection<TransferItem> ActiveTransfers { get; } = new();
     public event Action<TransferNotice>? Finished;
@@ -144,6 +148,110 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         RefreshLocal();
     }
 
+    [RelayCommand]
+    private void LocalMkdir()
+    {
+        if (LocalPath.Length == 0) { _dialogs.Error(NoFolderInDrives); return; }
+        if (PromptName("새 폴더", "폴더 이름") is { } name) RunLocalOp(() => Directory.CreateDirectory(Path.Combine(LocalPath, name)));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanUpload))]
+    private void LocalRename()
+    {
+        if (SelectedLocal is not { } item || HasDrive([item])) return;
+        if (PromptName("이름 바꾸기", "새 이름", item.Name) is not { } name || name == item.Name) return;
+        var target = Path.Combine(Path.GetDirectoryName(item.FullPath)!, name);
+        RunLocalOp(() =>
+        {
+            var onlyCase = string.Equals(name, item.Name, StringComparison.OrdinalIgnoreCase);
+            if (!onlyCase && (File.Exists(target) || Directory.Exists(target))) throw new IOException("이미 같은 이름이 존재합니다: " + name);
+            if (item.IsDirectory) Directory.Move(item.FullPath, target);
+            else File.Move(item.FullPath, target);
+        });
+    }
+
+    /// <summary>Replaced in tests, which must not fill the developer's recycle bin.</summary>
+    internal Action<IReadOnlyList<string>> Recycle { get; set; } = RecycleBin.Send;
+
+    [RelayCommand(CanExecute = nameof(CanUpload))]
+    private void LocalDelete(IList? selected)
+    {
+        var items = SelectedItems(selected, SelectedLocal);
+        if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "내 PC에서 삭제하시겠습니까? 휴지통으로 이동합니다."), "삭제")) return;
+        RunLocalOp(() => Recycle(items.Select(i => i.FullPath).ToList()));
+    }
+
+    private void RunLocalOp(Action op)
+    {
+        string? error = null;
+        try { op(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = ex.Message; }
+        RefreshLocal();
+        if (error != null) _dialogs.Error(error, "파일 작업 실패");
+    }
+
+    // ---- both panes ----
+    private const string NoFolderInDrives = "드라이브 목록에서는 폴더를 만들 수 없습니다.";
+
+    /// <summary>Null = cancelled, or refused with a message.</summary>
+    private string? PromptName(string title, string label, string value = "")
+    {
+        var name = _dialogs.Prompt(title, label, value)?.Trim();
+        if (string.IsNullOrEmpty(name)) return null;
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !name.EndsWith('.')) return name;
+        _dialogs.Error("사용할 수 없는 이름입니다: " + name + "\n\\ / : * ? \" < > | 문자와 마지막 점은 쓸 수 없습니다.");
+        return null;
+    }
+
+    private bool HasDrive(List<FileItem> items)
+    {
+        if (!items.Any(i => Path.GetPathRoot(i.FullPath) == i.FullPath)) return false;
+        _dialogs.Error("드라이브 전체에는 쓸 수 없는 기능입니다.");
+        return true;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanUpload), AllowConcurrentExecutions = true)]
+    private Task LocalZipAsync(IList? selected) => ZipAsync("로컬 압축", selected, SelectedItems(selected, SelectedLocal),
+        (sources, target) => (p, _, ct) => Task.Run(() => { PackLocal(sources, target, p, ct); return 0; }, ct));
+
+    [RelayCommand(CanExecute = nameof(CanDownload), AllowConcurrentExecutions = true)]
+    private Task RemoteZipAsync(IList? selected) => ZipAsync("원격 압축", selected, SelectedItems(selected, SelectedRemote),
+        (sources, target) => async (p, _, ct) => { await _service.ZipAsync(sources, target, p, ct); return 0; });
+
+    /// <summary>The zip is made next to the selected items and goes through the transfer list like a transfer.</summary>
+    private async Task ZipAsync(string direction, IList? selected, List<FileItem> items, Func<List<string>, string, TransferWork> work)
+    {
+        if (items.Count == 0 || HasDrive(items)) return;
+        var folder = Path.GetDirectoryName(items[0].FullPath)!;
+        var suggested = items.Count > 1 ? Path.GetFileName(folder) : items[0].IsDirectory ? items[0].Name : Path.GetFileNameWithoutExtension(items[0].Name);
+        if (PromptName("zip으로 묶기", "zip 파일 이름", (suggested.Length > 0 ? suggested : "files") + ".zip") is not { } name) return;
+        if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) name += ".zip";
+        var target = Path.Combine(folder, name);
+        var t = new TransferItem
+        {
+            Direction = direction, Name = name, Key = direction + "|" + target, Work = work(items.Select(i => i.FullPath).ToList(), target),
+        };
+        if (IsAlreadyQueued(t)) return;
+        Transfers.Add(t);
+        await RunGroupAsync(direction, [t]);
+        Deselect(selected, items);
+    }
+
+    private const int ReportEveryMs = 100;
+
+    private static void PackLocal(List<string> sources, string target, IProgress<TransferProgress> p, CancellationToken ct)
+    {
+        p.Report(new TransferProgress(Path.GetFileName(target), 0, 0, TransferStage.Compressing));
+        var last = System.Diagnostics.Stopwatch.StartNew();
+        ZipPacker.Create(sources, target, target + "." + Guid.NewGuid().ToString("N") + ".tmp", (path, done, total) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (total == 0 || last.ElapsedMilliseconds < ReportEveryMs) return;
+            last.Restart();
+            p.Report(new TransferProgress(Path.GetFileName(path), done, total));
+        });
+    }
+
     // ---- remote pane ----
     private int _remoteRequests;
 
@@ -188,26 +296,23 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [RelayCommand]
     private async Task RemoteMkdirAsync()
     {
-        if (RemoteDir.Length == 0) { _dialogs.Error("드라이브 목록에서는 폴더를 만들 수 없습니다."); return; }
-        var name = _dialogs.Prompt("새 폴더", "폴더 이름");
-        if (string.IsNullOrWhiteSpace(name)) return;
-        await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(RemoteDir, name.Trim()), "");
+        if (RemoteDir.Length == 0) { _dialogs.Error(NoFolderInDrives); return; }
+        if (PromptName("새 폴더", "폴더 이름") is { } name) await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(RemoteDir, name), "");
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanDownload))]
     private async Task RemoteRenameAsync()
     {
-        if (SelectedRemote == null) return;
-        var name = _dialogs.Prompt("이름 바꾸기", "새 이름", SelectedRemote.Name);
-        if (string.IsNullOrWhiteSpace(name) || name == SelectedRemote.Name) return;
-        await RunOpAsync(FileOpKind.Rename, SelectedRemote.FullPath, RemotePath.Combine(RemotePath.Parent(SelectedRemote.FullPath), name.Trim()));
+        if (SelectedRemote is not { } item || HasDrive([item])) return;
+        if (PromptName("이름 바꾸기", "새 이름", item.Name) is not { } name || name == item.Name) return;
+        await RunOpAsync(FileOpKind.Rename, item.FullPath, RemotePath.Combine(RemotePath.Parent(item.FullPath), name));
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanDownload))]
     private async Task RemoteDeleteAsync(IList? selected)
     {
         var items = SelectedItems(selected, SelectedRemote);
-        if (items.Count == 0 || !_dialogs.Confirm(DeleteQuestion(items), "삭제")) return;
+        if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "원격 장비에서 삭제하시겠습니까?"), "삭제")) return;
         var errors = new List<string>();
         foreach (var item in items)
         {
@@ -223,12 +328,12 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (errors.Count > 0) _dialogs.Error(Lines(errors), "파일 작업 실패");
     }
 
-    private static string DeleteQuestion(List<FileItem> items)
+    private static string DeleteQuestion(List<FileItem> items, string question)
     {
         if (items.Count == 1)
-            return "'" + items[0].Name + "'" + (items[0].IsDirectory ? " 폴더와 모든 내용을" : " 파일을") + " 원격 장비에서 삭제하시겠습니까?";
+            return "'" + items[0].Name + "'" + (items[0].IsDirectory ? " 폴더와 모든 내용을 " : " 파일을 ") + question;
         var folders = items.Count(i => i.IsDirectory);
-        return "선택한 " + items.Count + "개를 원격 장비에서 삭제하시겠습니까?"
+        return "선택한 " + items.Count + "개를 " + question
             + (folders > 0 ? " 폴더 " + folders + "개는 안의 모든 내용도 삭제됩니다." : "") + "\n\n" + Lines(items.Select(i => i.Name).ToList());
     }
 
@@ -406,6 +511,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private void UpdateCounts()
     {
         var waiting = Transfers.Count(t => t.Phase == TransferPhase.Waiting);
+        HasSeveral = Transfers.Count(t => !t.IsFinished) > 1;
         WaitingText = waiting > 0 ? "대기 중 " + waiting + "개" : "";
         OnTransferSelectionChanged();
     }

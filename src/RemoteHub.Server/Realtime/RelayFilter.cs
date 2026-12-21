@@ -57,6 +57,8 @@ public static class RelayFilter
     }
 
     private static bool IsFileType(MsgType t) => (int)t >= 300 && (int)t < 400;
+    private const int MaxAuditedPaths = 50; // zip of many files: the count tells the rest
+
     private static bool IsTerminalType(MsgType t) => (int)t >= 400 && (int)t < 500;
 
     private static AuditEntry? FromConsole(RelaySession s, Envelope env)
@@ -77,7 +79,8 @@ public static class RelayFilter
                         (MsgType.FileUploadReady, new FileUploadReady { TransferId = up.TransferId, Error = AuditUnavailable }));
                 case MsgType.FileOp:
                     var op = env.Unpack(FileOp.Parser);
-                    return new AuditEntry("file.op", new { sessionId = s.Id, kind = op.Kind.ToString(), path = op.Path, newPath = op.NewPath, op.Recursive },
+                    return new AuditEntry("file.op", new { sessionId = s.Id, kind = op.Kind.ToString(), path = op.Path, newPath = op.NewPath, op.Recursive,
+                            sources = op.Paths.Take(MaxAuditedPaths), sourceCount = op.Paths.Count },
                         (MsgType.FileOpResult, new FileOpResult { RequestId = op.RequestId, Error = AuditUnavailable }));
                 case MsgType.FileComplete:
                     return Complete(s.Id, env, "console");

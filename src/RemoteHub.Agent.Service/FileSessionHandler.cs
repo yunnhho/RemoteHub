@@ -72,16 +72,24 @@ namespace RemoteHub.Agent.Service
 
         public static long FreeBytes(string path) { return new DriveInfo(Path.GetPathRoot(path)).AvailableFreeSpace; }
 
+        private Task<Envelope> _next; // pending receive while a message is handled; null when RunAsync is not used (tests)
+
+        /// <summary>The Console closed the session (or the connection broke) while a message is being handled.</summary>
+        private bool PeerLeft
+        {
+            get { return _next != null && _next.IsCompleted && (_next.Status != TaskStatus.RanToCompletion || _next.Result == null); }
+        }
+
         public async Task RunAsync(CancellationToken ct)
         {
             // The next receive is already pending while a message is handled: it answers the server's pings. Hashing a large
             // file takes minutes, and a side that stays silent for about 45 s is disconnected.
-            var next = _conn.ReceiveAsync(ct);
+            _next = _conn.ReceiveAsync(ct);
             while (!ct.IsCancellationRequested)
             {
-                var env = await next.ConfigureAwait(false);
+                var env = await _next.ConfigureAwait(false);
                 if (env == null) return;
-                next = _conn.ReceiveAsync(ct);
+                _next = _conn.ReceiveAsync(ct);
                 await HandleAsync(env, ct).ConfigureAwait(false);
             }
         }
@@ -363,17 +371,46 @@ namespace RemoteHub.Agent.Service
                     case FileOpKind.Mkdir: Directory.CreateDirectory(path); break;
                     case FileOpKind.Delete: Delete(path, op.Recursive); break;
                     case FileOpKind.Rename: Rename(path, PathGuard.Normalize(op.NewPath)); break;
+                    case FileOpKind.Zip: result.Error = Zip(path, op.Paths, ct); break;
                     default: throw new ArgumentException("unknown op " + op.Kind);
                 }
-                result.Ok = true;
+                result.Ok = result.Error == null;
             }
             catch (Exception ex) when (IsFileError(ex)) { result.Error = ToError(ex); }
             Log.Info("file op " + op.Kind + " " + op.Path + " ok=" + result.Ok);
+            if (PeerLeft) return; // nobody to answer
             await SendAsync(MsgType.FileOpResult, result, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>Can take long, so it stops when the Console leaves (that is how it is cancelled) or the service stops.</summary>
+        private Error Zip(string target, IEnumerable<string> paths, CancellationToken ct)
+        {
+            var sources = new List<string>();
+            foreach (var p in paths)
+            {
+                var source = PathGuard.Normalize(p);
+                if (Path.GetPathRoot(source) == source) throw new ArgumentException("refusing to pack a whole drive: " + source);
+                sources.Add(source);
+            }
+            if (sources.Count == 0) throw new ArgumentException("nothing to pack");
+            if (File.Exists(target) || Directory.Exists(target)) return new Error { Code = "exists", Message = target };
+            // Registered like an unfinished upload: if the service dies meanwhile, the sweep deletes the leftover.
+            var part = target + "." + Guid.NewGuid().ToString("N");
+            if (_parts != null) _parts.Add(part);
+            try
+            {
+                ZipPacker.Create(sources, target, part + PartSuffix, (path, done, total) =>
+                {
+                    if (ct.IsCancellationRequested || PeerLeft) throw new IOException("zip cancelled");
+                });
+            }
+            finally { if (_parts != null && !File.Exists(part + PartSuffix)) _parts.Remove(part); }
+            return null;
         }
 
         private static void Delete(string path, bool recursive)
         {
+            if (Path.GetPathRoot(path) == path) throw new ArgumentException("refusing to delete a whole drive: " + path);
             if (File.Exists(path)) File.Delete(path);
             else if (Directory.Exists(path)) Directory.Delete(path, recursive);
             else throw new FileNotFoundException("not found: " + path);
@@ -410,12 +447,16 @@ namespace RemoteHub.Agent.Service
                 || ex is System.Security.SecurityException;
         }
 
+        private const int DiskFullHResult = unchecked((int)0x80070070);
+
         public static Error ToError(Exception ex)
         {
             string code;
             if (ex is FileNotFoundException || ex is DirectoryNotFoundException) code = "not_found";
             else if (ex is UnauthorizedAccessException || ex is System.Security.SecurityException) code = "access_denied";
             else if (ex is ArgumentException || ex is NotSupportedException) code = "invalid_path";
+            else if (ex is ZipSourceException) code = "zip_source"; // the message names the file
+            else if (ex.HResult == DiskFullHResult) code = "disk_full";
             else code = "io_error";
             return new Error { Code = code, Message = ex.Message };
         }

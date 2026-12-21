@@ -4,12 +4,14 @@
         Title="파일 전송 진행 상황" Width="480" SizeToContent="Height" ResizeMode="NoResize"
         ShowInTaskbar="False" ShowActivated="False" WindowStartupLocation="CenterOwner">
     <!-- DataContext = FileTransferViewModel -->
+    <Window.Resources><BooleanToVisibilityConverter x:Key="IfTrue"/></Window.Resources>
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Background="#0A000000" BorderBrush="#14000000" BorderThickness="0,1,0,0" Padding="24,16">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button Content="숨기기" MinWidth="96" Height="32" Click="OnHide" ToolTip="전송은 계속됩니다. 파일 전송 창의 '진행 창'으로 다시 열 수 있습니다."/>
-                    <Button Content="모두 취소" MinWidth="96" Height="32" Margin="8,0,0,0" Command="{Binding CancelAllCommand}" ToolTip="대기 중인 항목도 취소합니다."/>
+                    <Button Content="모두 취소" MinWidth="96" Height="32" Margin="8,0,0,0" Command="{Binding CancelAllCommand}"
+                            Visibility="{Binding HasSeveral, Converter={StaticResource IfTrue}}" ToolTip="대기 중인 항목도 취소합니다."/>
                 </StackPanel>
                 <TextBlock Text="{Binding WaitingText}" VerticalAlignment="Center" Foreground="#5C5C5C"/>
             </DockPanel>

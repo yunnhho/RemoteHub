@@ -276,6 +276,9 @@ public class RelayFilterTests
         var s = S(SessionMode.Control);
         RelayFilter.Inspect(s, false, Env(MsgType.FileUploadBegin, new FileUploadBegin { RemotePath = @"C:\a.txt", Size = 3 })).Audit!.Action.Should().Be("file.upload");
         RelayFilter.Inspect(s, false, Env(MsgType.FileOp, new FileOp { Kind = FileOpKind.Delete, Path = @"C:\a" })).Audit!.Action.Should().Be("file.op");
+        var zip = new FileOp { Kind = FileOpKind.Zip, Path = @"C:\a.zip", Paths = { Enumerable.Range(0, 60).Select(i => @"C:\f" + i) } };
+        System.Text.Json.JsonSerializer.Serialize(RelayFilter.Inspect(s, false, Env(MsgType.FileOp, zip)).Audit!.Detail)
+            .Should().Contain("f49").And.NotContain("f50").And.Contain("\"sourceCount\":60");
         RelayFilter.Inspect(s, false, Env(MsgType.FileComplete, new FileComplete { Ok = true })).Audit!.Action.Should().Be("file.complete");
         RelayFilter.Inspect(s, true, Env(MsgType.FileDownloadInfo, new FileDownloadInfo { RemotePath = @"C:\b", Size = 9 })).Audit!.Action.Should().Be("file.download");
         RelayFilter.Inspect(s, true, Env(MsgType.FileDownloadInfo, new FileDownloadInfo { Error = new Error { Code = "x" } })).Audit.Should().BeNull();

@@ -21,7 +21,7 @@ public sealed class FileSessionClosedException : IOException
 }
 
 /// <summary>What a transfer is doing; everything but Transferring is reported only when it takes a while.</summary>
-public enum TransferStage { Transferring, CheckingLocal, CheckingRemote, Listing, WaitingForDevice }
+public enum TransferStage { Transferring, CheckingLocal, CheckingRemote, Listing, WaitingForDevice, Compressing }
 
 public readonly record struct TransferProgress(string Name, long Done, long Total, TransferStage Stage = TransferStage.Transferring);
 
@@ -168,12 +168,14 @@ public sealed class FileSession : IDisposable
         return resp.Entries;
     }
 
-    public async Task OpAsync(FileOpKind kind, string path, string newPath = "", bool recursive = false, CancellationToken ct = default)
+    public async Task OpAsync(FileOpKind kind, string path, string newPath = "", bool recursive = false, CancellationToken ct = default,
+        IEnumerable<string>? paths = null)
     {
         var id = NewId();
         var env = await RequestAsync(MsgType.FileOp,
-            new FileOp { RequestId = id, Kind = kind, Path = path, NewPath = newPath, Recursive = recursive }, id,
-            recursive ? _checkTimeout : _timeout, ct); // deleting a large folder takes a while
+            new FileOp { RequestId = id, Kind = kind, Path = path, NewPath = newPath, Recursive = recursive, Paths = { paths ?? [] } }, id,
+            // Deleting a large folder takes a while; packing one has no limit (the user can cancel, a lost PC ends the session).
+            kind == FileOpKind.Zip ? Timeout.InfiniteTimeSpan : recursive ? _checkTimeout : _timeout, ct);
         var r = env.Unpack(FileOpResult.Parser);
         if (!r.Ok) throw new FileTransferException(ErrorText.ToKorean(r.Error));
     }
