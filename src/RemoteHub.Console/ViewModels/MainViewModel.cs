@@ -158,6 +158,14 @@ public sealed partial class MainViewModel : ObservableObject
     public void OnDeviceStatus(DeviceStatus s)
     {
         var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
+        if (s.Removed)
+        {
+            if (row == null) return;
+            if (SelectedDevice == row) SelectedDevice = null;
+            Devices.Remove(row);
+            ApplyFilter();
+            return;
+        }
         if (row != null) { row.ApplyStatus(s); ApplyFilter(); return; }
         _ = LoadUnknownDeviceAsync(s.DeviceId);
     }

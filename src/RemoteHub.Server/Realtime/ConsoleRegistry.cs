@@ -82,4 +82,8 @@ public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
         var s = presence.Get(deviceId);
         if (s is not null) consoles.Push(presence.StatusOf(s), s.CustomerId);
     }
+
+    /// <summary>The device was deleted (it may never have been in <see cref="Presence"/>): consoles drop it from their lists.</summary>
+    public void DeviceRemoved(Guid deviceId, int customerId) =>
+        consoles.Push(new DeviceStatus { DeviceId = deviceId.ToString(), Removed = true }, customerId);
 }

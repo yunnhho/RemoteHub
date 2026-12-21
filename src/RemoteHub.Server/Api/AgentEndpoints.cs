@@ -21,7 +21,7 @@ public static class AgentEndpoints
         api.MapPost("/agent/thumbnails", UploadThumbnailsAsync);
     }
 
-    private static async Task<IResult> EnrollAsync(EnrollRequest req, AppDb db, Audit audit, TimeProvider clock)
+    private static async Task<IResult> EnrollAsync(EnrollRequest req, AppDb db, Audit audit, TimeProvider clock, Presence presence, Notifier notifier)
     {
         if (string.IsNullOrWhiteSpace(req.Code) || req.Code.Length > 64 || !Api.IsValidName(req.MachineName) || (req.Os?.Length ?? 0) > 300)
             return Api.BadRequest("invalid_request");
@@ -36,26 +36,45 @@ public static class AgentEndpoints
         }
 
         var token = Tokens.New();
-        var device = new Device
-        {
-            Id = Guid.NewGuid(), CustomerId = code.CustomerId, Name = code.DeviceName, MachineName = req.MachineName!.Trim(),
-            Os = req.Os?.Trim() ?? "", TokenHash = Tokens.Hash(token), CreatedAt = now,
-        };
+        // A code for a revoked device's name brings that device back, keeping its line and audit history.
+        var revoked = await db.Devices.FirstOrDefaultAsync(d => d.Name == code.DeviceName && d.Revoked);
+        var device = revoked ?? new Device { Id = Guid.NewGuid(), Name = code.DeviceName, CreatedAt = now };
+        var oldCustomerId = device.CustomerId;
+        device.CustomerId = code.CustomerId;
+        device.MachineName = req.MachineName!.Trim();
+        device.Os = req.Os?.Trim() ?? "";
+        device.TokenHash = Tokens.Hash(token);
+        device.Revoked = false;
+        device.HardwareId = null; // may be another PC: the first connection pins it
         await using var tx = await db.Database.BeginTransactionAsync();
         // Single-use guarantee: only one concurrent request can flip UsedAt from NULL.
         var claimed = await db.EnrollCodes.Where(e => e.Id == code.Id && e.UsedAt == null)
             .ExecuteUpdateAsync(u => u.SetProperty(e => e.UsedAt, now).SetProperty(e => e.UsedByDeviceId, device.Id));
         if (claimed == 0) return Api.Error(401, "invalid_code", "등록 코드가 이미 사용되었습니다.");
-        db.Devices.Add(device);
-        try { await db.SaveChangesAsync(); }
-        catch (DbUpdateException) // unique Name: another device took this name after the code was issued (the claim rolls back with tx)
+        if (revoked is null) db.Devices.Add(device);
+        try
+        {
+            // Two codes for one revoked device: only the first may flip Revoked, or it would hold a token the second overwrote.
+            if (revoked is not null && await db.Devices.Where(d => d.Id == device.Id && d.Revoked)
+                    .ExecuteUpdateAsync(u => u.SetProperty(d => d.Revoked, false)) == 0)
+                throw new DbUpdateException("the revoked device was enrolled or deleted just now");
+            await db.SaveChangesAsync();
+        }
+        // Unique Name: another device took this name after the code was issued, or the revoked device was deleted just now (the claim rolls back with tx).
+        catch (DbUpdateException)
         {
             await audit.WriteAsync("agent:" + device.MachineName, "device.enroll_failed", detail: new { reason = "name_taken", device.Name });
             return Api.Error(409, "name_taken", "이 등록 코드의 장비 이름을 다른 장비가 이미 쓰고 있습니다. 새 등록 코드를 받으세요.");
         }
         await tx.CommitAsync();
+        if (revoked is not null)
+        {
+            presence.ClearHardwareConflict(device.Id);
+            // Consoles listing it under the old customer drop it; the agent's first connection adds it under the new one.
+            if (oldCustomerId != device.CustomerId) notifier.DeviceRemoved(device.Id, oldCustomerId);
+        }
         await audit.WriteAsync("agent:" + device.Name, "device.enroll", device.Id,
-            new { device.CustomerId, device.MachineName, device.Os, enrollCodeId = code.Id });
+            new { device.CustomerId, device.MachineName, device.Os, enrollCodeId = code.Id, reenrolled = revoked is not null });
         return Results.Ok(new EnrollResponse(device.Id, token));
     }
 

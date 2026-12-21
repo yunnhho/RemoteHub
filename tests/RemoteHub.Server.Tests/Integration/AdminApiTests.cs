@@ -3,8 +3,11 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using RemoteHub.Protocol;
+using RemoteHub.Server.Api;
 using RemoteHub.Server.Data;
 using RemoteHub.Server.Security;
+using RemoteHub.Protocol;
 
 namespace RemoteHub.Server.Tests.Integration;
 
@@ -140,6 +143,82 @@ public class AdminApiTests(ServerFixture f)
         var (other, _) = await f.EnrollDeviceAsync(adminUser.Token, customerId);
         (await admin.PutAsJsonAsync($"/api/admin/devices/{other}", new { name, customerId, line = "" })).StatusCode
             .Should().Be(HttpStatusCode.Conflict, "rename to a taken name");
+    }
+
+    [Fact]
+    public async Task RevokedDevice_CodeForItsName_BringsTheSameDeviceBack()
+    {
+        var adminUser = await f.CreateUserAsync(Roles.Admin);
+        var admin = f.Client(adminUser.Token);
+        var customerId = await f.CreateCustomerAsync();
+        var newCustomer = await f.CreateCustomerAsync();
+        var name = ServerFixture.UniqueName("press");
+        var (deviceId, oldToken) = await f.EnrollDeviceAsync(adminUser.Token, customerId, line: "L1", name: name);
+        await using (await f.ConnectAsync("/ws/agent", "Device " + oldToken, new string('a', 64))) { } // pins a hardware id
+        (await admin.PostAsync($"/api/admin/devices/{deviceId}/revoke", null)).EnsureSuccessStatusCode();
+        var oldUser = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "view"));
+        await using var oldConsole = await f.ConnectAsync("/ws/console", "Bearer " + oldUser.Token);
+
+        var (again, newToken) = await f.EnrollDeviceAsync(adminUser.Token, newCustomer, name: name);
+
+        await AgentTests.ExpectStatusAsync(oldConsole, deviceId, s => s.Removed); // moved away from the only customer this user sees
+        again.Should().Be(deviceId, "the revoked device is enrolled again, with its audit history");
+        var dto = await admin.GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}");
+        dto.GetProperty("revoked").GetBoolean().Should().BeFalse();
+        dto.GetProperty("customerId").GetInt32().Should().Be(newCustomer);
+        dto.GetProperty("line").GetString().Should().Be("L1");
+        (await f.ConnectFailureAsync("/ws/agent", "Device " + oldToken)).Should().Be(401, "the revoked token stays dead");
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + newToken, new string('b', 64)); // another PC may take the name over
+        await agent.ExpectAsync(MsgType.AgentConfig);
+
+        (await admin.PostAsJsonAsync("/api/admin/enroll-codes", new { customerId, deviceName = name })).StatusCode
+            .Should().Be(HttpStatusCode.Conflict, "the device is active again");
+    }
+
+    [Fact]
+    public async Task RevokedDevice_TwoCodesAtOnce_OnlyOneEnrolls()
+    {
+        var adminUser = await f.CreateUserAsync(Roles.Admin);
+        var admin = f.Client(adminUser.Token);
+        var customerId = await f.CreateCustomerAsync();
+        var name = ServerFixture.UniqueName("press");
+        var (deviceId, _) = await f.EnrollDeviceAsync(adminUser.Token, customerId, name: name);
+        (await admin.PostAsync($"/api/admin/devices/{deviceId}/revoke", null)).EnsureSuccessStatusCode();
+        var codes = Enumerable.Range(0, 4).Select(_ => EnrollCodes.Generate()).ToList(); // as if admins raced the name check
+        await using (var db = f.Db())
+        {
+            db.EnrollCodes.AddRange(codes.Select(c => new EnrollCode
+            {
+                CodeHash = Tokens.Hash(EnrollCodes.Normalize(c)), CustomerId = customerId, DeviceName = name,
+                CreatedAt = DateTimeOffset.UtcNow, CreatedBy = "test", ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var answers = await Task.WhenAll(codes.Select(code => f.Client().PostAsJsonAsync("/api/agent/enroll", new { code, machineName = "pc", os = "x" })));
+
+        answers.Count(a => a.StatusCode == HttpStatusCode.OK).Should().Be(1);
+        answers.Count(a => a.StatusCode == HttpStatusCode.Conflict).Should().Be(3);
+        var token = (await answers.Single(a => a.IsSuccessStatusCode).Content.ReadFromJsonAsync<EnrollBody>())!.DeviceToken;
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+    }
+
+    [Fact]
+    public async Task DeletedDevice_IsReportedToConsoles_AndItsNameIsFree()
+    {
+        var adminUser = await f.CreateUserAsync(Roles.Admin);
+        var admin = f.Client(adminUser.Token);
+        var customerId = await f.CreateCustomerAsync();
+        var name = ServerFixture.UniqueName("press");
+        var (deviceId, _) = await f.EnrollDeviceAsync(adminUser.Token, customerId, name: name); // never connected: no presence entry
+        await using var console = await f.ConnectAsync("/ws/console", "Bearer " + adminUser.Token);
+        await AgentTests.ExpectStatusAsync(console, deviceId, s => !s.Removed);
+
+        (await admin.DeleteAsync($"/api/admin/devices/{deviceId}")).EnsureSuccessStatusCode();
+
+        (await AgentTests.ExpectStatusAsync(console, deviceId, s => s.Removed)).Online.Should().BeFalse();
+        (await f.EnrollDeviceAsync(adminUser.Token, customerId, name: name)).DeviceId.Should().NotBe(deviceId);
     }
 
     [Fact]

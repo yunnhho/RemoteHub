@@ -75,7 +75,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | POST | `/api/admin/users/{id}/reset-password` `{newPassword}` |
 | POST | `/api/admin/users/{id}/unlock` |
 | GET/PUT | `/api/admin/users/{id}/permissions` `[{scope:"customer",scopeId,level:"control"\|"view"}]` (Admin 계정은 PUT 409 `admin_has_all`, 역할이 바뀌면 기존 권한 삭제) |
-| GET/POST | `/api/admin/enroll-codes` POST `{customerId, deviceName, expiresHours}` → `{code, expiresAt}` (평문은 이때만). 이 코드로 등록한 PC의 이름 = deviceName (PC 이름 아님). 장비나 미사용 코드가 이미 쓰는 이름이면 409 `name_taken` |
+| GET/POST | `/api/admin/enroll-codes` POST `{customerId, deviceName, expiresHours}` → `{code, expiresAt}` (평문은 이때만). 이 코드로 등록한 PC의 이름 = deviceName (PC 이름 아님). 폐기되지 않은 장비나 미사용 코드가 이미 쓰는 이름이면 409 `name_taken`. 폐기된 장비의 이름이면 발급되고, 그 코드로 등록하면 그 장비가 되살아남(같은 id·라인·감사 기록, 클라이언트는 코드의 것, 하드웨어 식별값은 새로 고정) |
 | DELETE | `/api/admin/enroll-codes/{id}` |
 | GET | `/api/admin/audit?from&to&deviceId&deviceName&actor&action&skip&take` (take ≤ 500, `deviceName`은 이름의 일부) |
 | GET/POST | `/api/admin/releases` POST multipart `version, package(msi), signature(b64), rolloutPercent` |
@@ -111,7 +111,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | 경로 | 인증 | 내용 |
 | --- | --- | --- |
 | `/ws/agent` | Device (+ `X-RemoteHub-Hardware-Id`) | Agent Control. 접속 직후 서버가 `AgentConfig` 보내고, 필요 시 `UpdateAvailable`. 하드웨어 식별값이 고정값과 다르면 409 |
-| `/ws/console` | Bearer | Console Control. 접속 직후 서버가 권한 범위 전체 `DeviceStatus` 전송, 이후 변경 push |
+| `/ws/console` | Bearer | Console Control. 접속 직후 서버가 권한 범위 전체 `DeviceStatus` 전송, 이후 변경 push. 장비 삭제는 `removed=true` → Console이 목록에서 제거 |
 | `/ws/relay?session_id=<id>` | Bearer(콘솔 측) 또는 Session(Agent 측) | Stream/File 중계 |
 
 모든 WS 메시지는 binary, 메시지 하나 = `Envelope` 하나, 최대 `ProtocolInfo.MaxMessageSize`. 서버는 30초 주기 WS ping을 보내고 15초 안에 pong이 없으면 소켓을 끊음(`KeepAliveTimeout`, 반쯤 끊긴 피어 정리. `WsClient`는 수신 중 ping에 pong 응답). Console로의 `DeviceStatus` push는 기다리지 않는 fire-and-forget(느린 Console이 세션 시작·Agent 메시지 처리·정리 작업을 막지 않도록, 전송은 Console당 최대 10초 후 포기).

@@ -3,11 +3,12 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
+using RemoteHub.Protocol;
 
 namespace RemoteHub.Console.ViewModels;
 
 /// <summary>SV-07 admin window. Core + customers/devices; other tabs live in partial files.</summary>
-public sealed partial class AdminViewModel : ObservableObject
+public sealed partial class AdminViewModel : ObservableObject, IDisposable
 {
     private readonly AppSession _session;
     private readonly IDialogService _dialogs;
@@ -29,6 +30,38 @@ public sealed partial class AdminViewModel : ObservableObject
     {
         _session = session;
         _dialogs = dialogs;
+        session.Control.DeviceStatusReceived += OnDeviceStatus;
+    }
+
+    public void Dispose() => _session.Control.DeviceStatusReceived -= OnDeviceStatus;
+
+    // ---- live updates ----
+    private bool _reloading, _reloadAgain; // UI thread only
+
+    private void OnDeviceStatus(DeviceStatus s) => _session.Post(() => _ = OnDeviceStatusAsync(s));
+
+    /// <summary>
+    /// A PC was enrolled, deleted, or went on/offline: reload the device and code lists. Heartbeats of PCs shown correctly
+    /// cost nothing. Nobody asked for this reload, so a failure goes to the status bar, not to a dialog.
+    /// </summary>
+    public async Task OnDeviceStatusAsync(DeviceStatus s)
+    {
+        var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
+        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online) return;
+        _reloadAgain = true;
+        if (_reloading) return; // the running reload goes round once more
+        _reloading = true;
+        try
+        {
+            while (_reloadAgain)
+            {
+                _reloadAgain = false;
+                await LoadDevicesAsync();
+                await LoadCodesAsync();
+            }
+        }
+        catch (Exception ex) when (ex is ApiException or System.Text.Json.JsonException) { StatusText = "목록을 자동으로 갱신하지 못했습니다: " + ex.Message; }
+        finally { _reloading = false; }
     }
 
     public async Task LoadAllAsync()
@@ -100,7 +133,13 @@ public sealed partial class AdminViewModel : ObservableObject
     }, "클라이언트를 삭제했습니다.");
 
     // ---- devices ----
-    private async Task LoadDevicesAsync() => Replace(Devices, await Api.GetDevicesAsync());
+    private async Task LoadDevicesAsync()
+    {
+        var devices = await Api.GetDevicesAsync();
+        var selected = SelectedDevice?.Id;
+        Replace(Devices, devices);
+        SelectedDevice = Devices.FirstOrDefault(d => d.Id == selected);
+    }
 
     [RelayCommand]
     private Task RefreshDevicesAsync() => Run(LoadDevicesAsync);
