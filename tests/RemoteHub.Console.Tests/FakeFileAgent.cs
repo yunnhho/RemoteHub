@@ -10,8 +10,15 @@ internal sealed class FakeFileAgent
 {
     public readonly EnvelopeConnection Conn;
     private static string Hex(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
-    public readonly Dictionary<string, byte[]> Files = new();
-    public readonly Dictionary<string, byte[]> Partials = new();
+    public readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> Files;
+    public readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> Partials;
+    /// <summary>Awaited before an upload or download is answered.</summary>
+    public Func<Task> Hold = () => Task.CompletedTask;
+    public Action<int>? OnUploaded; // number of files uploaded through this agent
+    private int _uploaded;
+    private readonly List<string> _begins = new();
+    public int BeginsOf(string path) { lock (_begins) return _begins.Count(p => p == path); }
+    public readonly List<string> Deleted = new();
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
@@ -21,7 +28,13 @@ internal sealed class FakeFileAgent
     public readonly List<string> PeerErrors = new();
     public Task Loop = Task.CompletedTask;
 
-    public FakeFileAgent(MemoryTransport t) => Conn = new EnvelopeConnection(t, Channel.File);
+    /// <param name="sameDisk">Another agent whose files this one shares (parallel sessions on one PC).</param>
+    public FakeFileAgent(MemoryTransport t, FakeFileAgent? sameDisk = null)
+    {
+        Conn = new EnvelopeConnection(t, Channel.File);
+        Files = sameDisk?.Files ?? new();
+        Partials = sameDisk?.Partials ?? new();
+    }
 
     public void Start(CancellationToken ct) => Loop = Task.Run(() => RunAsync(ct));
 
@@ -41,6 +54,8 @@ internal sealed class FakeFileAgent
                     case MsgType.FileUploadBegin:
                         var b = env.Unpack(FileUploadBegin.Parser);
                         UploadBegins++;
+                        lock (_begins) _begins.Add(b.RemotePath);
+                        await Hold().WaitAsync(ct);
                         if (!b.Overwrite && Files.ContainsKey(b.RemotePath)) // like the real agent
                         {
                             await Conn.SendAsync(MsgType.FileUploadReady, new FileUploadReady { TransferId = b.TransferId, Error = new Error { Code = "exists" } }, ct);
@@ -51,7 +66,7 @@ internal sealed class FakeFileAgent
                         await Conn.SendAsync(MsgType.FileUploadReady, new FileUploadReady { TransferId = b.TransferId, ResumeOffset = (ulong)Partials[upPath].Length }, ct);
                         if ((ulong)Partials[upPath].Length >= upSize)   // empty / already complete: no chunks
                         {
-                            var whole = Partials[upPath]; Files[upPath] = whole; Partials.Remove(upPath);
+                            var whole = Partials[upPath]; Files[upPath] = whole; Partials.TryRemove(upPath, out _);
                             await Conn.SendAsync(MsgType.FileComplete, new FileComplete { TransferId = b.TransferId, Ok = true, Sha256Hex = Hex(whole) }, ct);
                         }
                         break;
@@ -65,7 +80,8 @@ internal sealed class FakeFileAgent
                         if ((ulong)Partials[upPath!].Length >= upSize)
                         {
                             var full = Partials[upPath!];
-                            Files[upPath!] = full; Partials.Remove(upPath!);
+                            OnUploaded?.Invoke(++_uploaded);
+                            Files[upPath!] = full; Partials.TryRemove(upPath!, out _);
                             await Conn.SendAsync(MsgType.FileComplete, new FileComplete
                             {
                                 TransferId = c.TransferId, Ok = !FailComplete,
@@ -79,6 +95,7 @@ internal sealed class FakeFileAgent
                         break;
                     case MsgType.FileDownloadBegin:
                         DownloadBegins++;
+                        await Hold().WaitAsync(ct);
                         var d = env.Unpack(FileDownloadBegin.Parser);
                         if (FailDownloadInfo || !Files.ContainsKey(d.RemotePath))
                         {
@@ -112,6 +129,7 @@ internal sealed class FakeFileAgent
                         var o = env.Unpack(FileOp.Parser);
                         bool ok = o.Path != "C:\\bad";
                         if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
+                        if (o.Kind == FileOpKind.Delete && ok) Deleted.Add(o.Path);
                         await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);
                         break;
                 }

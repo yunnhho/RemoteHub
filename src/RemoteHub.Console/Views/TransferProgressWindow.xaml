@@ -1,25 +1,39 @@
 <Window x:Class="RemoteHub.Console.Views.TransferProgressWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="파일 전송 진행 상황" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        Title="파일 전송 진행 상황" Width="480" SizeToContent="Height" ResizeMode="NoResize"
         ShowInTaskbar="False" ShowActivated="False" WindowStartupLocation="CenterOwner">
-    <!-- DataContext = the running TransferItem -->
+    <!-- DataContext = FileTransferViewModel -->
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Background="#0A000000" BorderBrush="#14000000" BorderThickness="0,1,0,0" Padding="24,16">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="숨기기" MinWidth="96" Height="32" Click="OnHide" ToolTip="전송은 계속됩니다. 진행률은 파일 전송 창의 전송 목록에서 볼 수 있습니다."/>
-                <Button Content="전송 취소" MinWidth="96" Height="32" Margin="8,0,0,0" Command="{Binding CancelCommand}"/>
-            </StackPanel>
-        </Border>
-        <StackPanel Margin="24,12,24,20">
-            <TextBlock Text="{Binding Heading}" FontSize="14" FontWeight="Bold"/>
-            <TextBlock Text="{Binding Name}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
-            <DockPanel Margin="0,12,0,0">
-                <TextBlock DockPanel.Dock="Right" Text="{Binding Percent, StringFormat={}{0:0.#}%}" Width="52" TextAlignment="Right" VerticalAlignment="Center"/>
-                <ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate}" VerticalAlignment="Center"/>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="숨기기" MinWidth="96" Height="32" Click="OnHide" ToolTip="전송은 계속됩니다. 파일 전송 창의 '진행 창'으로 다시 열 수 있습니다."/>
+                    <Button Content="모두 취소" MinWidth="96" Height="32" Margin="8,0,0,0" Command="{Binding CancelAllCommand}" ToolTip="대기 중인 항목도 취소합니다."/>
+                </StackPanel>
+                <TextBlock Text="{Binding WaitingText}" VerticalAlignment="Center" Foreground="#5C5C5C"/>
             </DockPanel>
-            <TextBlock Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
-            <TextBlock Text="{Binding Detail}" Margin="0,2,0,0" MinHeight="18" Foreground="#5C5C5C"/>
-        </StackPanel>
+        </Border>
+        <ItemsControl ItemsSource="{Binding ActiveTransfers}" Margin="24,4,24,16" MinHeight="112" Focusable="False">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <StackPanel Margin="0,8">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="취소" Command="{Binding CancelCommand}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            <TextBlock VerticalAlignment="Center" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"><Run Text="{Binding Direction, Mode=OneTime}"/><Run Text=" · "/><Run Text="{Binding Name, Mode=OneTime}"/></TextBlock>
+                        </DockPanel>
+                        <TextBlock Text="{Binding CurrentName}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentName}"/>
+                        <DockPanel Margin="0,6,0,0">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Percent, StringFormat={}{0:0.#}%}" Width="52" TextAlignment="Right" VerticalAlignment="Center"/>
+                            <ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate}" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <DockPanel Margin="0,4,0,0">
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" Foreground="#5C5C5C" Margin="8,0,0,0"/>
+                            <TextBlock Text="{Binding Status}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Status}"/>
+                        </DockPanel>
+                    </StackPanel>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
     </DockPanel>
 </Window>

@@ -36,6 +36,9 @@ public sealed partial class TerminalViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(SendCommand), nameof(RestartCommand))]
     private bool _isConnected;
 
+    /// <summary>The shell ended by itself (exit): the window closes. A shell that could not start stays open to show why.</summary>
+    public event Action? ShellExited;
+
     public string Title => _device.Name + " - 터미널 (SYSTEM)";
 
     public TerminalViewModel(AppSession session, DeviceRow device)
@@ -92,7 +95,11 @@ public sealed partial class TerminalViewModel : ObservableObject, IDisposable
             case MsgType.TerminalExit:
                 var exit = env.Unpack(TerminalExit.Parser);
                 Queue(exit.Error is { } e ? "\r\n[" + e.Message + "]\r\n" : "\r\n[셸 종료: 코드 " + exit.ExitCode + "]\r\n");
-                _session.Post(() => StatusText = "셸이 종료되었습니다. '다시 시작'으로 새 셸을 여세요.");
+                _session.Post(() =>
+                {
+                    StatusText = "셸이 종료되었습니다. '다시 시작'으로 새 셸을 여세요.";
+                    if (exit.Error is null) ShellExited?.Invoke();
+                });
                 break;
         }
     }

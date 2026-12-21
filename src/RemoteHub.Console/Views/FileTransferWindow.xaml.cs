@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -14,7 +15,6 @@ public partial class FileTransferWindow : Window
     /// <summary>Short transfers finish before this and never open the progress window.</summary>
     private readonly DispatcherTimer _showProgress = new() { Interval = TimeSpan.FromSeconds(1) };
     private TransferProgressWindow? _progress;
-    private bool _progressHidden; // hidden by the user: stays away until the running transfers end
 
     public FileTransferWindow(FileTransferViewModel vm)
     {
@@ -26,35 +26,40 @@ public partial class FileTransferWindow : Window
             _showProgress.Stop();
             _vm.Dispose();
         };
-        _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(FileTransferViewModel.ActiveTransfer)) OnActiveTransferChanged(); };
+        _vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(FileTransferViewModel.IsTransferring)) OnTransferringChanged(); };
+        _vm.Finished += n => MessageDialog.Notify(n.Message, _vm.Title + " - " + n.Title, n.Failed ? DialogKind.Error : DialogKind.Info);
         _showProgress.Tick += (_, _) => ShowProgress();
     }
 
-    private void OnActiveTransferChanged()
+    private void OnTransferringChanged()
     {
-        if (_vm.ActiveTransfer == null)
+        if (_vm.IsTransferring)
         {
-            _showProgress.Stop();
-            _progress?.Close();
-            _progressHidden = false;
+            _showProgress.Start();
+            return;
         }
-        else if (_progress != null) _progress.DataContext = _vm.ActiveTransfer;
-        else if (!_progressHidden) _showProgress.Start();
+        _showProgress.Stop();
+        _progress?.Close();
     }
 
+    /// <summary>Once per run of transfers; when the user hides it, "진행 창" brings it back.</summary>
     private void ShowProgress()
     {
         if (ComponentDispatcher.IsThreadModal) return; // the 덮어쓰기 question is open: try again at the next tick
         _showProgress.Stop();
-        if (_vm.ActiveTransfer == null || !IsLoaded) return;
-        _progress = new TransferProgressWindow { Owner = this, DataContext = _vm.ActiveTransfer };
-        _progress.Closed += (_, _) =>
-        {
-            _progress = null;
-            _progressHidden = _vm.ActiveTransfer != null;
-        };
+        if (!_vm.IsTransferring || !IsLoaded || _progress != null) return;
+        _progress = new TransferProgressWindow { Owner = this, DataContext = _vm };
+        _progress.Closed += (_, _) => _progress = null;
         _progress.Show();
     }
+
+    private void OnShowProgress(object sender, RoutedEventArgs e)
+    {
+        ShowProgress();
+        _progress?.Activate();
+    }
+
+    private void OnTransferSelectionChanged(object sender, SelectionChangedEventArgs e) => _vm.OnTransferSelectionChanged();
 
     private void OnLocalDoubleClick(object sender, MouseButtonEventArgs e) => _vm.OpenLocal(_vm.SelectedLocal);
     private async void OnRemoteDoubleClick(object sender, MouseButtonEventArgs e) => await _vm.OpenRemoteAsync(_vm.SelectedRemote);

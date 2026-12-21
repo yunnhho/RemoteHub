@@ -400,11 +400,11 @@ public class FileTransferTests : IDisposable
             agents.Add(agent);
             return s;
         }, 2, _ => TimeSpan.Zero, offlinePoll: TimeSpan.FromMilliseconds(1));
-        svc.WaitingForDevice += () => waits++;
         var data = Data(ProtocolInfo.FileChunkSize * 2 + 10);
 
         // Act
-        await svc.UploadAsync(WriteLocal("off.bin", data), @"C:\off", null, null, cts.Token);
+        await svc.UploadAsync(WriteLocal("off.bin", data), @"C:\off", null,
+            new SyncProgress(p => { if (p.Stage == TransferStage.WaitingForDevice) waits++; }), cts.Token);
 
         // Assert
         waits.Should().Be(5);
@@ -466,7 +466,7 @@ public class FileTransferTests : IDisposable
         }, 3, _ => TimeSpan.Zero);
 
         // Act
-        var skipped = await svc.UploadAsync(WriteLocal("one.bin", Data(10)), @"C:\one", _ => throw new InvalidOperationException("asked"), null, cts.Token);
+        var skipped = await svc.UploadAsync(WriteLocal("one.bin", Data(10)), @"C:\one", (_, _) => throw new InvalidOperationException("asked"), null, cts.Token);
 
         // Assert
         skipped.Should().Be(0);
