@@ -175,6 +175,24 @@ public sealed class MonitoringTests
     }
 
     [Fact]
+    public async Task Deleting_pcs_empties_the_wall_and_falls_back_to_all_customers()
+    {
+        var (h, devices, vm) = await MakeAsync();
+        using var _h = h;
+        using var _vm = vm;
+        vm.SelectedCustomer = vm.Customers[2];
+        devices.Remove(devices.First(d => d.Id == "b1"));
+        vm.Tiles.Select(t => t.Device.Id).Should().Equal("b2");
+        devices.Remove(devices.First(d => d.Id == "b2"));
+        vm.SelectedCustomer.Should().Be(MonitoringViewModel.All, "the customer has no PC left");
+        vm.Tiles.Should().HaveCount(9);
+
+        vm.SelectedCustomer = vm.Customers[1];
+        while (devices.Count > 0) devices.RemoveAt(0);
+        vm.Tiles.Should().BeEmpty("the last PC of all is gone too");
+    }
+
+    [Fact]
     public async Task New_or_reconnected_pcs_are_fetched_on_the_next_tick()
     {
         var (h, devices, vm) = await MakeAsync();

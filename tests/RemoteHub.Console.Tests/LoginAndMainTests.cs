@@ -175,6 +175,26 @@ public class MainViewModelTests
     }
 
     [Fact]
+    public async Task DeviceStatus_Removed_DropsTheRow_AndNeverAsksForIt()
+    {
+        using var h = new Harness();
+        var vm = new MainViewModel(h.Session, h.Dialogs, h.Windows);
+        vm.Devices.Add(new DeviceRow(new DeviceDto { Id = "d1", Name = "PC" }));
+        vm.ApplyFilter();
+        vm.SelectedDevice = vm.Devices[0];
+
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Removed = true });
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Removed = true });
+
+        vm.Devices.Should().BeEmpty();
+        vm.FilteredDevices.Should().BeEmpty();
+        vm.SelectedDevice.Should().BeNull();
+        vm.AllCount.Should().Be(0);
+        await Task.Delay(50);
+        h.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task DeviceStatus_ForUnknownDevice_LoadsIt()
     {
         var (h, vm) = await MakeAsync();

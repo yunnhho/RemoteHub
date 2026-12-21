@@ -134,6 +134,7 @@ public static class AdminOrgEndpoints
         await audit.SaveAuditedAsync(db, me.Login, "admin.device.delete", id, () => new { d.Name });
         await DisconnectAsync(id, presence, sessions, notifier);
         presence.Forget(id);
+        notifier.DeviceRemoved(id, d.CustomerId);
         return Results.NoContent();
     }
 
@@ -166,9 +167,11 @@ public static class AdminOrgEndpoints
         var name = req.DeviceName!.Trim();
         var now = clock.GetUtcNow();
         // ponytail: checked, not locked: two admins racing for one name both get a code; the second enrollment then fails with name_taken.
-        if (await db.Devices.AnyAsync(d => d.Name == name)
-            || await db.EnrollCodes.AnyAsync(e => e.DeviceName == name && e.UsedAt == null && e.ExpiresAt > now))
-            return Api.Conflict("name_taken", "이미 쓰이고 있는 장비 이름입니다.");
+        // A revoked device does not hold its name: the new code enrolls that same device again (AgentEndpoints.EnrollAsync).
+        if (await db.Devices.AnyAsync(d => d.Name == name && !d.Revoked))
+            return Api.Conflict("name_taken", "이미 등록된 장비 이름입니다. 같은 이름으로 다시 등록하려면 먼저 그 장비의 인증을 폐기하거나 장비를 삭제하세요.");
+        if (await db.EnrollCodes.AnyAsync(e => e.DeviceName == name && e.UsedAt == null && e.ExpiresAt > now))
+            return Api.Conflict("name_taken", "이 장비 이름으로 발급한 미사용 등록 코드가 있습니다. 그 코드를 쓰거나, 삭제한 뒤 다시 발급하세요.");
         var code = EnrollCodes.Generate();
         var entity = new EnrollCode
         {

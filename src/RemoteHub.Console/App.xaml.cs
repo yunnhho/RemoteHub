@@ -93,15 +93,17 @@ public partial class App : Application, IWindowService
         window.Show();
     }
 
+    private readonly SingleWindows _single = new();
+
     public void OpenFiles(AppSession session, DeviceRow device) =>
-        new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs)).Show();
+        _single.Show("files:" + device.Id, () => new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs)));
 
     public void OpenTerminal(AppSession session, DeviceRow device) =>
-        new TerminalWindow(new TerminalViewModel(session, device)).Show();
+        _single.Show("terminal:" + device.Id, () => new TerminalWindow(new TerminalViewModel(session, device)));
 
     public void OpenAdmin(AppSession session) =>
-        new AdminWindow(new AdminViewModel(session, _dialogs)).Show();
+        _single.Show("admin", () => new AdminWindow(new AdminViewModel(session, _dialogs)));
 
     public void OpenMonitoring(AppSession session, System.Collections.ObjectModel.ObservableCollection<DeviceRow> devices) =>
-        new MonitoringWindow(new MonitoringViewModel(session, devices, this, _dialogs)).Show();
+        _single.Show("monitoring", () => new MonitoringWindow(new MonitoringViewModel(session, devices, this, _dialogs)));
 }

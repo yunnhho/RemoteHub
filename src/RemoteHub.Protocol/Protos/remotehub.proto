@@ -125,6 +125,7 @@ message DeviceStatus {
   repeated string active_sessions = 5; // "control:<login>" / "view:<login>" labels for the console list
   bool hardware_conflict = 6;           // a PC with another hardware id tried to connect as this device (cloned image?)
   bool hardware_id_missing = 7;         // the device has a pinned hardware id but connected without one (check not possible)
+  bool removed = 8;                     // an admin deleted the device: drop it from the list (online is false, nothing else is set)
 }
 
 enum SessionKind {

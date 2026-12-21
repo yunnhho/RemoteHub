@@ -47,7 +47,13 @@ public sealed partial class AdminViewModel
     public string ProtectionPassword { get; set; } = "";
 
     // ---- enroll codes ----
-    private async Task LoadCodesAsync() => Replace(Codes, await Api.GetAsync<List<EnrollCodeDto>>("api/admin/enroll-codes"));
+    private async Task LoadCodesAsync()
+    {
+        var codes = await Api.GetAsync<List<EnrollCodeDto>>("api/admin/enroll-codes");
+        var selected = SelectedCode?.Id;
+        Replace(Codes, codes);
+        SelectedCode = Codes.FirstOrDefault(c => c.Id == selected);
+    }
 
     [RelayCommand]
     private Task CreateCodeAsync() => Run(async () =>

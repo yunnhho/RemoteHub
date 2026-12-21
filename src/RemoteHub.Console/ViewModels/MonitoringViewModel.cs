@@ -90,7 +90,12 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
         SyncCustomers();
         var restore = Customers.FirstOrDefault(c => c.Id == _customerId);
         if (restore != null && SelectedCustomer?.Id != restore.Id) SelectedCustomer = restore; // back after a Clear
-        else LayOut();
+        else
+        {
+            var deleted = e.Action == NotifyCollectionChangedAction.Remove;
+            if (deleted && restore == null) SelectedCustomer = All; // its last PC was deleted
+            LayOut(deleted);
+        }
     }
 
     /// <summary>In-place update: clearing would make the ComboBox write null back and reset the page.</summary>
@@ -116,13 +121,13 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
         _ = RefreshPageAsync();
     }
 
-    private void LayOut()
+    private void LayOut(bool deleted = false)
     {
         _customerDevices = _devices.Where(d => _customerId == All.Id || d.CustomerId == _customerId)
             .OrderBy(d => d.CustomerName, StringComparer.CurrentCulture)
             .ThenBy(d => d.Line, StringComparer.CurrentCulture)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture).ToList();
-        if (_customerDevices.Count == 0 && _devices.Count == 0) return; // mid-reload: keep what is shown
+        if (_customerDevices.Count == 0 && _devices.Count == 0 && !deleted) return; // mid-reload: keep what is shown
         PageCount = Math.Max(1, (_customerDevices.Count + PageSize - 1) / PageSize);
         PageIndex = Math.Min(_wantedPage, PageCount - 1);
         PageText = (PageIndex + 1) + " / " + PageCount;

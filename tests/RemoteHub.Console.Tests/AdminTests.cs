@@ -2,6 +2,7 @@ using System.Net;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 using RemoteHub.Console.ViewModels;
+using RemoteHub.Protocol;
 
 namespace RemoteHub.Console.Tests;
 
@@ -45,6 +46,47 @@ public class AdminViewModelTests
         vm.Audit.Single().Detail.Should().Be("x");
         vm.Audit.Single().At.Should().NotBeNull();
         vm.IsBusy.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task DeviceStatus_ReloadsDevicesAndCodes_OnlyWhenTheListIsOutOfDate()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await h.StartAsync();
+        await vm.LoadAllAsync();
+        vm.SelectedDevice = vm.Devices.Single();
+        int Gets(string path) => h.Http.Requests.Count(r => r.Method == HttpMethod.Get && r.RequestUri!.AbsolutePath == path);
+        var respond = h.Http.Respond;
+        h.Http.Respond = r => r.Method == HttpMethod.Get && r.RequestUri!.AbsolutePath == "/api/devices"
+            ? FakeHandler.Json("""[{"id":"d1","name":"PC","customerId":1},{"id":"d2","name":"NEW","customerId":1,"online":true}]""")
+            : respond!(r);
+
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", Online = false });
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "gone", Removed = true });
+        Gets("/api/devices").Should().Be(1, "nothing the list does not show already");
+
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d2", Online = true });
+        await Harness.WaitUntil(() => vm.Devices.Count == 2 && Gets("/api/admin/enroll-codes") == 2);
+        vm.SelectedDevice!.Id.Should().Be("d1", "a reload keeps the selected row");
+
+        h.Http.Respond = respond;
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d2", Removed = true });
+        vm.Devices.Should().ContainSingle();
+
+        vm.Dispose();
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d3", Online = true });
+        await Task.Delay(100);
+        Gets("/api/devices").Should().Be(3, "a closed window does not reload");
+    }
+
+    [Fact]
+    public async Task DeviceStatus_ReloadFails_NoDialog()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        h.Http.Respond = _ => new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d2", Online = true });
+        h.Dialogs.Errors.Should().BeEmpty("nobody asked for this reload");
+        vm.StatusText.Should().NotBeEmpty();
     }
 
     [Fact]

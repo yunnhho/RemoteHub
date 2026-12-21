@@ -14,6 +14,7 @@ public partial class AdminWindow : Window
         InitializeComponent();
         DataContext = _vm = vm;
         Loaded += async (_, _) => await _vm.LoadAllAsync();
+        Closed += (_, _) => _vm.Dispose();
     }
 
     private void OnNewUserPasswordChanged(object sender, RoutedEventArgs e) => _vm.NewUserPassword = NewUserPasswordBox.Password;
