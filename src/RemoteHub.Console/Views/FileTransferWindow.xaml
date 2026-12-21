@@ -5,6 +5,8 @@
         xmlns:sys="clr-namespace:System;assembly=mscorlib"
         Title="{Binding Title}" Width="1180" Height="760" WindowStartupLocation="CenterScreen">
     <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Theme.xaml"/></ResourceDictionary.MergedDictionaries>
         <!-- Fluent list rows are made for touch (40 px): its own sizing resources, overridden for long file lists -->
         <sys:Double x:Key="GridViewItemContainerMinHeight">28</sys:Double>
         <sys:Double x:Key="ListViewItemMinHeight">28</sys:Double>
@@ -21,7 +23,7 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
         <Style x:Key="Bar" TargetType="DockPanel">
-            <Setter Property="Height" Value="36"/>
+            <Setter Property="Height" Value="38"/>
             <Setter Property="LastChildFill" Value="True"/>
         </Style>
         <GridView x:Key="FileColumns" x:Shared="False">
@@ -30,6 +32,7 @@
             <GridViewColumn Header="크기" DisplayMemberBinding="{Binding SizeText}" Width="80"/>
             <GridViewColumn Header="수정한 날짜" DisplayMemberBinding="{Binding Modified, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="130"/>
         </GridView>
+        </ResourceDictionary>
     </Window.Resources>
     <Grid Margin="12,4,12,8">
         <Grid.RowDefinitions>
@@ -48,45 +51,45 @@
             <DockPanel>
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="새 폴더" Command="{Binding LocalMkdirCommand}"/>
-                        <Button Content="이름 바꾸기" Command="{Binding LocalRenameCommand}"/>
-                        <Button Content="삭제" Command="{Binding LocalDeleteCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"/>
-                        <Button Content="zip 압축" Command="{Binding LocalZipCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"
+                        <Button Style="{StaticResource FormButton}" Content="새 폴더" Command="{Binding LocalMkdirCommand}"/>
+                        <Button Style="{StaticResource FormButton}" Content="이름 바꾸기" Command="{Binding LocalRenameCommand}"/>
+                        <Button Style="{StaticResource FormButton}" Content="삭제" Command="{Binding LocalDeleteCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"/>
+                        <Button Style="{StaticResource FormButton}" Content="zip 압축" Command="{Binding LocalZipCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"
                                 ToolTip="선택한 파일·폴더를 같은 위치에 zip 하나로 묶습니다."/>
-                        <Button Content="새로고침" Command="{Binding RefreshLocalCommand}"/>
+                        <Button Style="{StaticResource FormButton}" Content="새로고침" Margin="0,4" Command="{Binding RefreshLocalCommand}"/>
                     </StackPanel>
                     <TextBlock Text="내 PC (로컬)" Style="{StaticResource PaneTitle}"/>
                 </DockPanel>
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
-                    <Button DockPanel.Dock="Left" Content="상위" Command="{Binding LocalUpCommand}"/>
-                    <TextBox Text="{Binding LocalPath, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnLocalPathKeyDown" VerticalAlignment="Center" Margin="2,0"/>
+                    <Button Style="{StaticResource FormButton}" DockPanel.Dock="Left" Content="상위" Command="{Binding LocalUpCommand}"/>
+                    <TextBox Style="{StaticResource FormText}" Text="{Binding LocalPath, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnLocalPathKeyDown" Margin="0,4"/>
                 </DockPanel>
                 <ListView x:Name="LocalList" Style="{StaticResource FileList}" ItemsSource="{Binding LocalItems}" Margin="0,4,0,0"
                           SelectedItem="{Binding SelectedLocal}" MouseDoubleClick="OnLocalDoubleClick" View="{StaticResource FileColumns}"/>
             </DockPanel>
 
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0">
-                <Button Content="업로드 &#x2192;" HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                <Button Style="{StaticResource FormButton}" Content="업로드 &#x2192;" HorizontalAlignment="Stretch" Margin="0,2"
                         Command="{Binding UploadCommand}" CommandParameter="{Binding SelectedItems, ElementName=LocalList}"/>
-                <Button Content="&#x2190; 다운로드" HorizontalAlignment="Stretch"
+                <Button Style="{StaticResource FormButton}" Content="&#x2190; 다운로드" HorizontalAlignment="Stretch" Margin="0,2"
                         Command="{Binding DownloadCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"/>
             </StackPanel>
 
             <DockPanel Grid.Column="2">
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="새 폴더" Command="{Binding RemoteMkdirCommand}"/>
-                        <Button Content="이름 바꾸기" Command="{Binding RemoteRenameCommand}"/>
-                        <Button Content="삭제" Command="{Binding RemoteDeleteCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"/>
-                        <Button Content="zip 압축" Command="{Binding RemoteZipCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"
+                        <Button Style="{StaticResource FormButton}" Content="새 폴더" Command="{Binding RemoteMkdirCommand}"/>
+                        <Button Style="{StaticResource FormButton}" Content="이름 바꾸기" Command="{Binding RemoteRenameCommand}"/>
+                        <Button Style="{StaticResource FormButton}" Content="삭제" Command="{Binding RemoteDeleteCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"/>
+                        <Button Style="{StaticResource FormButton}" Content="zip 압축" Command="{Binding RemoteZipCommand}" CommandParameter="{Binding SelectedItems, ElementName=RemoteList}"
                                 ToolTip="선택한 파일·폴더를 원격 장비의 같은 위치에 zip 하나로 묶습니다."/>
-                        <Button Content="새로고침" Command="{Binding RefreshRemoteCommand}"/>
+                        <Button Style="{StaticResource FormButton}" Content="새로고침" Margin="0,4" Command="{Binding RefreshRemoteCommand}"/>
                     </StackPanel>
                     <TextBlock Text="원격 장비" Style="{StaticResource PaneTitle}"/>
                 </DockPanel>
                 <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
-                    <Button DockPanel.Dock="Left" Content="상위" Command="{Binding RemoteUpCommand}"/>
-                    <TextBox Text="{Binding RemoteDir, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnRemotePathKeyDown" VerticalAlignment="Center" Margin="2,0"
+                    <Button Style="{StaticResource FormButton}" DockPanel.Dock="Left" Content="상위" Command="{Binding RemoteUpCommand}"/>
+                    <TextBox Style="{StaticResource FormText}" Text="{Binding RemoteDir, UpdateSourceTrigger=PropertyChanged}" KeyDown="OnRemotePathKeyDown" Margin="0,4"
                              ToolTip="비우면 드라이브 목록"/>
                 </DockPanel>
                 <ListView x:Name="RemoteList" Style="{StaticResource FileList}" ItemsSource="{Binding RemoteItems}" Margin="0,4,0,0"
@@ -97,12 +100,12 @@
         <DockPanel Grid.Row="2">
             <DockPanel DockPanel.Dock="Top" Style="{StaticResource Bar}">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="취소" Command="{Binding CancelTransfersCommand}" CommandParameter="{Binding SelectedItems, ElementName=TransferList}"
+                    <Button Style="{StaticResource FormButton}" Content="취소" Command="{Binding CancelTransfersCommand}" CommandParameter="{Binding SelectedItems, ElementName=TransferList}"
                             ToolTip="선택한 진행 중·대기 중 항목을 멈춥니다. 재개하면 이어서 전송합니다."/>
-                    <Button Content="재개" Command="{Binding ResumeTransfersCommand}" CommandParameter="{Binding SelectedItems, ElementName=TransferList}"
+                    <Button Style="{StaticResource FormButton}" Content="재개" Command="{Binding ResumeTransfersCommand}" CommandParameter="{Binding SelectedItems, ElementName=TransferList}"
                             ToolTip="선택한 취소·실패 항목을 다시 시작합니다. 전송은 이어서 합니다."/>
-                    <Button Content="진행 창" Click="OnShowProgress" IsEnabled="{Binding IsTransferring}"/>
-                    <Button Content="끝난 항목 지우기" Command="{Binding ClearFinishedCommand}"/>
+                    <Button Style="{StaticResource FormButton}" Content="진행 창" Click="OnShowProgress" IsEnabled="{Binding IsTransferring}"/>
+                    <Button Style="{StaticResource FormButton}" Content="끝난 항목 지우기" Margin="0,4" Command="{Binding ClearFinishedCommand}"/>
                 </StackPanel>
                 <TextBlock Text="전송 목록" Style="{StaticResource PaneTitle}"/>
             </DockPanel>

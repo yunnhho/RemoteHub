@@ -4,13 +4,18 @@
         Title="파일 전송 진행 상황" Width="480" SizeToContent="Height" ResizeMode="NoResize"
         ShowInTaskbar="False" ShowActivated="False" WindowStartupLocation="CenterOwner">
     <!-- DataContext = FileTransferViewModel -->
-    <Window.Resources><BooleanToVisibilityConverter x:Key="IfTrue"/></Window.Resources>
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Theme.xaml"/></ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="IfTrue"/>
+        </ResourceDictionary>
+    </Window.Resources>
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Background="#0A000000" BorderBrush="#14000000" BorderThickness="0,1,0,0" Padding="24,16">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Content="숨기기" MinWidth="96" Height="32" Click="OnHide" ToolTip="전송은 계속됩니다. 파일 전송 창의 '진행 창'으로 다시 열 수 있습니다."/>
-                    <Button Content="모두 취소" MinWidth="96" Height="32" Margin="8,0,0,0" Command="{Binding CancelAllCommand}"
+                    <Button Style="{StaticResource FormButton}" Margin="0" Content="숨기기" MinWidth="96" Click="OnHide" ToolTip="전송은 계속됩니다. 파일 전송 창의 '진행 창'으로 다시 열 수 있습니다."/>
+                    <Button Style="{StaticResource FormButton}" Margin="4,0,0,0" Content="모두 취소" MinWidth="96" Command="{Binding CancelAllCommand}"
                             Visibility="{Binding HasSeveral, Converter={StaticResource IfTrue}}" ToolTip="대기 중인 항목도 취소합니다."/>
                 </StackPanel>
                 <TextBlock Text="{Binding WaitingText}" VerticalAlignment="Center" Foreground="#5C5C5C"/>
@@ -21,7 +26,7 @@
                 <DataTemplate>
                     <StackPanel Margin="0,8">
                         <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="취소" Command="{Binding CancelCommand}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            <Button Style="{StaticResource FormButton}" DockPanel.Dock="Right" Content="취소" Command="{Binding CancelCommand}" Margin="8,0,0,0"/>
                             <TextBlock VerticalAlignment="Center" FontWeight="Bold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"><Run Text="{Binding Direction, Mode=OneTime}"/><Run Text=" · "/><Run Text="{Binding Name, Mode=OneTime}"/></TextBlock>
                         </DockPanel>
                         <TextBlock Text="{Binding CurrentName}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding CurrentName}"/>

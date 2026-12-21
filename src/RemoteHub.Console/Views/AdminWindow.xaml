@@ -169,7 +169,7 @@
                         <TextBlock DockPanel.Dock="Right" Text="{Binding AuditTotalText}" VerticalAlignment="Center" Margin="8,0,4,0"/>
                         <StackPanel Orientation="Horizontal">
                             <Button Style="{StaticResource FormButton}" Content="이전" Command="{Binding PrevAuditPageCommand}"/>
-                            <TextBlock Text="{Binding AuditPageText}" VerticalAlignment="Center" Margin="8,0,14,0"/>
+                            <TextBlock Text="{Binding AuditPageText}" VerticalAlignment="Center" Margin="8,0,12,0"/>
                             <Button Style="{StaticResource FormButton}" Content="다음" Command="{Binding NextAuditPageCommand}" IsEnabled="{Binding AuditHasMore}"/>
                         </StackPanel>
                     </DockPanel>

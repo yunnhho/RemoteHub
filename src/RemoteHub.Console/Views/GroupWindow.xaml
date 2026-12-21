@@ -6,7 +6,7 @@
     <DockPanel Margin="10,6">
         <DockPanel DockPanel.Dock="Top">
             <Button Style="{StaticResource FormButton}" DockPanel.Dock="Right" Margin="0,4" Content="추가" Command="{Binding AddCustomerCommand}" IsDefault="True"/>
-            <TextBox Style="{StaticResource FormText}" Margin="0,4,6,4" Text="{Binding NewCustomerName, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="새 그룹 이름"/>
+            <TextBox Style="{StaticResource FormText}" Margin="0,4,4,4" Text="{Binding NewCustomerName, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="새 그룹 이름"/>
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom">
             <Button Style="{StaticResource FormButton}" DockPanel.Dock="Right" Margin="0,4" Content="닫기" IsCancel="True"/>

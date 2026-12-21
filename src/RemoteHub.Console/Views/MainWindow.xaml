@@ -38,8 +38,7 @@
                 <DataTrigger Binding="{Binding Online}" Value="False"><Setter Property="Visibility" Value="Hidden"/></DataTrigger>
             </Style.Triggers>
         </Style>
-        <Style x:Key="SideButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Height" Value="32"/>
+        <Style x:Key="SideButton" TargetType="Button" BasedOn="{StaticResource FormButton}">
             <Setter Property="Margin" Value="2"/>
             <!-- Fluent buttons hug their text; these fill their grid cell -->
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -91,20 +90,20 @@
                 <MenuItem Header="로그아웃" Command="{Binding LogoutCommand}"/>
             </MenuItem>
         </Menu>
-        <StatusBar DockPanel.Dock="Bottom">
-            <StatusBarItem><TextBlock Text="{Binding ConnectionText}"/></StatusBarItem>
+        <StatusBar DockPanel.Dock="Bottom" MinHeight="0" Height="32" Padding="4,0">
+            <StatusBarItem Padding="8,0"><TextBlock Text="{Binding ConnectionText}"/></StatusBarItem>
             <Separator/>
-            <StatusBarItem><TextBlock Text="{Binding StatusText}"/></StatusBarItem>
+            <StatusBarItem Padding="8,0"><TextBlock Text="{Binding StatusText}"/></StatusBarItem>
         </StatusBar>
 
         <!-- command bar: search, status chips, window buttons -->
         <Border DockPanel.Dock="Top" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="10,8">
             <DockPanel>
-                <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
-                <Button DockPanel.Dock="Right" Content="그룹별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
+                <Button Style="{StaticResource FormButton}" Margin="4,0,0,0" DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
+                <Button Style="{StaticResource FormButton}" Margin="4,0,0,0" DockPanel.Dock="Right" Content="그룹별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
                 <!-- Fluent TextBox fills the box; icon and placeholder sit on top of it -->
                 <Grid DockPanel.Dock="Left" Width="320" Margin="0,0,10,0">
-                    <TextBox x:Name="Search" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="32,5,8,6" VerticalContentAlignment="Center"
+                    <TextBox x:Name="Search" Style="{StaticResource FormText}" Margin="0" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="32,0,8,0"
                              ToolTip="ID, 사용자, IP, OS, 그룹" AutomationProperties.Name="검색"/>
                     <Path Width="14" Height="14" Stretch="Uniform" Stroke="{StaticResource Muted}" StrokeThickness="1.6" Margin="12,0,0,0" IsHitTestVisible="False"
                           Data="M11,4 A7,7 0 1 1 10.99,4 Z M16,16 L20.5,20.5" HorizontalAlignment="Left" VerticalAlignment="Center"/>
@@ -294,8 +293,11 @@
                                      Visibility="{Binding IsLoadingThumbnails, Converter={StaticResource B2V}}"/>
 
                         <Grid DataContext="{Binding SelectedDevice}" Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="80"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <Grid.Resources>
+                                <Style TargetType="TextBlock"><Setter Property="Margin" Value="0,2,12,2"/></Style>
+                            </Grid.Resources>
                             <TextBlock Text="IP" Foreground="#475569"/><TextBlock Grid.Column="1" Text="{Binding IpText}" TextWrapping="Wrap"/>
                             <TextBlock Grid.Row="1" Text="OS" Foreground="#475569"/><TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Os}" TextWrapping="Wrap"/>
                             <TextBlock Grid.Row="2" Text="마지막 접속" Foreground="#475569"/>
@@ -303,10 +305,10 @@
                             <TextBlock Grid.Row="3" Text="활성 세션" Foreground="#475569"/><TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SessionsText}" TextWrapping="Wrap"/>
                         </Grid>
 
-                        <Button Content="접속" Style="{StaticResource PrimaryButton}" Height="40" FontSize="14" Margin="0,0,0,6"
+                        <Button Content="접속" Style="{StaticResource FormPrimary}" Margin="0,0,0,2"
                                 Command="{Binding OpenDeviceCommand}" CommandParameter="{Binding SelectedDevice}"
                                 ToolTip="주 모니터로 엽니다. 다른 모니터는 위 썸네일을 누르세요."/>
-                        <UniformGrid Columns="2">
+                        <UniformGrid Columns="2" Margin="-2,0">
                             <Button Style="{StaticResource SideButton}" Content="파일 전송" Command="{Binding OpenFilesCommand}"/>
                             <Button Style="{StaticResource SideButton}" Content="터미널" Command="{Binding OpenTerminalCommand}"
                                     Visibility="{Binding IsAdmin, Converter={StaticResource B2V}}"/>
