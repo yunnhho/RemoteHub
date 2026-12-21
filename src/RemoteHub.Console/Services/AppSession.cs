@@ -3,8 +3,12 @@ using RemoteHub.Protocol.Transport;
 
 namespace RemoteHub.Console.Services;
 
+public enum ConflictChoice { Overwrite, Skip, Cancel }
+
 public interface IDialogService
 {
+    /// <summary>A file is already there. <paramref name="several"/> adds "모두 적용"; ForAll tells whether it was checked.</summary>
+    (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several);
     bool Confirm(string message, string title);
     void Info(string message, string title = "RemoteHub");
     void Error(string message, string title = "오류");

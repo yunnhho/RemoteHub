@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using RemoteHub.Console.Services;
 
 namespace RemoteHub.Console.Views;
 
@@ -88,6 +89,44 @@ public sealed class PromptDialog : Window
     }
 }
 
+/// <summary>덮어쓰기 / 건너뛰기 / 취소 for a file that already exists. Closing the window (Esc, X) cancels.</summary>
+[ExcludeFromCodeCoverage]
+public sealed class ConflictDialog : Window
+{
+    private ConflictChoice _choice = ConflictChoice.Cancel;
+    private readonly CheckBox _forAll = new() { Content = "나머지 중복 파일에도 모두 적용", Margin = new Thickness(0, 12, 0, 0) };
+
+    internal ConflictDialog(string path, bool several)
+    {
+        DialogChrome.Apply(this, "같은 이름의 파일");
+        var body = new StackPanel { Margin = new Thickness(24, 12, 24, 20) };
+        body.Children.Add(new TextBlock { Text = "'" + System.IO.Path.GetFileName(path) + "' 파일이 이미 있습니다.", FontSize = 14, TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(new TextBlock { Text = path, Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
+        if (several) body.Children.Add(_forAll);
+        var skip = Button("건너뛰기", ConflictChoice.Skip);
+        var cancel = DialogChrome.Button("취소", accent: false);
+        cancel.IsCancel = true;
+        Content = DialogChrome.Layout(body, Button("덮어쓰기", ConflictChoice.Overwrite), skip, cancel);
+        Loaded += (_, _) => skip.Focus(); // a stray Enter must not overwrite
+    }
+
+    private Button Button(string text, ConflictChoice choice)
+    {
+        var b = DialogChrome.Button(text, accent: choice == ConflictChoice.Overwrite);
+        b.Click += (_, _) => { _choice = choice; DialogResult = true; };
+        return b;
+    }
+
+    public static (ConflictChoice Choice, bool ForAll) Ask(Window? owner, string path, bool several)
+    {
+        var d = new ConflictDialog(path, several);
+        if (owner is { IsLoaded: true }) d.Owner = owner;
+        else d.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        d.ShowDialog();
+        return (d._choice, d._forAll.IsChecked == true);
+    }
+}
+
 /// <summary>Window settings, buttons and body/footer layout shared by the console's dialogs.</summary>
 [ExcludeFromCodeCoverage]
 internal static class DialogChrome
@@ -110,11 +149,11 @@ internal static class DialogChrome
         return b;
     }
 
-    public static DockPanel Layout(UIElement body, Button primary, Button? secondary)
+    public static DockPanel Layout(UIElement body, Button primary, params Button?[] others)
     {
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(primary);
-        if (secondary != null) buttons.Children.Add(secondary);
+        foreach (var b in others) if (b != null) buttons.Children.Add(b);
         var footer = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(0x0A, 0, 0, 0)), Padding = new Thickness(24, 16, 24, 16),

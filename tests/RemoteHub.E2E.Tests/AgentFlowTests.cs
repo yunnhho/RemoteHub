@@ -217,11 +217,11 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         await File.WriteAllBytesAsync(local, data);
         var remote = Path.Combine(dir, "remote", "uploaded.bin");
 
-        await service.UploadAsync(local, remote, overwrite: false, null, CancellationToken.None);
+        await service.UploadAsync(local, remote, null, null, CancellationToken.None);
         File.ReadAllBytes(remote).Should().Equal(data);
 
         var back = Path.Combine(dir, "down", "downloaded.bin");
-        await service.DownloadAsync(remote, back, null, CancellationToken.None);
+        await service.DownloadAsync(remote, back, null, null, CancellationToken.None);
         SHA256.HashData(File.ReadAllBytes(back)).Should().Equal(SHA256.HashData(data));
         lock (handlers) handlers.Sum(h => h.ChunksAfterInfo).Should().Be(4);
 

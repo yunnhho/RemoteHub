@@ -18,6 +18,9 @@ internal sealed class FakeDialogs : IDialogService
     public List<string> Copied = new();
     public List<string> Confirms = new();
 
+    public Queue<(ConflictChoice, bool)> ConflictAnswers = new();
+    public List<(string Path, bool Several)> Conflicts = new();
+    public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) { Conflicts.Add((path, several)); return ConflictAnswers.Dequeue(); }
     public bool Confirm(string message, string title) { Confirms.Add(message); return ConfirmResult; }
     public void Info(string message, string title = "RemoteHub") => Infos.Add(message);
     public void Error(string message, string title = "오류") => Errors.Add(message);

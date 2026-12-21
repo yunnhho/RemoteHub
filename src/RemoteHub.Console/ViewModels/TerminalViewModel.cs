@@ -23,7 +23,6 @@ public sealed partial class TerminalViewModel : ObservableObject, IDisposable
     private int _historyIndex;
     private EnvelopeConnection? _conn;
     private string? _sessionId;
-    private TerminalShell _runningShell;
     private readonly object _pendingLock = new();
     private readonly System.Text.StringBuilder _pending = new();
 
@@ -152,7 +151,6 @@ public sealed partial class TerminalViewModel : ObservableObject, IDisposable
         Input = "";
         if (text.Length > 0 && (_history.Count == 0 || _history[^1] != text)) _history.Add(text);
         _historyIndex = _history.Count;
-        if (_runningShell == TerminalShell.Powershell) Append("PS> " + text + "\r\n"); // cmd echoes the line itself
         await TrySendAsync(MsgType.TerminalInput, new TerminalInput { Text = text });
     }
 
@@ -160,7 +158,6 @@ public sealed partial class TerminalViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(IsConnected))]
     private async Task RestartAsync()
     {
-        _runningShell = Shell;
         Append((Output.Length > 0 ? "\r\n" : "") + "[" + (Shell == TerminalShell.Powershell ? "PowerShell" : "cmd") + " 시작 - SYSTEM 권한, 입력은 감사 기록됨]\r\n");
         StatusText = "연결됨";
         await TrySendAsync(MsgType.TerminalOpen, new TerminalOpen { Shell = Shell });

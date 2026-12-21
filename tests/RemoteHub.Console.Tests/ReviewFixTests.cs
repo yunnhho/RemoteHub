@@ -230,7 +230,7 @@ public class FileSessionTimeoutTests
     private static (FileSession s, EnvelopeConnection agent) Silent(CancellationToken ct)
     {
         var (c, a) = MemoryTransport.CreatePair();
-        var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F"), TimeSpan.FromMilliseconds(100));
+        var s = new FileSession(new EnvelopeConnection(c, Channel.File, "F"), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(100));
         s.Start(ct);
         return (s, new EnvelopeConnection(a, Channel.File, "F"));
     }
@@ -294,7 +294,7 @@ public class FileSessionTimeoutTests
         try
         {
             using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-                await Assert.ThrowsAsync<IOException>(() => svc.UploadAsync(path, @"C:\a", true, null, cts.Token));
+                await Assert.ThrowsAsync<IOException>(() => svc.UploadAsync(path, @"C:\a", null, null, cts.Token));
             retries.Should().Be(0);
         }
         finally { File.Delete(path); }

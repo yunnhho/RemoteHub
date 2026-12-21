@@ -1,0 +1,25 @@
+<Window x:Class="RemoteHub.Console.Views.TransferProgressWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="파일 전송 진행 상황" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        ShowInTaskbar="False" ShowActivated="False" WindowStartupLocation="CenterOwner">
+    <!-- DataContext = the running TransferItem -->
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="#0A000000" BorderBrush="#14000000" BorderThickness="0,1,0,0" Padding="24,16">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="숨기기" MinWidth="96" Height="32" Click="OnHide" ToolTip="전송은 계속됩니다. 진행률은 파일 전송 창의 전송 목록에서 볼 수 있습니다."/>
+                <Button Content="전송 취소" MinWidth="96" Height="32" Margin="8,0,0,0" Command="{Binding CancelCommand}"/>
+            </StackPanel>
+        </Border>
+        <StackPanel Margin="24,12,24,20">
+            <TextBlock Text="{Binding Heading}" FontSize="14" FontWeight="Bold"/>
+            <TextBlock Text="{Binding Name}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+            <DockPanel Margin="0,12,0,0">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Percent, StringFormat={}{0:0.#}%}" Width="52" TextAlignment="Right" VerticalAlignment="Center"/>
+                <ProgressBar Minimum="0" Maximum="100" Value="{Binding Percent, Mode=OneWay}" IsIndeterminate="{Binding IsIndeterminate}" VerticalAlignment="Center"/>
+            </DockPanel>
+            <TextBlock Text="{Binding Status}" Margin="0,12,0,0" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Detail}" Margin="0,2,0,0" MinHeight="18" Foreground="#5C5C5C"/>
+        </StackPanel>
+    </DockPanel>
+</Window>

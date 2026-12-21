@@ -645,6 +645,117 @@ public class FileTransferViewModelTests : IDisposable
         dialogs.Errors.Should().HaveCount(2);
     }
 
+    private FileItem Local(string name, string text)
+    {
+        var path = Path.Combine(_local, name);
+        File.WriteAllText(path, text);
+        return new FileItem { Name = name, FullPath = path };
+    }
+
+    private static byte[] Bytes(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+
+    [Fact]
+    public async Task Upload_ExistingFile_Asks_ThenOverwritesOrSkips()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        vm.RemoteDir = @"C:\d";
+        foreach (var n in new[] { "a", "b" }) agent.Files[@"C:\d\" + n] = Bytes("old");
+        dialogs.ConflictAnswers.Enqueue((ConflictChoice.Overwrite, false));
+        dialogs.ConflictAnswers.Enqueue((ConflictChoice.Skip, false));
+
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new"), Local("b", "new"), Local("c", "new") });
+
+        agent.Files[@"C:\d\a"].Should().Equal(Bytes("new"));
+        agent.Files[@"C:\d\b"].Should().Equal(Bytes("old"));
+        agent.Files[@"C:\d\c"].Should().Equal(Bytes("new"));
+        dialogs.Conflicts.Should().Equal((@"C:\d\a", true), (@"C:\d\b", true));
+        vm.Transfers.Select(t => t.Status).Should().Equal("완료", "완료 (이미 있는 파일 1개 건너뜀)", "완료");
+        vm.ActiveTransfer.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Download_ExistingFiles_ForAll_AsksOnce_SingleFileOffersNoForAll()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        foreach (var n in new[] { "a", "b" })
+        {
+            Local(n, "mine");
+            agent.Files[@"C:\d\" + n] = Bytes("remote");
+        }
+        FileItem Remote(string n) => new() { Name = n, FullPath = @"C:\d\" + n };
+
+        dialogs.ConflictAnswers.Enqueue((ConflictChoice.Skip, true));
+        await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { Remote("a"), Remote("b") });
+        dialogs.Conflicts.Should().ContainSingle();
+        File.ReadAllText(Path.Combine(_local, "a")).Should().Be("mine");
+        File.ReadAllText(Path.Combine(_local, "b")).Should().Be("mine");
+
+        dialogs.ConflictAnswers.Enqueue((ConflictChoice.Overwrite, false));
+        await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { Remote("a") });
+        dialogs.Conflicts.Last().Several.Should().BeFalse();
+        File.ReadAllText(Path.Combine(_local, "a")).Should().Be("remote");
+    }
+
+    [Fact]
+    public async Task Conflict_Cancel_StopsTheRestOfTheBatch()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        vm.RemoteDir = @"C:\d";
+        agent.Files[@"C:\d\a"] = Bytes("old");
+        dialogs.ConflictAnswers.Enqueue((ConflictChoice.Cancel, false));
+
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new"), Local("b", "new") });
+
+        vm.Transfers.Single().Status.Should().Be("취소됨");
+        agent.Files[@"C:\d\a"].Should().Equal(Bytes("old"));
+        agent.Files.Should().NotContainKey(@"C:\d\b");
+        vm.ActiveTransfer.Should().BeNull();
+    }
+
+    [Fact]
+    public void Buttons_NeedASelection()
+    {
+        var (vm, _, _, h) = Make();
+        using var _ = h;
+        int changes = 0;
+        vm.UploadCommand.CanExecuteChanged += (_, _) => changes++;
+        vm.UploadCommand.CanExecute(null).Should().BeFalse();
+        vm.DownloadCommand.CanExecute(null).Should().BeFalse();
+        vm.SelectedLocal = new FileItem { Name = "a" };
+        vm.UploadCommand.CanExecute(null).Should().BeTrue();
+        vm.DownloadCommand.CanExecute(null).Should().BeFalse();
+        vm.SelectedRemote = new FileItem { Name = "b" };
+        vm.DownloadCommand.CanExecute(null).Should().BeTrue();
+        vm.SelectedLocal = null;
+        vm.UploadCommand.CanExecute(null).Should().BeFalse();
+        changes.Should().Be(2);
+    }
+
+    [Fact]
+    public void TransferItem_ShowsChecks_Rate_AndKeepsTheResult()
+    {
+        var t = new TransferItem();
+        t.Apply(new TransferProgress("a", 0, 0, TransferStage.CheckingRemote));
+        t.IsIndeterminate.Should().BeTrue();
+        t.Percent.Should().Be(0);
+        t.Status.Should().Contain("검사 중");
+        t.Apply(new TransferProgress("a", 50, 200));
+        t.IsIndeterminate.Should().BeFalse();
+        t.Percent.Should().Be(25);
+        t.Finish("완료", failed: false, percent: 100);
+        t.Apply(new TransferProgress("a", 60, 200)); // late update
+        t.Status.Should().Be("완료");
+        t.Percent.Should().Be(100);
+
+        TransferItem.RateText(10 * 1024 * 1024, 100 * 1024 * 1024, TimeSpan.FromSeconds(10)).Should().Be("1 MB/s · 약 2분 남음");
+        TransferItem.RateText(1024, 1024, TimeSpan.FromSeconds(2)).Should().EndWith("1분 미만 남음");
+        TransferItem.RateText(1024, 1024 * 5400, TimeSpan.FromSeconds(1)).Should().EndWith("약 1시간 30분 남음");
+        TransferItem.RateText(1024, 1024, TimeSpan.Zero).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(@"C:\evil\Startup\x.bat")]
     [InlineData(@"..\..\x.txt")]

@@ -223,10 +223,11 @@
             </TabItem>
 
             <TabItem Header="설정">
-                <StackPanel Margin="10" Width="420" HorizontalAlignment="Left">
-                    <TextBlock Text="Agent 보호 비밀번호" FontWeight="Bold"/>
-                    <TextBlock TextWrapping="Wrap" Foreground="Gray" Text="Agent 제거(msiexec /x ... UNINSTALL_PASSWORD=)에 필요한 비밀번호입니다. 저장하면 모든 Agent에 전달됩니다. 비우고 저장하면 보호가 해제됩니다."/>
-                    <PasswordBox x:Name="ProtectionBox" Margin="2,8" Padding="2" PasswordChanged="OnProtectionChanged"/>
+                <StackPanel Margin="10">
+                    <TextBlock Text="Agent 보호 비밀번호" FontWeight="Bold" Margin="0,0,0,4"/>
+                    <TextBlock TextWrapping="Wrap" Foreground="Gray" Text="Agent 제거(msiexec /x ... UNINSTALL_PASSWORD=)에 필요한 비밀번호입니다."/>
+                    <TextBlock TextWrapping="Wrap" Foreground="Gray" Text="저장하면 모든 Agent에 전달됩니다. 비우고 저장하면 보호가 해제됩니다."/>
+                    <PasswordBox x:Name="ProtectionBox" Width="420" HorizontalAlignment="Left" Margin="0,8" Padding="2" PasswordChanged="OnProtectionChanged"/>
                     <Button Content="저장" Command="{Binding SaveSettingsCommand}" HorizontalAlignment="Left"/>
                 </StackPanel>
             </TabItem>
