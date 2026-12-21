@@ -130,7 +130,7 @@ public class RevocationTests(ServerFixture f)
         var second = await f.LoginAsync(l.User);
         await l.Console.SendAsync(MsgType.SessionRequest, new SessionRequest { RequestId = "r", DeviceId = l.DeviceId.ToString(), Kind = SessionKind.Stream, Mode = SessionMode.View });
         var resp = (await l.Console.ExpectAsync(MsgType.SessionResponse)).Unpack(SessionResponse.Parser);
-        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + second)).Should().Be(401);
+        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + second)).Should().Be(404);
     }
 
     [Fact]

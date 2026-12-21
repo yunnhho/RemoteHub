@@ -134,8 +134,8 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 ### 원격 세션 (CO-02/03, SV-05)
 1. Console → `/ws/console` `SessionRequest{device_id, kind=STREAM, mode, monitor}`.
 2. 서버: 장비 확인(없거나 권한 없음 → `not_found`, 폐기된 장비는 권한 있는 사용자에게만 `revoked`), 권한(control/view), 온라인, 제어 단독(제어 세션 이미 있으면 `busy`)·보기 세션 상한(PC당 3, 사용자당 PC별 2 → `busy`) 검사 → Session 행 생성, 감사 `session.start` → Agent에 `SessionStart{session_id, agent_token, ...}` → Console에 `SessionResponse{ok, session_id}`.
-3. Agent 서비스: kind=STREAM이면 활성 콘솔 사용자 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 일회용 토큰은 명령줄이 아닌 환경변수 `REMOTEHUB_TOKEN`으로 전달(프로세스 생성 감사·EDR 로그에 남지 않도록, 썸네일 Helper도 동일). 로그인 사용자 없음이면 `SessionEnd{reason:"no_user_session"}`.
-4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결 (Console은 세션을 요청한 것과 같은 Bearer 토큰이어야 함). 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`. Console 쪽 relay 메시지는 그 토큰의 idle 타이머를 연장함.
+3. Agent 서비스: kind=STREAM이면 활성 콘솔 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 일회용 토큰은 명령줄이 아닌 환경변수 `REMOTEHUB_TOKEN`으로 전달(프로세스 생성 감사·EDR 로그에 남지 않도록, 썸네일 Helper도 동일). 로그인한 사용자가 없어도 실행(SYSTEM 권한으로 Winlogon 데스크톱을 따라가므로 로그인 화면을 보고 비밀번호를 입력할 수 있음). 콘솔 세션 자체가 없으면(세션 전환 중 등) `SessionEnd{reason:"no_user_session"}`.
+4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결 (Console은 세션을 요청한 것과 같은 Bearer 토큰이어야 함). 토큰이 무효면 401(Console은 로그아웃), 토큰은 유효하나 세션이 이미 끝났거나 자기 것이 아니면 404(Console은 `SessionEnd` 사유 표시). 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`. Console 쪽 relay 메시지는 그 토큰의 idle 타이머를 연장함.
 5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입과 파일(3xx) 메시지 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
 6. 한쪽이 끊기면 다른 쪽도 닫고 Session.ended_at 기록, 감사 `session.end`, Control로 `SessionEnd` 통지.
    - 장비 오프라인: Agent 제어 연결이 끊긴 채 30초(heartbeat timeout)가 지나면 그 장비의 모든 세션을 `agent_offline`으로 종료(짧은 재연결은 세션 유지).
@@ -147,9 +147,9 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 - Win, Alt+Tab 등은 Console이 `KeyEvent` 시퀀스로 보냄. Ctrl+Alt+Del은 Control `SasRequest` → 서버(control 권한 검사, 감사 `device.sas`) → Agent 서비스가 `SendSAS(FALSE)` (설치 시 `SoftwareSASGeneration=1` 정책 레지스트리 설정).
 - 전원: `PowerCommand` → 서버 권한 검사·감사 `device.power` → Agent `ExitWindowsEx`/`InitiateSystemShutdownEx`(reboot), logoff는 활성 세션 `WTSLogoffSession`. 서버는 Console에 `CommandResult`. 감사(`device.sas`, `device.power`)를 못 쓰면 실행하지 않고 `audit_unavailable`.
 - 재부팅 후 자동 재접속: Console 뷰어는 reboot 명령을 보낸 뒤 세션 종료를 받으면 "재접속 대기" 상태로 장비 online 전환(DeviceStatus push)을 기다렸다가 같은 mode/monitor로 SessionRequest 재전송 (최대 10분).
-  - 서비스는 자동 로그인보다 먼저 연결되므로, Console은 `lastHeartbeat.loggedInUser`가 있을 때만 재전송("사용자 로그인 대기"). 서버는 Agent 재연결 시 이전 heartbeat의 `loggedInUser`를 비움(첫 heartbeat 전까지 재부팅 전 사용자가 보이지 않도록).
-  - 재전송한 세션이 `no_user_session`으로 끝나면 다시 대기 → 다음 사용자 있는 DeviceStatus에서 재시도. 다른 사유로 끝나면 중단. Helper의 `MonitorList`를 받으면 완료.
-- 연결이 끊긴 화면의 자동 재접속: 뷰어는 `agent_offline`, 또는 `peer_disconnected` 뒤 1분 안에 장비가 오프라인이 된 경우에 재부팅과 같은 방식으로(사용자 로그인까지 포함해 최대 10분) 기다렸다가 같은 mode/monitor로 다시 접속. 로그오프·제어권 회수·권한 회수처럼 장비가 온라인인 채 끝난 세션은 다시 접속하지 않음. 기다리는 중에 직접 "다시 연결"하면 자동 재접속은 취소.
+  - 로그인 화면에도 접속할 수 있으므로 장비가 온라인이 되면 사용자 로그인을 기다리지 않고 재전송. 서버는 Agent 재연결 시 이전 heartbeat의 `loggedInUser`를 비움(첫 heartbeat 전까지 재부팅 전 사용자가 보이지 않도록).
+  - 재전송한 세션이 `no_user_session`으로 끝나면(콘솔 세션이 아직 없음, 또는 로그인 화면을 지원하지 않는 1.0.4 이하 Agent) "사용자 로그인 대기" → 다음 사용자 있는 DeviceStatus에서 재시도. 다른 사유로 끝나면 중단. Helper의 `MonitorList`를 받으면 완료.
+- 연결이 끊긴 화면의 자동 재접속: 뷰어는 `agent_offline`, 또는 `peer_disconnected` 뒤 1분 안에 장비가 오프라인이 된 경우에 재부팅과 같은 방식으로(최대 10분) 기다렸다가 같은 mode/monitor로 다시 접속. 로그오프·제어권 회수·권한 회수처럼 장비가 온라인인 채 끝난 세션은 다시 접속하지 않음. 기다리는 중에 직접 "다시 연결"하면 자동 재접속은 취소.
 
 ### 썸네일 (CO-02)
 Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급해 Agent에 전달 → 서비스가 Helper를 `--thumbnails --server --pin --token --request <id> --max-width <n> --proxy <url|"">`로 실행(썸네일 Helper는 동시에 1개만: 실행 중이면 새 요청은 로그만 남기고 버림 → 서버 20초 timeout) → Helper가 모니터별 JPEG를 `/api/agent/thumbnails`로 POST → 서버가 요청한 Console에 `ThumbnailResult` push. 20초 안에 안 오면 서버가 error로 응답. 장비당 진행 중인 Agent 요청은 1개뿐: 그 사이 들어온 요청(다른 Console 포함)은 Agent로 보내지 않고 같은 결과를 각자의 `request_id`로 받음(`max_width`는 첫 요청 값).

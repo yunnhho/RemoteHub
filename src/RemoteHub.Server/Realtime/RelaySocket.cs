@@ -24,10 +24,10 @@ public static class RelaySocket
             ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
-        var (session, agentSide) = await AuthenticateAsync(ctx, sessions, sessionId);
+        var (session, agentSide, failure) = await AuthenticateAsync(ctx, sessions, sessionId);
         if (session is null)
         {
-            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            ctx.Response.StatusCode = failure;
             return;
         }
         if (!session.Claim(agentSide))
@@ -54,20 +54,24 @@ public static class RelaySocket
         }
     }
 
-    private static async Task<(RelaySession? Session, bool AgentSide)> AuthenticateAsync(HttpContext ctx, SessionManager sessions, Guid sessionId)
+    /// <summary>
+    /// Failure: 401 = bad token (the Console logs out on it); 404 = valid admin token, but not its session or already over
+    /// (the agent can end a session, e.g. no_user_session, before the Console attaches).
+    /// </summary>
+    private static async Task<(RelaySession? Session, bool AgentSide, int Failure)> AuthenticateAsync(HttpContext ctx, SessionManager sessions, Guid sessionId)
     {
         var header = ctx.Request.Headers.Authorization.ToString();
         var agentToken = Tokens.FromHeader(header, "Session");
         if (agentToken is not null)
         {
             var s = sessions.TakeAgentToken(agentToken);
-            return (s?.Id == sessionId ? s : null, true);
+            return (s?.Id == sessionId ? s : null, true, StatusCodes.Status401Unauthorized);
         }
-        var me = await CurrentAdmin.AuthenticateAsync(ctx);
+        if (await CurrentAdmin.AuthenticateAsync(ctx) is not { } me) return (null, false, StatusCodes.Status401Unauthorized);
         // Only the token that started the session may attach: logout/expiry of that token ends the session.
-        var owned = me is not null && sessions.Get(sessionId) is { } session && session.UserId == me.Id
+        var owned = sessions.Get(sessionId) is { } session && session.UserId == me.Id
             && session.TokenHash == Tokens.Hash(me.Token) ? session : null;
-        return (owned, false);
+        return (owned, false, StatusCodes.Status404NotFound);
     }
 
     private static async Task PumpAsync(

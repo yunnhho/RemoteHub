@@ -82,11 +82,14 @@ namespace RemoteHub.Agent.Service
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, HelperArgs.ExeName); }
         }
 
-        /// <summary>False when no interactive user is logged on to the console (caller sends SessionEnd no_user_session).</summary>
+        /// <summary>
+        /// Also works with nobody logged on: the Helper runs as SYSTEM and follows the input desktop to the logon screen.
+        /// False when there is no console session, e.g. during a session switch (caller sends SessionEnd no_user_session).
+        /// </summary>
         public bool StartStream(string serverUrl, string pin, string proxy, SessionStart s)
         {
             var session = Sessions.ActiveConsoleSessionId();
-            if (session == null || Sessions.ActiveConsoleUser() == null) return false;
+            if (session == null) return false;
             var p = Launch(session.Value, HelperArgs.Relay(serverUrl, pin, proxy, s), s.AgentToken);
             lock (_bySession)
             {

@@ -76,6 +76,7 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
 
     public Task StartAsync() => ConnectAsync(IsControl ? SessionMode.Control : SessionMode.View, _monitor);
 
+    /// <summary>False when no session was opened. One that ended right away counts as opened: its SessionEnd notice decides what follows.</summary>
     private async Task<bool> ConnectAsync(SessionMode mode, int monitor)
     {
         int gen = ++_generation;
@@ -96,9 +97,10 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
             }
             if (!resp.Ok) { StatusText = ErrorText.ToKorean(resp.Error); return false; }
             StatusText = "장비 응답 대기 중…";
+            _sessionId = resp.SessionId; // before the relay: the agent may end the session while it is being opened
             var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.Stream, ct);
             if (gen != _generation) { conn.Dispose(); return false; }
-            _sessionId = resp.SessionId;
+            if (_sessionId == null) { conn.Dispose(); return true; } // ended meanwhile, the reason is on the status line
             _monitor = monitor;
             IsControl = mode == SessionMode.Control;
             StartViewer(conn, ct);
@@ -110,6 +112,11 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) { return false; }
         catch (Exception) when (gen != _generation) { return false; }        // a newer connect owns the status line
         catch (ControlException ex) { StatusText = ex.Message; return false; }
+        catch (WsHandshakeException ex) when (ex.StatusCode == 404) // the session is already over
+        {
+            if (_sessionId != null) StatusText = ErrorText.SessionEndReason("closed"); // until the notice brings the reason
+            return true;
+        }
         catch (Exception ex) when (ex is IOException or WsHandshakeException or System.Net.Sockets.SocketException
                                        or System.Security.Authentication.AuthenticationException)
         {
@@ -212,10 +219,11 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
 
     private void OnControlSessionEnded(SessionEnd end)
     {
-        if (end.SessionId != _sessionId) return;
+        // Compare on the UI thread only: ConnectAsync may not have stored the id of a session that ends at once yet.
         _session.Post(() =>
         {
-            if (_switching || end.SessionId != _sessionId) return; // re-check: a reconnect may have run meanwhile
+            if (end.SessionId != _sessionId) return;
+            _sessionId = null;
             IsConnected = false;
             HandleSessionEnd(ErrorText.SessionEndReason(end.Reason), end.Reason);
         });
