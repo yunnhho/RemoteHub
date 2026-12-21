@@ -328,16 +328,16 @@ public class ViewerViewModelTests
         await Harness.WaitUntil(() => vm.StatusText == "재부팅 대기 중…");
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = false });
 
-        // Agent back before auto-logon finished: no session request yet.
+        // Agent back before anybody logged on: connects to the logon screen.
         await h.Server.PushAsync(MsgType.DeviceStatus, Online(""));
-        await Harness.WaitUntil(() => vm.StatusText.Contains("로그인 대기"));
-        h.Server.Count(MsgType.SessionRequest).Should().Be(1);
-
-        // Logon seen, but the agent still answers no_user_session: wait and retry on the next status.
-        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
         await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
+
+        // The agent answers no_user_session (no console session yet, or an older agent): wait for a logon.
         await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = SessionIdOf(vm)!, Reason = "no_user_session" });
         await Harness.WaitUntil(() => !vm.IsConnected && vm.StatusText.Contains("로그인 대기"));
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online(""));
+        await Task.Delay(100);
+        h.Server.Count(MsgType.SessionRequest).Should().Be(2);
 
         await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
         await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 3);
@@ -353,6 +353,77 @@ public class ViewerViewModelTests
         await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
         await Task.Delay(100);
         h.Server.Count(MsgType.SessionRequest).Should().Be(3);
+        vm.Dispose();
+    }
+
+    /// <summary>The agent ends the session while the console is still opening the relay (rejected = the server answers 404).</summary>
+    private static void EndWhileOpeningRelay(Harness h, ViewerViewModel vm, bool rejected, Func<bool> when)
+    {
+        var inner = h.Session.RelayOpener;
+        h.Session.RelayOpener = async (sid, ch, ct) =>
+        {
+            if (!when()) return await inner(sid, ch, ct);
+            await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = sid, Reason = "no_user_session" });
+            await Harness.WaitUntil(() => vm.StatusText.Contains("로그인"));
+            if (rejected) throw new RemoteHub.Protocol.Transport.WsHandshakeException(404, "gone");
+            return await inner(sid, ch, ct);
+        };
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SessionEndedWhileOpeningRelay_ShowsReason_AndStaysLoggedIn(bool rejected)
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        var expired = false;
+        h.Session.Expired += () => expired = true;
+        EndWhileOpeningRelay(h, vm, rejected, () => true);
+
+        await vm.StartAsync();
+
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("로그인한 사용자가 없어");
+        expired.Should().BeFalse();
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task RelayNotFound_BeforeTheEndNotice_ShowsTheReasonWhenItArrives()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        string? id = null;
+        h.Session.RelayOpener = (sid, _, _) => { id = sid; throw new RemoteHub.Protocol.Transport.WsHandshakeException(404, "gone"); };
+        await vm.StartAsync();
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("세션이 종료");
+
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = id!, Reason = "helper_failed" });
+        await Harness.WaitUntil(() => vm.StatusText.Contains("캡처"));
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Reboot_NoUserSessionWhileOpeningRelay_KeepsWaitingForLogon()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        h.Dialogs.ConfirmResult = true;
+        await vm.RebootCommand.ExecuteAsync(null);
+        await h.Agents[0].CloseAsync(h.Cts.Token);
+        await Harness.WaitUntil(() => vm.StatusText == "재부팅 대기 중…");
+        EndWhileOpeningRelay(h, vm, rejected: true, () => h.Server.Count(MsgType.SessionRequest) == 2);
+        await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d1", Online = false });
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online(""));
+        await Harness.WaitUntil(() => vm.StatusText.Contains("로그인 대기"));
+        await Task.Delay(100);
+        vm.StatusText.Should().Contain("로그인 대기");
+
+        await h.Server.PushAsync(MsgType.DeviceStatus, Online("operator"));
+        await Harness.WaitUntil(() => vm.IsConnected && h.Agents.Count == 2);
         vm.Dispose();
     }
 

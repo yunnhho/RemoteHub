@@ -198,14 +198,13 @@ public class RebootWatcherTests
     }
 
     [Fact]
-    public void OnlineWithoutUser_WaitsForLogon()
+    public void OnlineWithoutUser_ReconnectsToTheLogonScreen()
     {
         var w = new RebootWatcher();
         w.Arm(T0);
         w.OnSessionEnded();
         w.OnDeviceStatus(false, false, T0);
-        w.OnDeviceStatus(true, false, T0.AddMinutes(1)).Should().Be(RebootStep.WaitingForLogon);
-        w.OnDeviceStatus(true, true, T0.AddMinutes(2)).Should().Be(RebootStep.Reconnect);
+        w.OnDeviceStatus(true, false, T0.AddMinutes(1)).Should().Be(RebootStep.Reconnect);
     }
 
     [Fact]
@@ -219,6 +218,7 @@ public class RebootWatcherTests
         w.OnSessionEnded(null).Should().BeTrue();                             // relay closed, reason not known yet
         w.OnSessionEnded(RebootWatcher.NoUserSession).Should().BeTrue();
         w.IsArmed.Should().BeTrue();
+        w.OnDeviceStatus(true, false, T0.AddSeconds(5)).Should().Be(RebootStep.WaitingForLogon); // no retry loop
         w.OnDeviceStatus(true, true, T0.AddSeconds(10)).Should().Be(RebootStep.Reconnect);
     }
 

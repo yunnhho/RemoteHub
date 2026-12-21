@@ -9,7 +9,7 @@ namespace RemoteHub.Agent.Service
     /// <summary>Side effects of Control messages. Test seam: the real implementation is <see cref="AgentRuntime"/>.</summary>
     public interface IAgentActions
     {
-        /// <summary>False when no user is logged on to the console.</summary>
+        /// <summary>False when there is no console session.</summary>
         bool StartStream(SessionStart start);
         /// <summary>FILE and TERMINAL: handled in the service itself over its own relay connection.</summary>
         void StartRelaySession(SessionStart start);

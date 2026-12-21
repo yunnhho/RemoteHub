@@ -3,9 +3,10 @@ namespace RemoteHub.Console.Logic;
 public enum RebootStep { None, WaitingForDevice, WaitingForLogon, Reconnect }
 
 /// <summary>
-/// After a reboot command, waits for: session ended + device seen offline, then online again with a logged-on user
-/// (max 10 minutes). The agent is usually back before auto-logon finishes, so a reconnect answered with
-/// no_user_session goes back to waiting; the watcher is done once the new stream starts.
+/// After a reboot command, waits for: session ended + device seen offline, then online again (max 10 minutes); the
+/// logon screen can be shown, so nobody has to be logged on. A reconnect answered with no_user_session (no console
+/// session yet, or an agent before the logon-screen support) waits for a logged-on user; the watcher is done once the
+/// new stream starts.
 /// A session lost because the device dropped off (network cut, agent restart) arms it too, with the same wait.
 /// Pure state machine; feed it events with timestamps.
 /// </summary>
@@ -18,7 +19,7 @@ public sealed class RebootWatcher
 
     private DateTimeOffset _armedAt;
     private DateTimeOffset? _lastOfflineAt;
-    private bool _sessionEnded, _sawOffline, _reconnecting, _offlineNow;
+    private bool _sessionEnded, _sawOffline, _reconnecting, _offlineNow, _needsUser;
 
     public bool IsArmed { get; private set; }
     /// <summary>Armed by a lost device, not by a reboot command.</summary>
@@ -27,7 +28,7 @@ public sealed class RebootWatcher
 
     public void Arm(DateTimeOffset now)
     {
-        IsArmed = true; _armedAt = now; _sessionEnded = false; _sawOffline = false; _reconnecting = false;
+        IsArmed = true; _armedAt = now; _sessionEnded = false; _sawOffline = false; _reconnecting = false; _needsUser = false;
         IsConnectionLoss = false;
     }
 
@@ -42,6 +43,7 @@ public sealed class RebootWatcher
     {
         if (IsArmed)
         {
+            if (reason == NoUserSession) _needsUser = true;
             if (!_reconnecting) { _sessionEnded = true; return !IsConnectionLoss || _sawOffline; }
             if (reason is null) return true;                          // the SessionEnd notice with the reason follows
             if (reason == NoUserSession) { _reconnecting = false; return true; } // retry on the next status with a user
@@ -87,7 +89,7 @@ public sealed class RebootWatcher
             return RebootStep.WaitingForDevice;
         }
         if (!_sessionEnded || !_sawOffline) return RebootStep.None;
-        if (!userLoggedOn) return RebootStep.WaitingForLogon;
+        if (_needsUser && !userLoggedOn) return RebootStep.WaitingForLogon;
         _reconnecting = true;
         return RebootStep.Reconnect;
     }

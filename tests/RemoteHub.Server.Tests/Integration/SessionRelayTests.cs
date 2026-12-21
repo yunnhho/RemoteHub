@@ -112,6 +112,22 @@ public class SessionRelayTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task RelayAttach_AfterTheSessionEnded_Is404_Not401()
+    {
+        var s = await SetupAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View);
+        await s.Agent.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = resp.SessionId, Reason = "no_user_session" });
+        await s.Console.ExpectAsync(MsgType.SessionEnd);
+
+        // The Console logs out on 401, so that must only mean a bad token.
+        var path = $"/ws/relay?session_id={resp.SessionId}";
+        (await f.ConnectFailureAsync(path, "Bearer " + s.Controller.Token)).Should().Be(404);
+        (await f.ConnectFailureAsync(path, "Bearer nope")).Should().Be(401);
+    }
+
+    [Fact]
     public async Task FileSession_AuditsMetadata_AndConsoleCanEndViaControl()
     {
         var s = await SetupAsync();
@@ -320,7 +336,7 @@ public class SessionRelayTests(ServerFixture f)
         var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.View);
         resp.Ok.Should().BeTrue();
         var other = await f.CreateUserAsync(Roles.Admin);
-        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + other.Token)).Should().Be(401);
+        (await f.ConnectFailureAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + other.Token)).Should().Be(404);
         (await f.ConnectFailureAsync($"/ws/relay?session_id={Guid.NewGuid()}", "Session nope")).Should().Be(401);
         (await f.ConnectFailureAsync("/ws/relay?session_id=bad", "Session nope")).Should().Be(400);
 
