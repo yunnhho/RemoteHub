@@ -384,22 +384,35 @@ public class MainViewModelTests
     }
 
     [Fact]
-    public async Task ChangePassword_MismatchOrCancel_SendsNothing_AndServerErrorIsShown()
+    public async Task ChangePassword_AWrongEntry_IsAskedAgain_InTheSameDialog()
     {
         using var h = new Harness("User");
         var vm = new MainViewModel(h.Session, h.Dialogs, h.Windows);
-        foreach (var p in new[] { "old-password", "new-password", "typo" }) h.Dialogs.Prompts.Enqueue(p);
+        h.Http.Respond = _ => h.Http.Bodies.Last().Contains("wrong")
+            ? FakeHandler.Json("""{"error":"invalid_credentials","message":"현재 비밀번호가 올바르지 않습니다."}""", HttpStatusCode.BadRequest)
+            : new HttpResponseMessage(HttpStatusCode.NoContent);
+        foreach (var p in new[] { "", "wrong", "old-password", "short", "new-password", "typo", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
         await vm.ChangePasswordCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().ContainSingle();
-        await vm.ChangePasswordCommand.ExecuteAsync(null); // no prompts left = cancelled
-        h.Http.Requests.Should().ContainSingle().Which.RequestUri!.AbsolutePath.Should().Be("/api/auth/verify-password");
+        h.Dialogs.Errors.Should().HaveCount(4);
+        h.Dialogs.Errors[1].Should().Contain("현재 비밀번호가 올바르지");
+        h.Http.Bodies.Last().Should().Contain("\"currentPassword\":\"old-password\"").And.Contain("\"newPassword\":\"new-password\"");
+        h.Dialogs.Infos.Should().ContainSingle();
+    }
 
-        h.Http.Respond = _ => FakeHandler.Json("""{"error":"invalid_credentials","message":"현재 비밀번호가 올바르지 않습니다."}""", HttpStatusCode.BadRequest);
-        foreach (var p in new[] { "wrong", "new-password", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
+    [Fact]
+    public async Task ChangePassword_CancelOrExpiredLogin_ChangesNothing()
+    {
+        using var h = new Harness("User");
+        var vm = new MainViewModel(h.Session, h.Dialogs, h.Windows);
+        await vm.ChangePasswordCommand.ExecuteAsync(null); // cancelled
+        h.Http.Requests.Should().BeEmpty();
+
+        h.Http.Respond = _ => new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        foreach (var p in new[] { "old-password", "new-password", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
         await vm.ChangePasswordCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Last().Should().Contain("현재 비밀번호");
-        h.Dialogs.Prompts.Should().HaveCount(2, "a wrong current password stops before the new one is asked");
-        h.Dialogs.Infos.Should().BeEmpty();
+        h.Http.Requests.Should().ContainSingle();
+        h.Dialogs.Prompts.Should().HaveCount(2, "the new password is not asked");
+        h.Dialogs.Errors.Should().BeEmpty();
     }
 
     [Fact]

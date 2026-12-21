@@ -14,6 +14,11 @@ public interface IDialogService
     void Error(string message, string title = "오류");
     /// <summary>Returns null when cancelled.</summary>
     string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false);
+    /// <summary>
+    /// Asks until <paramref name="check"/> returns null. Its text is shown in the dialog, which stays open with the box emptied
+    /// and focused. Returns null when cancelled.
+    /// </summary>
+    string? PromptPassword(string title, string label, Func<string, Task<string?>> check);
     /// <param name="filter">Same format as OpenFileDialog.Filter.</param>
     string[]? PickFiles(string filter);
     string? PickFolder();
