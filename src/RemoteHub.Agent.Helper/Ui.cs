@@ -145,7 +145,7 @@ namespace RemoteHub.Agent.Helper
             _clipboard = new ClipboardWatcher();
             _clipboard.TextChanged += OnLocalClipboard;
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
-            KeepDisplayOn(options.Control);
+            KeepDisplayOn();
             Task.Run(() => RunAsync()).ContinueWith(t => _ui.Post(_ => ExitThread(), null));
         }
 
@@ -184,13 +184,14 @@ namespace RemoteHub.Agent.Helper
         /// A display that power-saving turned off gives DXGI no frames: the console saw "연결됨" with no picture (0x0), so it
         /// had nothing to click and nothing ever woke the PC. Turn the display on and keep it on while this session lives
         /// (this UI thread lives as long as the helper; Windows drops the request when the process exits).
-        /// In control mode also nudge the mouse, which wakes displays that ignore the execution state.
+        /// Also nudge the mouse, which wakes displays that ignore the execution state. In view mode too: the viewer's own input
+        /// is dropped, so nothing else could wake the display.
         /// </summary>
-        private void KeepDisplayOn(bool control)
+        private void KeepDisplayOn()
         {
             if (NativeMethods.SetThreadExecutionState(NativeMethods.ES_CONTINUOUS | NativeMethods.ES_DISPLAY_REQUIRED | NativeMethods.ES_SYSTEM_REQUIRED) == 0)
                 Log.Warn("SetThreadExecutionState failed: display may turn off during the session");
-            if (control) _input.Nudge();
+            _input.Nudge();
         }
 
         private void ShowMode(bool control)
