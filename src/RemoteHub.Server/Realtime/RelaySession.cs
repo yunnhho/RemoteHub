@@ -35,6 +35,9 @@ public sealed class RelaySession(Guid id, Guid deviceId, int userId, string logi
     /// <summary>Taken over and about to end: no longer counts for the busy check (set under the start lock).</summary>
     public bool Superseded { get; set; }
 
+    /// <summary>Files under way whose begin was covered by a <see cref="FileJob"/>: their completion is too.</summary>
+    public System.Collections.Concurrent.ConcurrentDictionary<string, byte> JobTransfers { get; } = new();
+
     public string Label => (Mode == SessionMode.Control ? "control:" : "view:") + Login;
 
     /// <summary>Reserves a side before the WebSocket upgrade. False when already taken.</summary>

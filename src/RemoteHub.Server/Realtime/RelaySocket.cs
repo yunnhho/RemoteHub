@@ -17,7 +17,7 @@ public static class RelaySocket
     private static long _bytesRelayed;
     public static long BytesRelayed => Interlocked.Read(ref _bytesRelayed);
 
-    public static async Task HandleAsync(HttpContext ctx, SessionManager sessions, AdminTokenStore tokens, Audit audit, ILoggerFactory lf)
+    public static async Task HandleAsync(HttpContext ctx, SessionManager sessions, AdminTokenStore tokens, Audit audit, FileJobs jobs, ILoggerFactory lf)
     {
         if (!ctx.WebSockets.IsWebSocketRequest || !Guid.TryParse(ctx.Request.Query["session_id"], out var sessionId))
         {
@@ -41,7 +41,7 @@ public static class RelaySocket
         var reason = agentSide ? "peer_disconnected" : "closed";
         try
         {
-            await PumpAsync(ctx, session, agentSide, conn, tokens, audit, sessions);
+            await PumpAsync(ctx, session, agentSide, conn, tokens, audit, sessions, jobs);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
         {
@@ -75,7 +75,7 @@ public static class RelaySocket
     }
 
     private static async Task PumpAsync(
-        HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, AdminTokenStore tokens, Audit audit, SessionManager sessions)
+        HttpContext ctx, RelaySession s, bool agentSide, WsConn conn, AdminTokenStore tokens, Audit audit, SessionManager sessions, FileJobs jobs)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(s.Ended.Token, ctx.RequestAborted);
         // Ending the session must not cancel a pending receive: that aborts the socket (TCP reset) before EndAsync's close
@@ -96,6 +96,7 @@ public static class RelaySocket
                 await sessions.RegainControlAsync(s);
                 continue;
             }
+            if (entry is not null && jobs.Covers(s, entry)) entry = null; // the job's start row was written before
             if (entry is { Refusal: { } refusal })
             {
                 if (!await audit.TryWriteAsync(s.Login, entry.Action, s.DeviceId, entry.Detail))

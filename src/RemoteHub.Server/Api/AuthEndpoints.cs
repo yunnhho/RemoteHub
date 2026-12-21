@@ -6,6 +6,7 @@ namespace RemoteHub.Server.Api;
 
 public sealed record LoginRequest(string? Login, string? Password);
 public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
+public sealed record VerifyPasswordRequest(string? Password);
 public sealed record LoginResponse(string Token, string Login, string Role);
 
 /// <summary>SV-01: password login, lockout, logout, password change.</summary>
@@ -26,7 +27,8 @@ public static class AuthEndpoints
             await kicker.DropInvalidTokensAsync(); // ends the relay sessions started with this token
             return Results.NoContent();
         });
-        authed.MapPost("/change-password", ChangePasswordAsync);
+        authed.MapPost("/change-password", ChangePasswordAsync).RequireRateLimiting(RateLimitPolicy);
+        authed.MapPost("/verify-password", VerifyPasswordAsync).RequireRateLimiting(RateLimitPolicy);
     }
 
     private static async Task<IResult> LoginAsync(
@@ -72,12 +74,22 @@ public static class AuthEndpoints
         return Api.Error(401, "invalid_credentials", "아이디 또는 비밀번호가 올바르지 않습니다.");
     }
 
+    private static IResult WrongPassword => Api.Error(400, "invalid_credentials", "현재 비밀번호가 올바르지 않습니다."); // 401 would log the Console out
+
+    /// <summary>Lets the Console refuse a wrong current password before asking for the new one. Changing it checks again.</summary>
+    private static async Task<IResult> VerifyPasswordAsync(VerifyPasswordRequest req, CurrentAdmin me, AppDb db)
+    {
+        var hash = await db.AdminUsers.Where(u => u.Id == me.Id).Select(u => u.PasswordHash).FirstAsync();
+        return string.IsNullOrEmpty(req.Password) || req.Password.Length > 256 || !Passwords.Verify(req.Password, hash)
+            ? WrongPassword : Results.NoContent();
+    }
+
     private static async Task<IResult> ChangePasswordAsync(
         ChangePasswordRequest req, CurrentAdmin me, AppDb db, Audit audit, AdminTokenStore tokens, UserKicker kicker)
     {
         var user = await db.AdminUsers.FirstAsync(u => u.Id == me.Id);
         if (string.IsNullOrEmpty(req.CurrentPassword) || !Passwords.Verify(req.CurrentPassword, user.PasswordHash))
-            return Api.Error(400, "invalid_credentials", "현재 비밀번호가 올바르지 않습니다.");
+            return WrongPassword;
         if (Passwords.Validate(req.NewPassword) is { } err) return Api.BadRequest(err, $"비밀번호는 {Passwords.MinLength}자 이상이어야 합니다.");
         if (req.NewPassword == req.CurrentPassword) return Api.BadRequest("same_password", "새 비밀번호가 현재 비밀번호와 같습니다.");
         user.PasswordHash = Passwords.Hash(req.NewPassword!);

@@ -14,7 +14,8 @@ public interface IDialogService
     void Error(string message, string title = "오류");
     /// <summary>Returns null when cancelled.</summary>
     string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false);
-    string[]? PickFiles();
+    /// <param name="filter">Same format as OpenFileDialog.Filter.</param>
+    string[]? PickFiles(string filter);
     string? PickFolder();
     void CopyText(string text);
 }

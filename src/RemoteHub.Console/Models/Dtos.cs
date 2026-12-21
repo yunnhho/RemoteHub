@@ -97,6 +97,8 @@ public sealed class ReleaseDto
     public int Id { get; set; }
     public string Version { get; set; } = "";
     public int RolloutPercent { get; set; }
+    /// <summary>For the list's dropdown; keeps a value set before the steps of 10 selectable.</summary>
+    public IEnumerable<int> RolloutChoices => ViewModels.AdminViewModel.Rollouts.Append(RolloutPercent).Distinct().Order();
     public DateTimeOffset? CreatedAt { get; set; }
 }
 

@@ -361,10 +361,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         var items = SelectedItems(selected, SelectedLocal);
         if (RemoteDir.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
         var remote = RemoteDir;
-        var batch = NewBatch("업로드", items, i => RemotePath.Combine(remote, i.Name), (item, onExists) => (p, state, ct) => item.IsDirectory
+        var batch = NewBatch(UploadText, items, i => RemotePath.Combine(remote, i.Name), i => RemotePath.Combine(remote, i.Name), (item, onExists) => (p, state, ct) => item.IsDirectory
             ? _service.UploadFolderAsync(item.FullPath, remote, onExists, p, ct, state)
             : _service.UploadAsync(item.FullPath, RemotePath.Combine(remote, item.Name), onExists, p, ct, state));
-        await RunGroupAsync("업로드", batch);
+        await RunGroupAsync(UploadText, batch);
         Deselect(selected, items);
     }
 
@@ -374,7 +374,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         var items = SelectedItems(selected, SelectedRemote);
         if (string.IsNullOrEmpty(LocalPath)) { _dialogs.Error("다운로드할 로컬 폴더를 먼저 선택하세요."); return; }
         var local = LocalPath;
-        var batch = NewBatch("다운로드", items, i => local.TrimEnd('\\') + "\\" + i.Name, (item, onExists) => (p, state, ct) => item.IsDirectory
+        var batch = NewBatch("다운로드", items, i => local.TrimEnd('\\') + "\\" + i.Name, i => i.FullPath, (item, onExists) => (p, state, ct) => item.IsDirectory
             ? _service.DownloadFolderAsync(item.FullPath, local, onExists, p, ct, state)
             : _service.DownloadAsync(item.FullPath, FileTransferService.SafeLocal(local, item.Name), onExists, p, ct, state));
         await RunGroupAsync("다운로드", batch);
@@ -395,14 +395,17 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         return items;
     }
 
-    private List<TransferItem> NewBatch(string direction, List<FileItem> items, Func<FileItem, string> target,
+    private List<TransferItem> NewBatch(string direction, List<FileItem> items, Func<FileItem, string> target, Func<FileItem, string> remotePath,
         Func<FileItem, ConflictHandler, TransferWork> work)
     {
         var batch = new List<TransferItem>();
         var onExists = ConflictPrompt(batch, several: items.Count > 1 || items.Any(i => i.IsDirectory));
         foreach (var item in items)
         {
-            var t = new TransferItem { Direction = direction, Name = item.Name, Key = direction + "|" + target(item), Work = work(item, onExists) };
+            var t = new TransferItem
+            {
+                Direction = direction, Name = item.Name, Key = direction + "|" + target(item), RemotePath = remotePath(item), Work = work(item, onExists),
+            };
             if (IsAlreadyQueued(t)) continue;
             batch.Add(t);
             Transfers.Add(t);
@@ -448,7 +451,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         _groups++;
         foreach (var t in items) t.Group = items;
         IsTransferring = true;
-        var results = await Task.WhenAll(items.Select(RunTransferAsync).ToList());
+        var jobs = new TransferJobs(_session.Api, _device.Id);
+        var registered = jobs.StartAsync(items);
+        var results = await Task.WhenAll(items.Select(t => RunTransferAsync(t, registered)).ToList());
+        _ = jobs.EndAsync(results.Select(r => (r.Phase, r.Status)).ToList()); // the result is shown without waiting for the server
         if (--_groups == 0)
         {
             IsTransferring = false;
@@ -477,9 +483,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     }
 
     private const string DoneText = "완료";
+    internal const string UploadText = "업로드";
 
     /// <summary>Never throws: the outcome is in the item and in the result (an item resumed later changes, the result does not).</summary>
-    private async Task<TransferResult> RunTransferAsync(TransferItem t)
+    private async Task<TransferResult> RunTransferAsync(TransferItem t, Task registered)
     {
         var (run, ct) = t.Start(_cts.Token);
         UpdateCounts();
@@ -488,6 +495,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         try
         {
             await Task.Yield(); // every item of the group is started before the first question can cancel them all
+            await registered.WaitAsync(ct);
             await _slots.WaitAsync(ct);
             hasSlot = true;
             ActiveTransfers.Add(t);

@@ -150,6 +150,54 @@ public sealed class TransferQueueTests : IDisposable
         _agents.Sum(a => a.BeginsOf(@"C:\d\proj\a")).Should().Be(1);
     });
 
+    private static List<(string Path, string Body)> Jobs(Harness h) =>
+        h.Http.Requests.Select((r, i) => (r.RequestUri!.AbsolutePath, h.Http.Bodies[i])).ToList();
+
+    [Fact]
+    public void OneClick_IsOneJob_WithAStartAndAnEnd() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var missing = new FileItem { Name = "gone", FullPath = Path.Combine(_local, "gone") };
+
+        var run = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2") });
+        await Until(() => vm.ActiveTransfers.Count == 2);
+        Jobs(h).Should().ContainSingle();
+        Jobs(h)[0].Path.Should().Be("/api/devices/d1/file-jobs");
+        Jobs(h)[0].Body.Should().Contain("\"direction\":\"upload\"").And.Contain("\"count\":2").And.Contain(@"C:\\d\\1").And.Contain(@"C:\\d\\2");
+        _hold.SetResult();
+        await run;
+        await Until(() => Jobs(h).Count == 2);
+        Jobs(h)[1].Path.Should().StartWith("/api/devices/d1/file-jobs/").And.EndWith("/end");
+        Jobs(h)[1].Body.Should().Contain("\"result\":\"completed\"").And.Contain("\"done\":2");
+
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("3"), missing });
+        await Until(() => Jobs(h).Count == 4);
+        Jobs(h)[3].Body.Should().Contain("\"result\":\"failed\"").And.Contain("\"done\":1").And.Contain("\"failed\":1");
+
+        await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { new() { Name = "1", FullPath = @"C:\d\1" } });
+        await Until(() => Jobs(h).Count == 6);
+        Jobs(h)[4].Body.Should().Contain("\"direction\":\"download\"").And.Contain(@"C:\\d\\1");
+
+        h.Dialogs.Prompts.Enqueue("z.zip");
+        await vm.RemoteZipCommand.ExecuteAsync(new List<FileItem> { new() { Name = "1", FullPath = @"C:\d\1" } });
+        Jobs(h).Should().HaveCount(6, "a zip is not a transfer");
+    });
+
+    [Fact]
+    public void ClosingTheWindow_EndsTheJobAsCancelled_AndAServerErrorDoesNotStopATransfer() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        h.Http.Respond = r => new HttpResponseMessage(r.RequestUri!.AbsolutePath.EndsWith("/end") ? System.Net.HttpStatusCode.NoContent : System.Net.HttpStatusCode.ServiceUnavailable);
+        var run = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        await Until(() => vm.ActiveTransfers.Count == 1);
+        vm.Dispose();
+        await run;
+        await Until(() => Jobs(h).Count == 2);
+        Jobs(h)[1].Body.Should().Contain("\"result\":\"cancelled\"");
+    });
+
     [Fact]
     public void SameTargetTwice_IsNotQueued() => RunUi(async () =>
     {

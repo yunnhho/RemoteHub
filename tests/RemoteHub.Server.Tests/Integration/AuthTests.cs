@@ -24,6 +24,10 @@ public class AuthTests(ServerFixture f)
     {
         var u = await f.CreateUserAsync(Roles.User);
         var authed = f.Client(u.Token);
+        foreach (var wrong in new[] { "nope-nope-nope", "", null })
+            (await authed.PostAsJsonAsync("/api/auth/verify-password", new { password = wrong })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await authed.PostAsJsonAsync("/api/auth/verify-password", new { password = u.Password })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await f.Client().PostAsJsonAsync("/api/auth/verify-password", new { password = u.Password })).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         foreach (var (current, next) in new[] { ("nope-nope-nope", "new-password-123"), (u.Password, "short"), (u.Password, u.Password) })
             (await authed.PostAsJsonAsync("/api/auth/change-password", new { currentPassword = current, newPassword = next }))
                 .StatusCode.Should().Be(HttpStatusCode.BadRequest);

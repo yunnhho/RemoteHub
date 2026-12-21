@@ -54,6 +54,9 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | POST | `/api/auth/login` | `{login,password}` → `{token, login, role}` |
 | POST | `/api/auth/logout` | 토큰 폐기 + 그 토큰으로 연 원격 세션 종료(`SessionEnd{reason:"revoked"}`) |
 | POST | `/api/auth/change-password` | `{currentPassword,newPassword}`. 성공 시 현재 토큰을 뺀 그 사용자의 다른 토큰 전부 폐기 + 그 토큰들의 원격 세션 종료(`revoked`) |
+| POST | `/api/auth/verify-password` | `{password}` → 204 / 400 `invalid_credentials`. Console이 새 비밀번호를 묻기 전에 현재 비밀번호를 확인(변경 때 서버가 다시 확인). 로그인과 같은 IP당 횟수 제한을 `change-password`와 함께 적용 |
+| POST | `/api/devices/{id}/file-jobs` | `{id,direction(upload\|download),count,paths}` 전송 작업 시작. control 권한 필요 |
+| POST | `/api/devices/{id}/file-jobs/{jobId}/end` | `{result(completed\|cancelled\|failed),done,failed,cancelled,error}` 전송 작업 종료 |
 | GET | `/api/tree` | `[{id,name,lines:[string]}]` 권한 범위만 |
 | GET | `/api/devices` | `[DeviceDto]` 권한 범위만, 실시간 상태 포함 |
 | GET | `/api/devices/{id}` | `DeviceDto` |
@@ -170,6 +173,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 다운로드 전 로컬 디스크 여유 공간을 확인(부족하면 거부, 네트워크 경로는 확인하지 않음). 1초 넘게 걸리는 전송은 진행 창(진행률·속도·남은 시간·검사 단계·취소)을 띄운다. 취소해도 `.rhpart`는 남아 다음에 이어받는다.
 - 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별.
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).
+- 전송 작업 단위 감사: 한 번 누른 업로드/다운로드가 작업 하나이고 `file.job_start`(방향, 항목 수, 선택한 경로. 한 번에 1000개를 넘으면 나머지는 건별 기록)와 `file.job_end`(정상완료/취소/실패, 항목별 개수, 첫 오류)만 남긴다. 작업이 열려 있는 동안 그 경로 아래의 `file.upload`·`file.download`·성공한 `file.complete`·MKDIR는 기록하지 않는다. 실패한 `file.complete`, 삭제·이름 변경·zip, 작업 경로 밖의 파일은 계속 건별로 기록. 작업 등록에 실패했거나 이전 Console이면 위의 건별 기록(fail-closed)이 그대로 적용된다. 하나라도 실패하면 실패, 실패 없이 취소가 있으면 취소. Console 연결이 2분 넘게 끊기거나, 시작 후 24시간이 지나거나, 서버가 멈추면 서버가 실패로 끝낸다(`console_disconnected`, `timeout`, `server_stopped`). 작업은 서버 메모리에만 있어 서버가 비정상 종료되면 종료 기록이 없다.
 - Agent 업로드 안전장치: 시작 시 남은 크기만큼 디스크 여유 공간을 확인(부족하면 거부), 기존 파일은 완료 시 `File.Replace`로 한 번에 교체, 7일 동안 이어받지 않은 `.rhpart`는 서비스가 삭제(`parts.list` 기록 기준).
 
 ### 터미널 (SV-08 원격 명령 실행)
@@ -185,7 +189,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 ### 자동 업데이트 (AG-06)
 릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고, 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
 
-Console의 배포 비율 기본값은 10%(업로드할 때마다 10%로 돌아감). 서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로). msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
+Console의 배포 비율은 10~100%를 10% 단위로 고르고 기본값은 10%(업로드할 때마다 10%로 돌아감). 올린 뒤에는 릴리스 목록의 드롭다운에서 바꾼다. 서명은 `sign-package.ps1` 출력을 저장한 `signature.txt`를 골라 읽으며 버전도 함께 채운다. 서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로). msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
 
 설치는 서비스를 재시작해 진행 중인 세션(Helper·파일)을 끊으므로: 서버는 활성 세션(STREAM·FILE)이 있는 장비에는 `UpdateAvailable`을 보내지 않고, 그 장비의 마지막 세션이 끝날 때(`SessionEnd`를 Agent에 보낸 뒤) 다시 보냄. Agent도 msiexec 직전에 실행 중인 Helper·파일 세션이 있으면 패키지를 버리고 설치를 미룸(다운로드 중 시작된 세션 대비). 미룬 제공은 그 세션이 끝날 때 서버가 다시 보내고, Agent도 1시간 뒤 스스로 재시도(실패 횟수에 넣지 않음).
 
@@ -223,7 +227,7 @@ Console의 배포 비율 기본값은 10%(업로드할 때마다 10%로 돌아�
 - 시작 시 이전 실행에서 열린 채 남은 `Sessions` 행(`EndedAt` NULL)을 `server_restart`로 닫고 감사 `session.end`를 기록.
 
 ## 감사 action 목록
-`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.upload`, `file.download`, `file.complete`, `file.op`, `terminal.open`, `terminal.input`, `session.mode_change`, `device.hwid_missing`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.enroll_failed`, `device.revoke`, `device.conflict`, `auth.password_change`.
+`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.job_start`, `file.job_end`, `file.upload`, `file.download`, `file.complete`, `file.op`, `terminal.open`, `terminal.input`, `session.mode_change`, `device.hwid_missing`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.enroll_failed`, `device.revoke`, `device.conflict`, `auth.password_change`.
 
 ## Agent 로컬 파일
 - `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.

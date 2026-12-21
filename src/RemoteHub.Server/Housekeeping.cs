@@ -14,7 +14,7 @@ namespace RemoteHub.Server;
 public sealed class Housekeeping(
     Presence presence, Notifier notifier, SessionManager sessions, ConsoleRegistry consoles, AdminTokenStore tokens,
     ThumbnailBroker thumbnails, UserKicker kicker, IDbContextFactory<AppDb> dbFactory,
-    Audit audit, IConfiguration config, ILogger<Housekeeping> log) : BackgroundService
+    Audit audit, FileJobs fileJobs, TimeProvider clock, IConfiguration config, ILogger<Housekeeping> log) : BackgroundService
 {
     private static readonly TimeSpan FastTick = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan SlowTick = TimeSpan.FromMinutes(1);
@@ -29,6 +29,7 @@ public sealed class Housekeeping(
                 await MinuteAsync();
                 if (tick % SlowTicksPerDay == 1) await audit.PurgeAsync(config.GetValue("Audit:RetentionDays", 0));
             }, "slow", stoppingToken));
+        await fileJobs.EndAllAsync();
         await FlushLastSeenAsync();
     }
 
@@ -67,6 +68,7 @@ public sealed class Housekeeping(
         foreach (var c in consoles.All) tokens.ValidateHash(c.TokenHash, touch: true); // open console = token in use
         tokens.Sweep();
         thumbnails.Sweep();
+        await fileJobs.SweepAsync(clock.GetUtcNow());
         await kicker.DropInvalidTokensAsync(); // expired/revoked admin tokens: close consoles, end their relay sessions
     }
 

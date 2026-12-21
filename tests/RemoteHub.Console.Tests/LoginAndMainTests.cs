@@ -358,8 +358,8 @@ public class MainViewModelTests
         var vm = new MainViewModel(h.Session, h.Dialogs, h.Windows);
         foreach (var p in new[] { "old-password", "new-password", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
         await vm.ChangePasswordCommand.ExecuteAsync(null);
-        h.Http.Requests.Single().RequestUri!.AbsolutePath.Should().Be("/api/auth/change-password");
-        h.Http.Bodies.Single().Should().Contain("\"currentPassword\":\"old-password\"").And.Contain("\"newPassword\":\"new-password\"");
+        h.Http.Requests.Select(r => r.RequestUri!.AbsolutePath).Should().Equal("/api/auth/verify-password", "/api/auth/change-password");
+        h.Http.Bodies.Last().Should().Contain("\"currentPassword\":\"old-password\"").And.Contain("\"newPassword\":\"new-password\"");
         h.Dialogs.Infos.Should().ContainSingle();
     }
 
@@ -372,12 +372,13 @@ public class MainViewModelTests
         await vm.ChangePasswordCommand.ExecuteAsync(null);
         h.Dialogs.Errors.Should().ContainSingle();
         await vm.ChangePasswordCommand.ExecuteAsync(null); // no prompts left = cancelled
-        h.Http.Requests.Should().BeEmpty();
+        h.Http.Requests.Should().ContainSingle().Which.RequestUri!.AbsolutePath.Should().Be("/api/auth/verify-password");
 
         h.Http.Respond = _ => FakeHandler.Json("""{"error":"invalid_credentials","message":"현재 비밀번호가 올바르지 않습니다."}""", HttpStatusCode.BadRequest);
         foreach (var p in new[] { "wrong", "new-password", "new-password" }) h.Dialogs.Prompts.Enqueue(p);
         await vm.ChangePasswordCommand.ExecuteAsync(null);
         h.Dialogs.Errors.Last().Should().Contain("현재 비밀번호");
+        h.Dialogs.Prompts.Should().HaveCount(2, "a wrong current password stops before the new one is asked");
         h.Dialogs.Infos.Should().BeEmpty();
     }
 

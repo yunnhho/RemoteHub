@@ -287,6 +287,12 @@ public sealed partial class MainViewModel : ObservableObject
         const string title = "비밀번호 변경";
         var current = _dialogs.Prompt(title, "현재 비밀번호", "", true);
         if (string.IsNullOrEmpty(current)) return;
+        try { await _session.Api.SendAsync(HttpMethod.Post, "api/auth/verify-password", new { password = current }); }
+        catch (ApiException ex)
+        {
+            if (ex.StatusCode != System.Net.HttpStatusCode.Unauthorized) _dialogs.Error(ex.Message, title);
+            return;
+        }
         var next = _dialogs.Prompt(title, "새 비밀번호 (10자 이상)", "", true);
         if (string.IsNullOrEmpty(next)) return;
         var again = _dialogs.Prompt(title, "새 비밀번호 확인", "", true);

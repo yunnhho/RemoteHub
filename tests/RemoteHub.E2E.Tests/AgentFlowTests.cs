@@ -4,6 +4,7 @@ using Google.Protobuf;
 using RemoteHub.Console.Logic;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
+using RemoteHub.Console.ViewModels;
 using RemoteHub.Protocol;
 using ProtoChannel = RemoteHub.Protocol.Channel;
 
@@ -180,8 +181,8 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         (await _agent.PostThumbnailsAsync(req, jpeg)).Should().Be(401, "upload token is one-time");
     }
 
-    [Fact]
-    public async Task File_upload_and_download_of_3MB_through_relay_with_sha256_and_audit()
+    /// <summary>The fake agent serves every FILE session from now on.</summary>
+    private List<FakeFileHandler> AnswerFileSessions()
     {
         var handlers = new List<FakeFileHandler>();
         _ = Task.Run(async () =>
@@ -198,6 +199,35 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
                 _ = h.RunAsync();
             }
         });
+        return handlers;
+    }
+
+    [Fact]
+    public async Task Files_sent_with_one_click_are_audited_as_one_start_and_one_end()
+    {
+        AnswerFileSessions();
+        var dir = Path.Combine(server.WorkDir, "job-" + Guid.NewGuid().ToString("N")[..6]);
+        var remote = Path.Combine(dir, "remote");
+        Directory.CreateDirectory(remote);
+        var items = new[] { "가", "b", "c", "d" }.Select(n => new FileItem { Name = n, FullPath = Path.Combine(dir, n) }).ToList();
+        foreach (var i in items) await File.WriteAllTextAsync(i.FullPath, i.Name);
+
+        using var vm = new FileTransferViewModel(_session, new DeviceRow(await _session.Api.GetDeviceAsync(_agent.DeviceId)), new FakeDialogs()) { RemoteDir = remote };
+        await vm.UploadCommand.ExecuteAsync(items);
+        Directory.GetFiles(remote).Should().HaveCount(4);
+
+        List<AuditEntryDto> rows = [];
+        await TestUtil.Eventually(async () =>
+            (rows = await _session.Api.GetAsync<List<AuditEntryDto>>("api/admin/audit?action=file.*&deviceId=" + _agent.DeviceId)).Count >= 2, "job end audited");
+        rows.OrderBy(r => r.Id).Select(r => r.Action).Should().Equal("file.job_start", "file.job_end");
+        rows.Single(r => r.Action == "file.job_start").Detail.Should().Contain("가");
+        rows.Single(r => r.Action == "file.job_end").Detail.Should().Contain("정상완료").And.Contain("\"done\":4");
+    }
+
+    [Fact]
+    public async Task File_upload_and_download_of_3MB_through_relay_with_sha256_and_audit()
+    {
+        var handlers = AnswerFileSessions();
 
         using var service = new FileTransferService(async ct =>
         {

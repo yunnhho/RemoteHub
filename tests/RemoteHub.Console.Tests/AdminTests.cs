@@ -284,7 +284,7 @@ public class AdminViewModelTests
     }
 
     [Fact]
-    public async Task Releases_UploadMultipart_AndEditRollout()
+    public async Task Releases_UploadMultipart_WithASignatureFile()
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.UploadReleaseCommand.ExecuteAsync(null);
@@ -300,29 +300,51 @@ public class AdminViewModelTests
         vm.ReleaseVersion = "2.0";
         await vm.UploadReleaseCommand.ExecuteAsync(null);                  // no signature
         h.Dialogs.Errors.Should().HaveCount(2);
-        vm.ReleaseSignature = "c2ln";
-        vm.ReleaseRollout = 150;
-        await vm.UploadReleaseCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().HaveCount(3);
-        vm.ReleaseRollout = 55;
+        var txt = Path.ChangeExtension(msi, ".txt");
+        h.Dialogs.Files = new[] { txt };
+        await vm.PickSignatureCommand.ExecuteAsync(null);                  // no such file
+        File.WriteAllText(txt, "VERSION   : 2.1\r\nSHA256    : ab");
+        await vm.PickSignatureCommand.ExecuteAsync(null);                  // no signature in it
+        h.Dialogs.Errors.Should().HaveCount(4);
+        vm.ReleaseSignaturePath.Should().BeEmpty();
+        File.WriteAllText(txt, "VERSION   : 2.1\r\nSHA256    : ab\r\nSIGNATURE : c2ln\r\n");
+        await vm.PickSignatureCommand.ExecuteAsync(null);
+        (vm.ReleaseVersion, vm.ReleaseSignature, vm.ReleaseSignaturePath).Should().Be(("2.1", "c2ln", txt), "the signature is only valid for its version");
+        File.Delete(txt);
+        vm.ReleaseRollout = 50;
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post);
         h.Http.Bodies[i].Should().Contain("name=version").And.Contain("name=package").And.Contain("name=signature").And.Contain("c2ln").And.Contain("name=rolloutPercent");
         vm.ReleaseVersion.Should().BeEmpty();
+        vm.ReleaseSignaturePath.Should().BeEmpty();
         vm.ReleaseRollout.Should().Be(10, "the next release must not inherit this one's rollout");
 
-        await vm.LoadAllAsync();
-        vm.SelectedRelease = vm.Releases[0];
-        h.Dialogs.Prompts.Enqueue("75");
-        await vm.EditRolloutCommand.ExecuteAsync(null);
-        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
-        h.Http.Bodies[put].Should().Contain("\"rolloutPercent\":75");
-        h.Dialogs.Prompts.Enqueue("abc");
-        await vm.EditRolloutCommand.ExecuteAsync(null);
-        h.Dialogs.Errors.Should().HaveCount(4);
-        h.Dialogs.Prompts.Enqueue(null);
-        await vm.EditRolloutCommand.ExecuteAsync(null);
         File.Delete(msi);
+    }
+
+    [Theory]
+    [InlineData("c2ln\n", null, "c2ln")]
+    [InlineData("SIGNATURE:c2ln", null, "c2ln")]
+    [InlineData("VERSION : 1.0\nSIGNATURE : not base64!", "1.0", null)]
+    [InlineData("", null, null)]
+    public void SignatureFile_IsParsed(string text, string? version, string? signature) =>
+        AdminViewModel.ParseSignature(text).Should().Be((version, signature));
+
+    [Fact]
+    public async Task Rollout_IsChangedFromTheList_AfterAQuestion()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var release = vm.Releases[0];
+        h.Dialogs.ConfirmResult = false;
+        await vm.SetRolloutAsync(release, 70);
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+        h.Dialogs.ConfirmResult = true;
+        await vm.SetRolloutAsync(release, 70);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Bodies[put].Should().Contain("\"rolloutPercent\":70");
+        h.Dialogs.Confirms.Last().Should().Contain(release.Version).And.Contain("70%");
+        new ReleaseDto { RolloutPercent = 55 }.RolloutChoices.Should().Contain([10, 55, 100]).And.BeInAscendingOrder();
     }
 
     [Fact]
