@@ -125,7 +125,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 
 ### 등록·로그인 (AG-01, AG-05, SV-03)
 1. MSI가 `SERVER_URL`, `CERT_PIN`, `ENROLL_CODE`를 `%ProgramData%\RemoteHub\agent.json`에 기록 (ENROLL_CODE는 등록 후 삭제).
-2. 서비스 시작 → 토큰 없으면 `/api/agent/enroll` → 토큰을 DPAPI(LocalMachine)로 `%ProgramData%\RemoteHub\device.dat`에 저장.
+2. 서비스 시작 → 토큰 없으면 `/api/agent/enroll` → 토큰을 DPAPI(LocalMachine)로 `%ProgramData%\RemoteHub\device.dat`에 저장. 저장된 토큰이 거부되고(401 삭제·폐기, 409 복제) `agent.json`에 새 등록 코드가 있으면 그 코드로 다시 등록한다(실패하면 기존 `device.dat` 유지). 저장된 토큰으로 연결되면 쓰지 않은 코드는 `agent.json`에서 지운다(나중에 폐기된 PC가 스스로 재등록하지 못하게).
 3. `/ws/agent` 연결. 실패/끊김 시 1s→2s→4s…최대 60s 지수 백오프(±20% jitter). 401이면 토큰 폐기된 것 → 재시도는 계속하되 60s 간격.
    - 복제 PC 감지: 핸드셰이크에 `X-RemoteHub-Hardware-Id` = SHA-256 hex(SMBIOS UUID `Win32_ComputerSystemProduct.UUID` + `Win32_BIOS.SerialNumber`, 전부 0/F인 UUID·"To be filled by O.E.M." 같은 placeholder는 제외, 둘 다 없으면 헤더 생략 = 검사 안 함). 서버는 첫 값을 `Devices.HardwareId`에 고정(`WHERE HardwareId IS NULL` 조건부 갱신이라 동시 접속한 복제본 둘 다 고정되지 않음). 다른 값이면 accept 전에 409 → 원래 PC 연결은 유지, 감사 `device.conflict`(장비당 1시간에 1회), Presence의 충돌 플래그 → `DeviceStatus.hardware_conflict`/장비 목록 `hardwareConflict` → Console 장비 목록의 ID 아래와 상세 칸에 빨간 "복제 의심". Agent는 409를 오류 로그로 남기고 60s 간격 재시도. 메인보드 교체 등 정상 변경은 관리 > 장비 > "하드웨어 초기화"(감사 `admin.device.reset_hardware`).
    - 식별값 누락: Agent는 WMI 읽기 실패 시 재시도하고, 끝내 못 읽으면 헤더 없이 연결. 고정된 값이 있는 장비가 헤더 없이 오면 **허용**(부팅 직후 WMI 오류로 진짜 PC를 막지 않기 위해)하되 `DeviceStatus.hardware_id_missing` → Console "식별값 없음" 경고, 감사 `device.hwid_missing`(장비당 1시간에 1회). 복제본이 헤더를 빼고 숨을 수 있으므로 경고가 뜨면 확인 필요.

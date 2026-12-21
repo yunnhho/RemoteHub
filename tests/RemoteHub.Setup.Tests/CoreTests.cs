@@ -144,6 +144,19 @@ namespace RemoteHub.Setup.Tests
             Assert.Contains("1603", ExitCodes.Describe("X", 1603));
         }
 
+        [Theory]
+        [InlineData("revoked", true)]
+        [InlineData("hardware_conflict", true)]
+        [InlineData("invalid_code", true)]
+        [InlineData("connected", false)]
+        [InlineData("unreachable", false)]
+        [InlineData("service_stopped", false)]
+        [InlineData(null, false)]
+        public void Status_NeedsNewCode_OnlyWhenTheServerRefusedThisPc(string state, bool expected)
+        {
+            Assert.Equal(expected, AgentStatusReader.NeedsNewCode(state));
+        }
+
         [Fact]
         public void Status_IgnoresOldResults_AndHalfWrittenFiles()
         {

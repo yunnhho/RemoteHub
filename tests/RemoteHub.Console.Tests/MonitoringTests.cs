@@ -29,7 +29,7 @@ public sealed class MonitoringTests
     private static readonly string[] APage1Online = ["a00", "a01", "a02", "a03", "a04", "a06", "a07", "a08"];
 
     /// <summary>
-    /// Customer A: 20 PCs (a00..a19, a05 offline), customer B: 2 PCs. The wall opens on customer A, page 1, and fetches
+    /// Customer A: 20 PCs (a00..a19, a05 offline), customer B: 2 PCs. The wall opens on "전체", page 1 (all customer A), and fetches
     /// its 8 online PCs; this waits for those answers so every test starts quiet.
     /// </summary>
     private static async Task<(Harness H, ObservableCollection<DeviceRow> Devices, MonitoringViewModel Vm)> MakeAsync(
@@ -59,15 +59,16 @@ public sealed class MonitoringTests
     };
 
     [Fact]
-    public async Task Opens_on_the_first_customer_and_pages_hold_nine_sorted_by_line_name()
+    public async Task Opens_on_all_customers_and_pages_hold_nine_sorted_by_line_name()
     {
         var (h, _, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
 
         vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2");
-        vm.SelectedCustomer!.Id.Should().Be(1);
+        vm.SelectedCustomer.Should().Be(MonitoringViewModel.All);
         RequestedIds(h).Should().BeEquivalentTo(APage1Online, "only the visible page's online PCs; offline a05 is skipped");
+        vm.SelectedCustomer = vm.Customers[1];
         vm.PageCount.Should().Be(3);
         vm.Tiles.Select(t => t.Device.Id).Should().Equal("a00", "a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08");
         vm.Tiles.Single(t => t.Device.Id == "a05").Jpeg.Should().BeNull();
@@ -154,8 +155,10 @@ public sealed class MonitoringTests
         var (h, devices, vm) = await MakeAsync();
         using var _h = h;
         using var _vm = vm;
+        vm.SelectedCustomer = vm.Customers[1]; // a real customer leaves the list during a reload, "전체" does not
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 16);
         vm.NextPageCommand.Execute(null);
-        await Harness.WaitUntil(() => RequestedIds(h).Count == 17);
+        await Harness.WaitUntil(() => RequestedIds(h).Count == 25);
         await Harness.WaitUntil(() => vm.Tiles.All(t => t.Jpeg != null));
 
         // MainViewModel.LoadAsync: Clear, then one Add per device.
@@ -168,7 +171,7 @@ public sealed class MonitoringTests
         vm.Tiles.Should().OnlyContain(t => t.Jpeg != null, "images come from the cache");
         vm.Tick();
         await Task.Delay(100);
-        RequestedIds(h).Should().HaveCount(17, "a reload alone fetches nothing; cached tiles wait for the refresh interval");
+        RequestedIds(h).Should().HaveCount(25, "a reload alone fetches nothing; cached tiles wait for the refresh interval");
     }
 
     [Fact]
@@ -189,7 +192,7 @@ public sealed class MonitoringTests
 
         devices.Add(Dev("c1", 3, "L1", "C-PC1"));
         vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2", "고객 3");
-        vm.SelectedCustomer!.Id.Should().Be(1);
+        vm.SelectedCustomer.Should().Be(MonitoringViewModel.All);
     }
 
     [Fact]

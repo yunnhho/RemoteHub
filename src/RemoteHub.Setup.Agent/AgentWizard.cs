@@ -130,6 +130,11 @@ namespace RemoteHub.Setup.Agent
         {
             if (!AgentInstaller.IsEnrolled) { CheckServer(); return; } // installed earlier, but the code was never accepted
             var state = AgentInstaller.CurrentState();
+            if (AgentStatusReader.NeedsNewCode(state))
+            {
+                ShowPage("이 PC를 다시 등록해야 합니다", "등록 코드 입력", CheckServer, ErrorLine(AgentStatusReader.Describe(state)));
+                return;
+            }
             if (state == AgentStatusReader.Connected) SetupFolder.RemoveResumeCopyOnExit(_folder);
             ShowPage("Agent가 이미 설치되어 있습니다", "다시 확인", ShowInstalled,
                 TextLine("마지막 연결 결과: " + AgentStatusReader.Describe(state), state == AgentStatusReader.Connected ? SystemColors.ControlText : Color.Firebrick));
