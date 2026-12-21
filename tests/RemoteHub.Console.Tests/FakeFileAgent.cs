@@ -19,6 +19,7 @@ internal sealed class FakeFileAgent
     private readonly List<string> _begins = new();
     public int BeginsOf(string path) { lock (_begins) return _begins.Count(p => p == path); }
     public readonly List<string> Deleted = new();
+    public readonly List<FileOp> Zips = new();
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
@@ -128,6 +129,7 @@ internal sealed class FakeFileAgent
                     case MsgType.FileOp:
                         var o = env.Unpack(FileOp.Parser);
                         bool ok = o.Path != "C:\\bad";
+                        if (o.Kind == FileOpKind.Zip) { Zips.Add(o); await Hold().WaitAsync(ct); }
                         if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
                         if (o.Kind == FileOpKind.Delete && ok) Deleted.Add(o.Path);
                         await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);

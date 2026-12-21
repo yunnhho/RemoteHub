@@ -151,6 +151,15 @@ public sealed class FileTransferService : IDisposable
         IProgress<TransferProgress>? p = null) =>
         WithRetryAsync(async s => { await s.OpAsync(kind, path, newPath, recursive, ct); return 0; }, ct, waitForDevice, p);
 
+    /// <summary>Packs remote files and folders into a new zip on the remote PC. Cancelling closes the session, which stops the agent.</summary>
+    public Task ZipAsync(IReadOnlyList<string> sources, string target, IProgress<TransferProgress>? p, CancellationToken ct) =>
+        WithRetryAsync(async s =>
+        {
+            p?.Report(new TransferProgress(Path.GetFileName(target), 0, 0, TransferStage.Compressing));
+            await s.OpAsync(FileOpKind.Zip, target, ct: ct, paths: sources);
+            return 0;
+        }, ct, waitForDevice: true, p, copies: true);
+
     /// <param name="onExists">Null = overwrite. Asked at most once per file; an OperationCanceledException thrown by it ends the transfer.</param>
     /// <param name="state">Pass the same instance again to resume a cancelled or failed transfer.</param>
     /// <returns>Number of skipped files.</returns>

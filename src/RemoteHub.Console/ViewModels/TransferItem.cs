@@ -105,6 +105,7 @@ public sealed partial class TransferItem : ObservableObject
             TransferStage.CheckingLocal => "내 PC에서 파일 검사 중…",
             TransferStage.CheckingRemote => "원격 PC에서 파일 검사 중…",
             TransferStage.WaitingForDevice => DeviceWaitText,
+            TransferStage.Compressing => "압축하는 중…",
             _ => "폴더 목록을 가져오는 중…",
         };
         Detail = stage == TransferStage.WaitingForDevice ? "" : "몇 분 걸릴 수 있습니다.";

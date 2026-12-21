@@ -202,6 +202,107 @@ public sealed class TransferQueueTests : IDisposable
     });
 
     [Fact]
+    public void RemoteZip_GoesThroughTheTransferList_AndCanBeCancelled() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var items = new List<FileItem>
+        {
+            new() { Name = "x", FullPath = @"C:\d\x", IsDirectory = true }, new() { Name = "y", FullPath = @"C:\d\y" },
+        };
+        h.Dialogs.Prompts.Enqueue("backup");
+
+        var run = vm.RemoteZipCommand.ExecuteAsync(items);
+        await Until(() => _agents.Any(a => a.Zips.Count == 1) && vm.Transfers[0].Status == "압축하는 중…");
+        vm.HasSeveral.Should().BeFalse("모두 취소 would do the same as 취소");
+        var op = _agents[0].Zips[0];
+        op.Path.Should().Be(@"C:\d\backup.zip");
+        op.Paths.Should().Equal(@"C:\d\x", @"C:\d\y");
+        vm.Transfers[0].Cancel();
+        await run;
+        vm.Transfers[0].Phase.Should().Be(TransferPhase.Cancelled);
+
+        _hold.SetResult();
+        await vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+        _notices.Single().Should().Be(new TransferNotice("원격 압축 완료", "backup.zip\n완료", false));
+        _agents[0].Zips.Should().ContainSingle("the cancelled session was not used again");
+    });
+
+    [Fact]
+    public void LocalZip_IsMadeNextToTheItems_NeverReplacesAFile() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        Local(@"proj\a");
+        var proj = new FileItem { Name = "proj", FullPath = Path.Combine(_local, "proj"), IsDirectory = true };
+        foreach (var _ in new[] { 1, 2 }) h.Dialogs.Prompts.Enqueue("proj.zip");
+
+        await vm.LocalZipCommand.ExecuteAsync(new List<FileItem> { proj });
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(Path.Combine(_local, "proj.zip")))
+            zip.Entries.Select(e => e.FullName).Should().Equal("proj/", "proj/a");
+        vm.LocalItems.Select(i => i.Name).Should().Contain("proj.zip");
+
+        await vm.LocalZipCommand.ExecuteAsync(new List<FileItem> { proj });
+        _notices.Last().Message.Should().Contain("이미 같은 이름");
+        Directory.GetFiles(_local).Should().ContainSingle();
+    });
+
+    [Fact]
+    public void LocalFolder_Rename_AndDelete() => RunUi(() =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var recycled = new List<string>();
+        vm.Recycle = recycled.AddRange;
+        string At(string name) => Path.Combine(_local, name);
+
+        h.Dialogs.Prompts.Enqueue("new");
+        vm.LocalMkdirCommand.Execute(null);
+        Directory.Exists(At("new")).Should().BeTrue();
+
+        vm.SelectedLocal = Local("a");
+        h.Dialogs.Prompts.Enqueue("new"); // taken
+        vm.LocalRenameCommand.Execute(null);
+        h.Dialogs.Errors.Last().Should().Contain("이미 같은 이름");
+        h.Dialogs.Prompts.Enqueue(@"..\out");
+        vm.LocalRenameCommand.Execute(null);
+        h.Dialogs.Errors.Last().Should().Contain("사용할 수 없는 이름");
+        h.Dialogs.Prompts.Enqueue("A"); // only the case
+        vm.LocalRenameCommand.Execute(null);
+        Directory.GetFiles(_local).Select(Path.GetFileName).Should().Equal("A");
+
+        h.Dialogs.ConfirmResult = false;
+        var both = vm.LocalItems.ToList();
+        vm.LocalDeleteCommand.Execute(both);
+        recycled.Should().BeEmpty();
+        h.Dialogs.ConfirmResult = true;
+        vm.LocalDeleteCommand.Execute(both);
+        recycled.Should().Equal(At("new"), At("A"));
+        h.Dialogs.Confirms.Last().Should().Contain("2개").And.Contain("휴지통");
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void WholeDrives_AreRefused_OnBothSides() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var recycled = new List<string>();
+        vm.Recycle = recycled.AddRange;
+        var drive = new List<FileItem> { new() { Name = @"C:\", FullPath = @"C:\", IsDirectory = true } };
+
+        vm.LocalDeleteCommand.Execute(drive);
+        await vm.RemoteDeleteCommand.ExecuteAsync(drive);
+        await vm.LocalZipCommand.ExecuteAsync(drive);
+        await vm.RemoteZipCommand.ExecuteAsync(drive);
+
+        h.Dialogs.Errors.Should().HaveCount(4);
+        h.Dialogs.Confirms.Should().BeEmpty();
+        recycled.Should().BeEmpty();
+        _agents.Should().BeEmpty();
+    });
+
+    [Fact]
     public void Replace_KeepsUnchangedRows()
     {
         FileItem Item(string name, long size = 1) => new() { Name = name, Size = size };

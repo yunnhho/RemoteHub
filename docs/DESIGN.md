@@ -165,6 +165,8 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 응답 제한 시간: 응답 하나에 30초. 단 상대가 파일 전체의 SHA-256이나 하위 폴더 전체 목록을 만들어야 하는 응답(`FileDownloadInfo`, 업로드의 `FileComplete`, recursive 목록)과 recursive 삭제는 1시간. Agent는 메시지를 처리하는 동안에도 다음 수신을 걸어 두어 서버 ping에 답한다(아니면 약 45초 뒤 서버가 끊음).
 - 동시 전송: 최대 3개, 나머지는 대기. 전송마다 FILE 세션을 따로 쓴다(Agent는 세션 안에서 메시지를 순서대로 처리하므로 한 세션으로는 병렬이 되지 않음). 모두 끝나면 세션 하나만 남긴다. 서버·Agent는 FILE 세션 수를 제한하지 않는다. 같은 대상으로 가는 전송은 중복해서 넣지 않는다.
 - 전송 목록: 선택한 파일·폴더 하나가 한 줄(폴더 안의 현재 파일은 진행 창에만 표시). 진행·대기 중인 줄은 취소, 취소·실패한 줄은 재개(끝난 파일은 다시 보내지 않음). 한 번에 요청한 묶음이 모두 끝나면 결과 알림을 하나 띄운다(전부 취소하면 띄우지 않음).
+- 파일 작업: 양쪽 목록 모두 새 폴더·이름 바꾸기·삭제·zip 압축. 원격 삭제는 바로 지우고, 로컬 삭제는 휴지통으로 보낸다(휴지통에 넣을 수 없는 항목은 Windows가 따로 묻는다). 드라이브 전체는 삭제·압축할 수 없고, 삭제는 Agent도 거부한다.
+- zip 압축: 선택한 항목을 같은 위치의 새 zip 하나로 묶는다(`ZipPacker`, Console·Agent 공용). 원격은 `FileOp ZIP{path, paths}`로 Agent가 직접 만든다. 임시 파일(`<zip>.<guid>.rhpart`, 서비스가 죽어 남으면 업로드 조각처럼 7일 뒤 삭제)에 쓴 뒤 이름을 바꾸고, 같은 이름이 있으면 거부한다. 읽을 수 없는 파일이 하나라도 있으면 그 이름을 알리고 실패한다. 폴더 링크는 따라가지 않는다. 전송 목록에 한 줄로 올라가며(동시 3개에 포함) 응답 시간 제한은 없다. 취소는 세션을 닫는 것이고, 재개하면 처음부터 다시 만든다. 감사 `file.op`에 원본 경로(최대 50개)와 개수를 남긴다.
 - 다운로드 전 로컬 디스크 여유 공간을 확인(부족하면 거부, 네트워크 경로는 확인하지 않음). 1초 넘게 걸리는 전송은 진행 창(진행률·속도·남은 시간·검사 단계·취소)을 띄운다. 취소해도 `.rhpart`는 남아 다음에 이어받는다.
 - 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별.
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).

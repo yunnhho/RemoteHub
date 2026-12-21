@@ -440,13 +440,106 @@ namespace RemoteHub.Agent.Service.Tests
             public void Dispose() { _inner.Dispose(); }
         }
 
+        private static FileOp ZipOp(string target, params string[] paths)
+        {
+            var op = new FileOp { RequestId = "z", Kind = FileOpKind.Zip, Path = target };
+            op.Paths.AddRange(paths);
+            return op;
+        }
+
+        [Fact]
+        public async Task Zip_PacksFilesAndFolders_WithRelativeNames()
+        {
+            Directory.CreateDirectory(_dir.Combine("폴더\\빈 폴더"));
+            File.WriteAllText(_dir.Combine("폴더\\안쪽.txt"), "inner");
+            File.WriteAllText(_dir.Combine("a.txt"), "outer");
+            File.SetLastWriteTime(_dir.Combine("a.txt"), new DateTime(1975, 1, 1)); // zip cannot store it
+            var target = _dir.Combine("out.zip");
+
+            await Send(MsgType.FileOp, ZipOp(target, _dir.Combine("폴더"), _dir.Combine("a.txt")));
+
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(target))
+            {
+                Assert.Equal(new[] { "a.txt", "폴더/", "폴더/빈 폴더/", "폴더/안쪽.txt" }, zip.Entries.Select(e => e.FullName).OrderBy(n => n, StringComparer.Ordinal));
+                using (var r = new StreamReader(zip.GetEntry("폴더/안쪽.txt").Open())) Assert.Equal("inner", r.ReadToEnd());
+            }
+        }
+
+        [Fact]
+        public async Task Zip_Failures_NameTheReason_AndLeaveNothingBehind()
+        {
+            var a = _dir.Combine("a.txt");
+            File.WriteAllText(a, "x");
+            File.WriteAllText(_dir.Combine("there.zip"), "keep");
+            await Send(MsgType.FileOp, ZipOp(_dir.Combine("there.zip"), a));
+            Assert.Equal("exists", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            Assert.Equal("keep", File.ReadAllText(_dir.Combine("there.zip")));
+
+            using (new FileStream(a, FileMode.Open, FileAccess.Read, FileShare.None))
+                await Send(MsgType.FileOp, ZipOp(_dir.Combine("new.zip"), a));
+            var locked = Expect(MsgType.FileOpResult, FileOpResult.Parser);
+            Assert.Equal("zip_source", locked.Error.Code);
+            Assert.Contains("a.txt", locked.Error.Message);
+
+            await Send(MsgType.FileOp, ZipOp(_dir.Combine("new.zip")));
+            Assert.Equal("invalid_path", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            await Send(MsgType.FileOp, ZipOp(_dir.Combine("new.zip"), "relative.txt"));
+            Assert.Equal("invalid_path", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            await Send(MsgType.FileOp, ZipOp(_dir.Combine("new.zip"), @"C:\"));
+            Assert.Equal("invalid_path", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+            Assert.Equal(new[] { "a.txt", "there.zip" }, Directory.GetFiles(_dir.Path).Select(Path.GetFileName).OrderBy(n => n));
+        }
+
+        [Fact]
+        public async Task Zip_RegistersItsPart_SoALeftoverIsSwept()
+        {
+            File.WriteAllText(_dir.Combine("a.txt"), "x");
+            var list = _dir.Combine("parts.txt");
+            string during = null;
+            var parts = new PartRegistry(list);
+            var handler = new FileSessionHandler(new EnvelopeConnection(_transport, Channel.File, "s1"), parts: parts);
+            using (var watcher = new FileSystemWatcher(_dir.Path, "*" + FileSessionHandler.PartSuffix))
+            {
+                var seen = new ManualResetEventSlim();
+                watcher.Created += (s, e) => { during = e.FullPath; seen.Set(); };
+                watcher.EnableRaisingEvents = true;
+                await handler.HandleAsync(Envelopes.Create(Channel.File, MsgType.FileOp, ZipOp(_dir.Combine("out.zip"), _dir.Combine("a.txt")), 1, "s1"), CancellationToken.None);
+                Assert.True(seen.Wait(5000));
+            }
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.StartsWith(_dir.Combine("out.zip."), during);
+            Assert.Equal("", File.ReadAllText(list).Trim('\uFEFF')); // was listed, forgotten when done
+        }
+
+        [Fact]
+        public async Task Zip_Stops_WhenTheConsoleLeaves()
+        {
+            File.WriteAllText(_dir.Combine("a.txt"), "x");
+            _transport.Push(MsgType.FileOp, ZipOp(_dir.Combine("out.zip"), _dir.Combine("a.txt")), Channel.File);
+            _transport.Incoming.CompleteAdding();
+            // The receive that is pending during the work has already ended here.
+            var handler = new FileSessionHandler(new EnvelopeConnection(_transport, Channel.File, "s1"));
+            await handler.RunAsync(CancellationToken.None);
+            Assert.Equal(new[] { "a.txt" }, Directory.GetFiles(_dir.Path).Select(Path.GetFileName));
+        }
+
+        [Fact]
+        public async Task Delete_RefusesAWholeDrive()
+        {
+            // A drive letter that does not exist: harmless if the check were missing.
+            var free = Enumerable.Range('A', 26).Select(c => (char)c + ":\\").First(d => !Directory.Exists(d));
+            await Send(MsgType.FileOp, new FileOp { RequestId = "d", Kind = FileOpKind.Delete, Path = free, Recursive = true });
+            Assert.Equal("invalid_path", Expect(MsgType.FileOpResult, FileOpResult.Parser).Error.Code);
+        }
+
         [Fact]
         public async Task RunAsync_ProcessesUntilPeerCloses()
         {
             _transport.Push(MsgType.FileOp, new FileOp { RequestId = "x", Kind = FileOpKind.Mkdir, Path = _dir.Combine("run") }, Channel.File);
             _transport.Incoming.CompleteAdding();
             await _handler.RunAsync(CancellationToken.None);
-            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.True(Directory.Exists(_dir.Combine("run")));
         }
 
         [Fact]

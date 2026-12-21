@@ -383,6 +383,7 @@ enum FileOpKind {
   FILE_OP_KIND_RENAME = 1;
   FILE_OP_KIND_DELETE = 2;
   FILE_OP_KIND_MKDIR = 3;
+  FILE_OP_KIND_ZIP = 4;     // pack paths into a new zip at path; closing the session stops it
 }
 
 message FileOp {
@@ -391,6 +392,7 @@ message FileOp {
   string path = 3;
   string new_path = 4;      // rename target
   bool recursive = 5;       // delete directory recursively
+  repeated string paths = 6; // zip: files and folders to pack
 }
 
 message FileOpResult {
