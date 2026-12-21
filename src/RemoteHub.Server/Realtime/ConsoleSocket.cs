@@ -57,12 +57,13 @@ public sealed class ConsoleSocket(
     private async Task SendSnapshotAsync(ConsoleClient client)
     {
         var devices = await db.Devices.AsNoTracking()
-            .Select(d => new { d.Id, d.CustomerId, d.LastSeen }).ToListAsync();
-        foreach (var d in devices.Where(d => client.LevelFor(d.CustomerId) != AccessLevel.None))
+            .Select(d => new { d.Id, CustomerId = d.CustomerId ?? Rbac.NoGroup, d.LastSeen }).ToListAsync();
+        foreach (var d in devices)
         {
             var state = presence.Get(d.Id);
             var status = state is not null ? presence.StatusOf(state, d.LastSeen)
                 : new DeviceStatus { DeviceId = d.Id.ToString(), LastSeenUnixMs = d.LastSeen?.ToUnixTimeMilliseconds() ?? 0 };
+            status.CustomerId = d.CustomerId;
             await client.Conn.SendAsync(Channel.Control, MsgType.DeviceStatus, status);
         }
     }
@@ -98,17 +99,15 @@ public sealed class ConsoleSocket(
         c.Conn.TrySendAsync(Channel.Control, MsgType.Error, new Error { Code = code, Message = message, RequestId = requestId });
 
     /// <summary>
-    /// Device id + caller's access level + why it is unusable. Unknown device and no access both read as "not_found";
-    /// a revoked device reads as "revoked" only to callers with access to it, so the state does not leak to others.
+    /// Device id + caller's access level + why it is unusable ("not_found", "revoked").
     /// </summary>
     private async Task<(Guid Id, AccessLevel Level, string? Denied)> ResolveAsync(ConsoleClient c, string deviceId)
     {
         if (!Guid.TryParse(deviceId, out var id)) return (Guid.Empty, AccessLevel.None, "not_found");
         var d = await db.Devices.AsNoTracking().Where(x => x.Id == id)
-            .Select(x => new { x.CustomerId, x.Revoked }).FirstOrDefaultAsync();
-        var level = d is null ? AccessLevel.None : c.LevelFor(d.CustomerId);
-        if (level == AccessLevel.None) return (id, level, "not_found");
-        return d!.Revoked ? (id, AccessLevel.None, "revoked") : (id, level, null);
+            .Select(x => new { CustomerId = x.CustomerId ?? Rbac.NoGroup, x.Revoked }).FirstOrDefaultAsync();
+        if (d is null) return (id, AccessLevel.None, "not_found");
+        return d.Revoked ? (id, AccessLevel.None, "revoked") : (id, c.LevelFor(d.CustomerId), null);
     }
 
     private static Error Err(string code) => new()

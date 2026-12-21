@@ -92,13 +92,14 @@ public sealed class LoginAndAdminTests(E2EServer server)
         dialogs.Prompts.Enqueue("PC-RENAMED");
         await vm.RenameDeviceCommand.ExecuteAsync(null);
         vm.SelectedDevice = vm.Devices.Single(d => d.Id == agent.DeviceId);
-        dialogs.Prompts.Enqueue("LINE-1");
-        await vm.SetDeviceLineCommand.ExecuteAsync(null);
-        vm.SelectedDevice = vm.Devices.Single(d => d.Id == agent.DeviceId);
-        vm.DeviceTargetCustomer = cust2;
-        await vm.MoveDeviceCommand.ExecuteAsync(null);
+        vm.EditGroup(vm.SelectedDevice, NamedItem.NoGroup.Id);
+        await vm.SaveGroupsCommand.ExecuteAsync(null);
         dev = vm.Devices.Single(d => d.Id == agent.DeviceId);
-        (dev.Name, dev.Line, dev.CustomerId).Should().Be(("PC-RENAMED", "LINE-1", cust2.Id));
+        (dev.CustomerId, dev.CustomerName).Should().Be((0, ""));
+        vm.EditGroup(dev, cust2.Id);
+        await vm.SaveGroupsCommand.ExecuteAsync(null);
+        dev = vm.Devices.Single(d => d.Id == agent.DeviceId);
+        (dev.Name, dev.CustomerId, vm.HasGroupEdits).Should().Be(("PC-RENAMED", cust2.Id, false));
         vm.SelectedDevice = dev;
         await vm.RevokeDeviceCommand.ExecuteAsync(null);
         vm.Devices.Single(d => d.Id == agent.DeviceId).Revoked.Should().BeTrue();
@@ -154,14 +155,15 @@ public sealed class LoginAndAdminTests(E2EServer server)
 
         // permissions get + put
         vm.PermTarget = vm.Customers.Single(t => t.Id == cust.Id);
-        vm.PermLevel = "view";
+        vm.AddPermissionCommand.Execute(null);
+        vm.PermTarget = NamedItem.NoGroup;
         vm.AddPermissionCommand.Execute(null);
         await vm.SavePermissionsCommand.ExecuteAsync(null);
         vm.SelectedUser = null;
         vm.SelectedUser = vm.Users.Single(u => u.Login == login);
-        await TestUtil.Eventually(() => vm.Permissions.Count == 1, "permissions reload");
-        vm.Permissions.Should().ContainEquivalentOf(new PermissionDto { Scope = "customer", ScopeId = cust.Id, Level = "view" });
-        vm.DescribeTarget(vm.Permissions[0]).Should().Be(cust.Name);
+        await TestUtil.Eventually(() => vm.Permissions.Count == 2, "permissions reload");
+        vm.Permissions.Should().ContainEquivalentOf(new PermissionDto { ScopeId = cust.Id });
+        vm.Permissions.Select(vm.DescribeTarget).Should().BeEquivalentTo(cust.Name, "그룹 없음");
 
         // ---- releases ----
         var pkg = Path.Combine(server.WorkDir, "agent.msi");
@@ -194,6 +196,7 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.AuditAction = "admin.customer.*";
         await vm.SearchAuditCommand.ExecuteAsync(null);
         vm.Audit.Should().Contain(a => a.Action == "admin.customer.create" && a.Detail!.Contains(custName));
+        vm.AuditTotalText.Should().StartWith("총 " + vm.Audit.Count + "건 ");
         vm.Audit.Should().OnlyContain(a => a.Action!.StartsWith("admin.customer.") && a.Actor == E2EServer.BootstrapLogin && a.At != null && a.Id > 0);
         vm.AuditAction = "device.revoke";
         vm.AuditDevice = agent.DeviceId;
@@ -220,6 +223,6 @@ public sealed class LoginAndAdminTests(E2EServer server)
         using var api = server.Api();
         var c = await api.SendAsync<NamedItem>(HttpMethod.Post, "api/admin/customers", new { name = E2EServer.Unique("tc") });
         var tree = await api.GetTreeAsync();
-        tree.Single(x => x.Id == c.Id).Lines.Should().BeEmpty();
+        tree.Should().ContainSingle(x => x.Id == c.Id && x.Name == c.Name);
     }
 }

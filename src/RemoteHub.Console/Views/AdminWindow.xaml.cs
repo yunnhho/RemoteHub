@@ -27,5 +27,12 @@ public partial class AdminWindow : Window
             Dispatcher.InvokeAsync(() => _vm.SetRolloutAsync(r, percent));
     }
 
+    private void OnGroupPicked(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ComboBox { DataContext: DeviceDto d, SelectedItem: NamedItem g } && g.Id != d.GroupId) _vm.EditGroup(d, g.Id);
+    }
+
+    private void OnManageGroups(object sender, RoutedEventArgs e) => new GroupWindow { Owner = this, DataContext = _vm }.ShowDialog();
+
     private void OnProtectionChanged(object sender, RoutedEventArgs e) => _vm.ProtectionPassword = ProtectionBox.Password;
 }

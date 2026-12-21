@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace RemoteHub.Console.Models;
 
 public sealed class DiskDto
@@ -22,9 +24,13 @@ public sealed class DeviceDto
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
+    /// <summary>Group ("customer" on the server), <see cref="NamedItem.NoGroup"/> = none.</summary>
     public int CustomerId { get; set; }
     public string CustomerName { get; set; } = "";
-    public string? Line { get; set; }
+    private int? _editedGroup;
+    /// <summary>The group picked in the admin list; <see cref="CustomerId"/> until it is changed there.</summary>
+    [JsonIgnore] public int GroupId { get => _editedGroup ?? CustomerId; set => _editedGroup = value == CustomerId ? null : value; }
+    [JsonIgnore] public bool GroupEdited => _editedGroup != null;
     public string? Os { get; set; }
     public string? AgentVersion { get; set; }
     public bool Online { get; set; }
@@ -47,7 +53,6 @@ public sealed class TreeCustomer
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
-    public List<string> Lines { get; set; } = new();
 }
 
 public sealed class LoginResponse
@@ -61,11 +66,15 @@ public sealed class PermissionDto
 {
     public string Scope { get; set; } = "customer";
     public int ScopeId { get; set; }
-    public string Level { get; set; } = "view";
+    /// <summary>Always control: every account may view every PC.</summary>
+    public string Level { get; set; } = "control";
 }
 
 public sealed class NamedItem
 {
+    public const string NoGroupName = "그룹 없음";
+    /// <summary>The choice for PCs without a group. Real ids start at 1.</summary>
+    public static readonly NamedItem NoGroup = new() { Id = 0, Name = NoGroupName };
     public int Id { get; set; }
     public string Name { get; set; } = "";
     public override string ToString() => Name;
@@ -99,7 +108,14 @@ public sealed class ReleaseDto
     public int RolloutPercent { get; set; }
     /// <summary>For the list's dropdown; keeps a value set before the steps of 10 selectable.</summary>
     public IEnumerable<int> RolloutChoices => ViewModels.AdminViewModel.Rollouts.Append(RolloutPercent).Distinct().Order();
+    /// <summary>Only the newest upload can be changed; older ones keep the value they were rolled out with.</summary>
+    [JsonIgnore] public bool IsLatest { get; set; }
     public DateTimeOffset? CreatedAt { get; set; }
+}
+
+public sealed class AuditCountDto
+{
+    public int Total { get; set; }
 }
 
 public sealed class AuditEntryDto
@@ -108,6 +124,7 @@ public sealed class AuditEntryDto
     public DateTimeOffset? At { get; set; }
     public string? Actor { get; set; }
     public string? Action { get; set; }
+    public string ActionText => Logic.AuditActions.Label(Action ?? "");
     public string? DeviceId { get; set; }
     public string? DeviceName { get; set; }
     /// <summary>A deleted device has no name any more.</summary>

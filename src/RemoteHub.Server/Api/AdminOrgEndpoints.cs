@@ -8,10 +8,12 @@ using RemoteHub.Server.Security;
 namespace RemoteHub.Server.Api;
 
 public sealed record CustomerRequest(string? Name);
-public sealed record DeviceUpdateRequest(string? Name, int CustomerId, string? Line);
+/// <param name="CustomerId">0 = no group.</param>
+public sealed record DeviceUpdateRequest(string? Name, int CustomerId);
+/// <inheritdoc cref="DeviceUpdateRequest"/>
 public sealed record EnrollCodeRequest(int CustomerId, string? DeviceName, int? ExpiresHours);
 
-/// <summary>SV-07 / SV-03: customers, devices, enrollment codes. Admin role only.</summary>
+/// <summary>SV-07 / SV-03: groups ("customers"), devices, enrollment codes. Admin role only.</summary>
 public static class AdminOrgEndpoints
 {
     public static void Map(RouteGroupBuilder admin)
@@ -66,34 +68,39 @@ public static class AdminOrgEndpoints
         return Results.Ok(new { c.Id, c.Name });
     }
 
-    private static async Task<IResult> DeleteCustomerAsync(int id, CurrentAdmin me, AppDb db, Audit audit)
+    /// <summary>Its devices and unused enroll codes stay, without a group.</summary>
+    private static async Task<IResult> DeleteCustomerAsync(
+        int id, CurrentAdmin me, AppDb db, Audit audit, Notifier notifier, SessionManager sessions)
     {
         var c = await db.Customers.FindAsync(id);
         if (c is null) return Api.NotFound();
-        if (await db.Devices.AnyAsync(d => d.CustomerId == id)) return Api.Conflict("has_children", "장비가 남아 있어 삭제할 수 없습니다.");
-        db.Customers.Remove(c);
-        if (await SaveOrConflictAsync(db, "has_children", audit, me.Login, "admin.customer.delete", null, () => new { c.Id, c.Name },
-                () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync()) is { } err)
-            return err;
+        var devices = await db.Devices.Where(d => d.CustomerId == id).Select(d => d.Id).ToListAsync();
+        db.Customers.Remove(c); // the foreign keys set CustomerId to null
+        await audit.SaveAuditedAsync(db, me.Login, "admin.customer.delete", null, () => new { c.Id, c.Name, devices = devices.Count },
+            () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync());
+        await sessions.ReauthorizeAsync();
+        foreach (var d in devices) notifier.DeviceMoved(d, Rbac.NoGroup);
         return Results.NoContent();
     }
 
+    private static IResult UnknownGroup => Api.BadRequest("invalid_customer", "그룹을 찾을 수 없습니다. 목록을 새로고침하세요.");
+    private static async Task<bool> GroupExistsAsync(AppDb db, int id) => id == Rbac.NoGroup || await db.Customers.AnyAsync(c => c.Id == id);
+    private static int? ToColumn(int groupId) => groupId == Rbac.NoGroup ? null : groupId;
+
     private static async Task<IResult> UpdateDeviceAsync(
-        Guid id, DeviceUpdateRequest req, CurrentAdmin me, AppDb db, Audit audit, Presence presence, Notifier notifier, SessionManager sessions)
+        Guid id, DeviceUpdateRequest req, CurrentAdmin me, AppDb db, Audit audit, Notifier notifier, SessionManager sessions)
     {
-        if (!Api.IsValidName(req.Name) || (req.Line?.Length ?? 0) > 100) return Api.BadRequest("invalid_name");
+        if (!Api.IsValidName(req.Name)) return Api.BadRequest("invalid_name");
         var d = await db.Devices.FindAsync(id);
         if (d is null) return Api.NotFound();
-        if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
+        if (!await GroupExistsAsync(db, req.CustomerId)) return UnknownGroup;
         d.Name = req.Name!.Trim();
-        d.CustomerId = req.CustomerId;
-        d.Line = req.Line?.Trim() ?? "";
-        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.device.update", id, () => new { d.Name, d.CustomerId, d.Line }) is { } err)
-            return err;
-        presence.UpdatePlacement(id, d.CustomerId);
+        d.CustomerId = ToColumn(req.CustomerId);
+        if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.device.update", id, () => new { d.Name, d.CustomerId }) is { } err)
+            return await GroupExistsAsync(db, req.CustomerId) ? err : UnknownGroup; // the group may have been deleted just now
         await sessions.ReauthorizeAsync();
-        notifier.DeviceChanged(id);
-        return Results.Ok(new { d.Id, d.Name, d.CustomerId, d.Line });
+        notifier.DeviceMoved(id, req.CustomerId);
+        return Results.Ok(new { d.Id, d.Name, req.CustomerId });
     }
 
     private static async Task<IResult> RevokeDeviceAsync(
@@ -134,7 +141,7 @@ public static class AdminOrgEndpoints
         await audit.SaveAuditedAsync(db, me.Login, "admin.device.delete", id, () => new { d.Name });
         await DisconnectAsync(id, presence, sessions, notifier);
         presence.Forget(id);
-        notifier.DeviceRemoved(id, d.CustomerId);
+        notifier.DeviceRemoved(id);
         return Results.NoContent();
     }
 
@@ -154,7 +161,7 @@ public static class AdminOrgEndpoints
     private static async Task<IResult> ListEnrollCodesAsync(AppDb db) =>
         Results.Ok(await db.EnrollCodes.OrderByDescending(e => e.CreatedAt).Select(e => new
         {
-            e.Id, e.CustomerId, customerName = e.Customer!.Name, e.DeviceName,
+            e.Id, customerId = e.CustomerId ?? Rbac.NoGroup, customerName = e.Customer == null ? "" : e.Customer.Name, e.DeviceName,
             e.CreatedAt, e.CreatedBy, e.ExpiresAt, e.UsedAt, e.UsedByDeviceId,
         }).ToListAsync());
 
@@ -163,7 +170,7 @@ public static class AdminOrgEndpoints
         var hours = req.ExpiresHours ?? 24;
         if (hours is < 1 or > 720) return Api.BadRequest("invalid_expiry", "유효 시간은 1~720시간입니다.");
         if (!Api.IsValidName(req.DeviceName)) return Api.BadRequest("invalid_name", "장비 이름을 입력하세요.");
-        if (!await db.Customers.AnyAsync(c => c.Id == req.CustomerId)) return Api.BadRequest("invalid_customer");
+        if (!await GroupExistsAsync(db, req.CustomerId)) return UnknownGroup;
         var name = req.DeviceName!.Trim();
         var now = clock.GetUtcNow();
         // ponytail: checked, not locked: two admins racing for one name both get a code; the second enrollment then fails with name_taken.
@@ -175,7 +182,7 @@ public static class AdminOrgEndpoints
         var code = EnrollCodes.Generate();
         var entity = new EnrollCode
         {
-            CodeHash = Tokens.Hash(EnrollCodes.Normalize(code)), CustomerId = req.CustomerId, DeviceName = name,
+            CodeHash = Tokens.Hash(EnrollCodes.Normalize(code)), CustomerId = ToColumn(req.CustomerId), DeviceName = name,
             CreatedAt = now, CreatedBy = me.Login, ExpiresAt = now.AddHours(hours),
         };
         db.EnrollCodes.Add(entity);

@@ -9,7 +9,6 @@ namespace RemoteHub.Console.ViewModels;
 public sealed partial class AdminViewModel
 {
     public static string[] Roles { get; } = { "User", "Admin" };
-    public static string[] Levels { get; } = { "view", "control" };
 
     public ObservableCollection<UserDto> Users { get; } = new();
     public ObservableCollection<PermissionDto> Permissions { get; } = new();
@@ -20,7 +19,6 @@ public sealed partial class AdminViewModel
     [ObservableProperty] private string _newUserRole = "User";
     [ObservableProperty] private PermissionDto? _selectedPermission;
     [ObservableProperty] private NamedItem? _permTarget;
-    [ObservableProperty] private string _permLevel = "view";
 
     /// <summary>Set from the PasswordBox code-behind.</summary>
     public string NewUserPassword { get; set; } = "";
@@ -31,9 +29,9 @@ public sealed partial class AdminViewModel
 
     private UserDto RequireUser() => SelectedUser ?? throw new ApiException(0, "invalid", "계정을 선택하세요.");
 
-    private const string AdminPermissionText = "Admin 계정은 모든 클라이언트를 제어할 수 있어 권한을 따로 설정하지 않습니다.";
+    private const string AdminPermissionText = "Admin 계정은 모든 그룹을 제어할 수 있어 권한을 따로 설정하지 않습니다.";
 
-    /// <summary>The permission editor works on one User account. An Admin already controls every customer: the server refuses grants for it.</summary>
+    /// <summary>The permission editor works on one User account. An Admin already controls every group: the server refuses grants for it.</summary>
     public bool CanEditPermissions => SelectedUser is { Role: not "Admin" };
     public string PermissionHeader => SelectedUser == null ? "왼쪽 목록에서 계정을 먼저 선택하세요"
         : "선택한 계정: " + SelectedUser.Login + (CanEditPermissions ? "" : "\n" + AdminPermissionText);
@@ -44,7 +42,7 @@ public sealed partial class AdminViewModel
     {
         Permissions.Clear();
         if (u == null) return Task.CompletedTask;
-        PermTarget = Customers.FirstOrDefault();
+        PermTarget ??= NamedItem.NoGroup;
         return Run(async () => Replace(Permissions, await Api.GetAsync<List<PermissionDto>>(UserPath(u, "/permissions"))));
     }
 
@@ -107,10 +105,8 @@ public sealed partial class AdminViewModel
     {
         if (SelectedUser == null) { StatusText = "권한을 부여할 계정을 먼저 선택하세요."; return; }
         if (!CanEditPermissions) { StatusText = AdminPermissionText; return; }
-        if (PermTarget == null) { StatusText = "권한을 부여할 클라이언트를 선택하세요."; return; }
-        var existing = Permissions.FirstOrDefault(p => p.ScopeId == PermTarget.Id);
-        if (existing != null) Permissions.Remove(existing);
-        Permissions.Add(new PermissionDto { Scope = "customer", ScopeId = PermTarget.Id, Level = PermLevel });
+        if (PermTarget == null) { StatusText = "제어 권한을 줄 그룹을 선택하세요."; return; }
+        if (Permissions.All(p => p.ScopeId != PermTarget.Id)) Permissions.Add(new PermissionDto { ScopeId = PermTarget.Id });
     }
 
     [RelayCommand]
@@ -128,15 +124,6 @@ public sealed partial class AdminViewModel
         await Api.SendAsync(HttpMethod.Put, UserPath(u, "/permissions"), body);
     }, "권한을 저장했습니다.");
 
-    /// <summary>Korean label of a scope or <see cref="Levels"/> value (the server keeps the English codes).</summary>
-    public static string Label(string code) => code switch
-    {
-        "customer" => "클라이언트",
-        "control" => "제어",
-        "view" => "보기",
-        _ => code,
-    };
-
     public string DescribeTarget(PermissionDto p) =>
-        Customers.FirstOrDefault(x => x.Id == p.ScopeId)?.Name ?? p.ScopeId.ToString();
+        GroupChoices.FirstOrDefault(x => x.Id == p.ScopeId)?.Name ?? p.ScopeId.ToString();
 }

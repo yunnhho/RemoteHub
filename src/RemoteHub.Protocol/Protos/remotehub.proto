@@ -126,6 +126,7 @@ message DeviceStatus {
   bool hardware_conflict = 6;           // a PC with another hardware id tried to connect as this device (cloned image?)
   bool hardware_id_missing = 7;         // the device has a pinned hardware id but connected without one (check not possible)
   bool removed = 8;                     // an admin deleted the device: drop it from the list (online is false, nothing else is set)
+  optional int32 customer_id = 9;       // group, 0 = none; set only in the first snapshot and when it may have changed: if it differs the console loads the device again
 }
 
 enum SessionKind {

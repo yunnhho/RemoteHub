@@ -150,28 +150,27 @@ public class RbacTests
     public void Admin_AlwaysControl() => Rbac.Resolve(true, [], Customer).Should().Be(AccessLevel.Control);
 
     [Fact]
-    public void NoMatchingGrant_IsNone() =>
-        Rbac.Resolve(false, [new Grant("customer", 2, "control")], Customer).Should().Be(AccessLevel.None);
+    public void NoMatchingGrant_MayStillView() =>
+        Rbac.Resolve(false, [new Grant("customer", 2, "control"), new Grant("customer", Rbac.NoGroup, "control")], Customer).Should().Be(AccessLevel.View);
 
     [Fact]
-    public void HighestMatchingGrantWins() =>
-        Rbac.Resolve(false, [new Grant("customer", Customer, "view"), new Grant("customer", Customer, "control")], Customer)
-            .Should().Be(AccessLevel.Control);
+    public void ControlGrant_CoversItsGroupOnly()
+    {
+        Rbac.Resolve(false, [new Grant("customer", Customer, "control")], Customer).Should().Be(AccessLevel.Control);
+        Rbac.Resolve(false, [new Grant("customer", Customer, "control")], Rbac.NoGroup).Should().Be(AccessLevel.View);
+        Rbac.Resolve(false, [new Grant("customer", Rbac.NoGroup, "control")], Rbac.NoGroup).Should().Be(AccessLevel.Control);
+    }
 
     [Fact]
-    public void CustomerGrant_CoversItsDevices() =>
-        Rbac.Resolve(false, [new Grant("customer", Customer, "view")], Customer).Should().Be(AccessLevel.View);
-
-    [Fact]
-    public void OldSiteGrant_IsIgnored() =>
-        Rbac.Resolve(false, [new Grant("site", Customer, "control")], Customer).Should().Be(AccessLevel.None);
+    public void OldGrants_GiveNoControl() =>
+        Rbac.Resolve(false, [new Grant("site", Customer, "control"), new Grant("customer", Customer, "view")], Customer).Should().Be(AccessLevel.View);
 
     [Theory]
-    [InlineData("customer", 1, "view", true)]
+    [InlineData("customer", 1, "view", false)]
     [InlineData("customer", 1, "control", true)]
-    [InlineData("site", 1, "view", false)]
-    [InlineData("line", 1, "view", false)]
-    [InlineData("customer", 0, "view", false)]
+    [InlineData("site", 1, "control", false)]
+    [InlineData("customer", 0, "control", true)]
+    [InlineData("customer", -1, "control", false)]
     [InlineData("customer", 1, "admin", false)]
     public void IsValidGrant(string scope, int id, string level, bool ok) =>
         Rbac.IsValidGrant(new Grant(scope, id, level)).Should().Be(ok);

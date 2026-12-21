@@ -16,7 +16,6 @@ public sealed partial class DeviceRow : ObservableObject
     public SessionMode OpenMode => CanControl ? SessionMode.Control : SessionMode.View;
 
     [ObservableProperty] private string _name;
-    [ObservableProperty] private string _line;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsConnected)), NotifyPropertyChangedFor(nameof(StatusLabel))] private bool _online;
     [ObservableProperty] private double _cpuPercent;
     [ObservableProperty] private double _memPercent;
@@ -48,7 +47,7 @@ public sealed partial class DeviceRow : ObservableObject
     {
         Id = d.Id; CustomerId = d.CustomerId; CustomerName = d.CustomerName;
         Permission = d.Permission;
-        _name = d.Name; _line = d.Line ?? ""; _online = d.Online; _cpuPercent = d.CpuPercent;
+        _name = d.Name; _online = d.Online; _cpuPercent = d.CpuPercent;
         _memPercent = Percent(d.MemUsedBytes, d.MemTotalBytes);
         _diskUsedPercent = WorstDiskUsed(d.Disks.Select(x => (x.TotalBytes, x.FreeBytes)));
         _loggedInUser = d.LoggedInUser ?? ""; _ipText = string.Join(", ", d.IpAddresses);
@@ -88,7 +87,7 @@ public sealed partial class DeviceRow : ObservableObject
     }
 }
 
-public sealed record TreeSelection(int? CustomerId = null, string? Line = null);
+public sealed record TreeSelection(int CustomerId);
 
 public enum StatusFilter { All, Online, Connected }
 
@@ -98,15 +97,11 @@ public static class DeviceFilter
     {
         if (status == StatusFilter.Online && !r.Online) return false;
         if (status == StatusFilter.Connected && !r.IsConnected) return false;
-        if (sel != null)
-        {
-            if (sel.CustomerId != null && r.CustomerId != sel.CustomerId) return false;
-            if (sel.Line != null && r.Line != sel.Line) return false;
-        }
+        if (sel != null && r.CustomerId != sel.CustomerId) return false;
         if (string.IsNullOrWhiteSpace(search)) return true;
         foreach (var term in search.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
-            var hay = string.Join('\n', r.Name, r.LoggedInUser, r.IpText, r.Os, r.CustomerName, r.Line);
+            var hay = string.Join('\n', r.Name, r.LoggedInUser, r.IpText, r.Os, r.CustomerName);
             if (!hay.Contains(term, StringComparison.OrdinalIgnoreCase)) return false;
         }
         return true;

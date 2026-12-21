@@ -415,11 +415,11 @@ public class SessionLifecycleTests
     public async Task AuditDeviceFilter_TakesNameOrId()
     {
         using var h = new Harness();
-        h.Http.Respond = _ => FakeHandler.Json("[]");
+        h.Http.Respond = r => FakeHandler.Json(r.RequestUri!.AbsolutePath.EndsWith("/count") ? "{}" : "[]");
         var vm = new AdminViewModel(h.Session, h.Dialogs) { AuditDevice = "abc" };
 
         await vm.SearchAuditCommand.ExecuteAsync(null);
-        h.Http.Requests.Single().RequestUri!.Query.Should().Contain("deviceName=abc");
+        h.Http.Requests.Should().HaveCount(2).And.OnlyContain(r => r.RequestUri!.Query.Contains("deviceName=abc"), "the count uses the same filter");
 
         vm.AuditDevice = Guid.Empty.ToString();
         await vm.SearchAuditCommand.ExecuteAsync(null);

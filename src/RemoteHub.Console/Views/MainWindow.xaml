@@ -80,7 +80,7 @@
                 </Style>
             </Menu.ItemContainerStyle>
             <MenuItem Header="보기">
-                <MenuItem Header="클라이언트별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
+                <MenuItem Header="그룹별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
             </MenuItem>
             <MenuItem Header="관리" Visibility="{Binding IsAdmin, Converter={StaticResource B2V}}">
                 <MenuItem Header="관리 창 열기" Command="{Binding OpenAdminCommand}"/>
@@ -101,14 +101,14 @@
         <Border DockPanel.Dock="Top" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="10,8">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="새로고침" Command="{Binding RefreshCommand}"/>
-                <Button DockPanel.Dock="Right" Content="클라이언트별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
+                <Button DockPanel.Dock="Right" Content="그룹별 모니터링" Command="{Binding OpenMonitoringCommand}"/>
                 <!-- Fluent TextBox fills the box; icon and placeholder sit on top of it -->
                 <Grid DockPanel.Dock="Left" Width="320" Margin="0,0,10,0">
                     <TextBox x:Name="Search" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="32,5,8,6" VerticalContentAlignment="Center"
-                             ToolTip="ID, 사용자, IP, OS, 클라이언트, 라인" AutomationProperties.Name="검색"/>
+                             ToolTip="ID, 사용자, IP, OS, 그룹" AutomationProperties.Name="검색"/>
                     <Path Width="14" Height="14" Stretch="Uniform" Stroke="{StaticResource Muted}" StrokeThickness="1.6" Margin="12,0,0,0" IsHitTestVisible="False"
                           Data="M11,4 A7,7 0 1 1 10.99,4 Z M16,16 L20.5,20.5" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                    <TextBlock Text="ID, IP, 클라이언트, 라인으로 검색" Foreground="#94A3B8" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <TextBlock Text="ID, IP, 그룹으로 검색" Foreground="#94A3B8" Margin="34,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -142,7 +142,7 @@
                 <ColumnDefinition Width="300" MinWidth="300" MaxWidth="300"/>
             </Grid.ColumnDefinitions>
 
-            <!-- customer / line tree with device counts -->
+            <!-- group tree with device counts -->
             <TreeView x:Name="Tree" ItemsSource="{Binding TreeRoots}" SelectedItemChanged="OnTreeSelectionChanged" BorderThickness="0" Padding="4,6"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <TreeView.Resources>
@@ -195,7 +195,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="클라이언트" Binding="{Binding CustomerName}" Width="140"/>
+                    <DataGridTextColumn Header="그룹" Binding="{Binding CustomerName}" Width="140"/>
                     <DataGridTextColumn Header="IP" Binding="{Binding IpText}" Width="130"/>
                     <DataGridTemplateColumn Header="CPU" SortMemberPath="CpuPercent" Width="100">
                         <DataGridTemplateColumn.CellTemplate>

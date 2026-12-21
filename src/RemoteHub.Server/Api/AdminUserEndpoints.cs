@@ -12,7 +12,7 @@ public sealed record UpdateUserRequest(string? Role, bool Disabled);
 public sealed record ResetPasswordRequest(string? NewPassword);
 public sealed record PermissionDto(string Scope, int ScopeId, string Level);
 
-/// <summary>SV-07 / SV-02: admin accounts and their customer permissions. Admin role only.</summary>
+/// <summary>SV-07 / SV-02: admin accounts and the groups they may control. Admin role only.</summary>
 public static partial class AdminUserEndpoints
 {
     [GeneratedRegex("^[A-Za-z0-9._@-]{2,100}$")]
@@ -102,10 +102,10 @@ public static partial class AdminUserEndpoints
         if (req is null || req.Count > 1000) return Api.BadRequest("invalid_request");
         var u = await db.AdminUsers.Include(x => x.Permissions).FirstOrDefaultAsync(x => x.Id == id);
         if (u is null) return Api.NotFound();
-        if (u.Role == Roles.Admin) return Api.Conflict("admin_has_all", "Admin 계정은 모든 클라이언트를 제어할 수 있어 권한을 따로 설정할 수 없습니다.");
+        if (u.Role == Roles.Admin) return Api.Conflict("admin_has_all", "Admin 계정은 모든 그룹을 제어할 수 있어 권한을 따로 설정할 수 없습니다.");
         var grants = req.Select(p => new Grant(p.Scope, p.ScopeId, p.Level)).Distinct().ToList();
         if (!grants.All(Rbac.IsValidGrant)) return Api.BadRequest("invalid_permission");
-        var customerIds = grants.Select(g => g.ScopeId).Distinct().ToList();
+        var customerIds = grants.Select(g => g.ScopeId).Where(i => i != Rbac.NoGroup).Distinct().ToList();
         if (await db.Customers.CountAsync(c => customerIds.Contains(c.Id)) != customerIds.Count)
             return Api.BadRequest("invalid_scope_id");
 

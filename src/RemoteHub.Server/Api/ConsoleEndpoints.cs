@@ -10,13 +10,13 @@ namespace RemoteHub.Server.Api;
 public sealed record DiskDto(string Name, ulong TotalBytes, ulong FreeBytes);
 public sealed record MonitorDto(int Index, string Name, int X, int Y, int Width, int Height, bool Primary);
 public sealed record DeviceDto(
-    Guid Id, string Name, int CustomerId, string CustomerName, string Line, string Os,
+    Guid Id, string Name, int CustomerId, string CustomerName, string Os,
     string AgentVersion, bool Online, DateTimeOffset? LastSeen, double CpuPercent, ulong MemTotalBytes, ulong MemUsedBytes,
     IReadOnlyList<DiskDto> Disks, string LoggedInUser, IReadOnlyList<string> IpAddresses, IReadOnlyList<MonitorDto> Monitors,
     IReadOnlyList<string> ActiveSessions, bool Revoked, string Permission, bool HardwareConflict = false, bool HardwareIdMissing = false);
-public sealed record CustomerNode(int Id, string Name, IReadOnlyList<string> Lines);
+public sealed record CustomerNode(int Id, string Name);
 
-/// <summary>Console read APIs (CO-01). Everything is filtered by RBAC: no access = not listed.</summary>
+/// <summary>Console read APIs (CO-01). Every account sees every device; <c>permission</c> tells whether it may control it.</summary>
 public static class ConsoleEndpoints
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -28,9 +28,10 @@ public static class ConsoleEndpoints
             login = me.Login, role = me.Role,
             permissions = me.Grants.Select(g => new { scope = g.Scope, scopeId = g.ScopeId, level = g.Level }),
         }));
-        api.MapGet("/tree", TreeAsync);
+        api.MapGet("/tree", async (AppDb db) =>
+            Results.Ok(await db.Customers.OrderBy(c => c.Name).Select(c => new CustomerNode(c.Id, c.Name)).ToListAsync()));
         api.MapGet("/devices", async (CurrentAdmin me, AppDb db, Presence presence) =>
-            Results.Ok((await LoadDevicesAsync(db, null)).Select(d => ToDto(d, me, presence)).OfType<DeviceDto>()));
+            Results.Ok((await LoadDevicesAsync(db, null)).Select(d => ToDto(d, me, presence))));
         api.MapGet("/devices/{id:guid}", async (Guid id, CurrentAdmin me, AppDb db, Presence presence) =>
             (await LoadDevicesAsync(db, id)).Select(d => ToDto(d, me, presence)).FirstOrDefault() is { } dto
                 ? Results.Ok(dto) : Api.NotFound());
@@ -40,23 +41,9 @@ public static class ConsoleEndpoints
         db.Devices.AsNoTracking().Include(d => d.Customer)
             .Where(d => id == null || d.Id == id).OrderBy(d => d.Name).ToListAsync();
 
-    private static async Task<IResult> TreeAsync(CurrentAdmin me, AppDb db)
+    private static DeviceDto ToDto(Device d, CurrentAdmin me, Presence presence)
     {
-        var customers = await db.Customers.AsNoTracking().OrderBy(c => c.Name).ToListAsync();
-        var lines = (await db.Devices.AsNoTracking().Where(d => d.Line != "").Select(d => new { d.CustomerId, d.Line }).Distinct().ToListAsync())
-            .ToLookup(x => x.CustomerId, x => x.Line);
-        var tree = customers
-            .Where(c => me.LevelFor(c.Id) != AccessLevel.None)
-            .Select(c => new CustomerNode(c.Id, c.Name, lines[c.Id].Order().ToList()))
-            .ToList();
-        return Results.Ok(tree);
-    }
-
-    /// <summary>Null when the admin has no access to the device.</summary>
-    public static DeviceDto? ToDto(Device d, CurrentAdmin me, Presence presence)
-    {
-        var level = me.LevelFor(d.CustomerId);
-        if (level == AccessLevel.None) return null;
+        var groupId = d.CustomerId ?? Rbac.NoGroup;
         var state = presence.Get(d.Id);
         Heartbeat? hb = null;
         var online = false;
@@ -78,12 +65,12 @@ public static class ConsoleEndpoints
         }
         var monitors = hb is { Monitors.Count: > 0 } ? hb.Monitors.Select(ToMonitor).ToList() : ParseMonitors(d.MonitorsJson);
         return new DeviceDto(
-            d.Id, d.Name, d.CustomerId, d.Customer?.Name ?? "", d.Line,
+            d.Id, d.Name, groupId, d.Customer?.Name ?? "",
             string.IsNullOrEmpty(hb?.Os) ? d.Os : hb.Os,
             string.IsNullOrEmpty(hb?.AgentVersion) ? d.AgentVersion : hb.AgentVersion,
             online, lastSeen, hb?.CpuPercent ?? 0, hb?.MemTotalBytes ?? 0, hb?.MemUsedBytes ?? 0,
             hb?.Disks.Select(x => new DiskDto(x.Name, x.TotalBytes, x.FreeBytes)).ToList() ?? [],
-            hb?.LoggedInUser ?? "", hb?.IpAddresses.ToList() ?? [], monitors, sessions, d.Revoked, Rbac.ToWire(level), conflict, idMissing);
+            hb?.LoggedInUser ?? "", hb?.IpAddresses.ToList() ?? [], monitors, sessions, d.Revoked, Rbac.ToWire(me.LevelFor(groupId)), conflict, idMissing);
     }
 
     public static MonitorDto ToMonitor(MonitorInfo m) => new(m.Index, m.Name, m.X, m.Y, m.Width, m.Height, m.Primary);

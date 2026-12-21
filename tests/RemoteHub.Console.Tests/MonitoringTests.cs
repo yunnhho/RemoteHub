@@ -9,10 +9,10 @@ namespace RemoteHub.Console.Tests;
 
 public sealed class MonitoringTests
 {
-    private static DeviceRow Dev(string id, int customer, string line, string name, bool online = true, int primary = 0) =>
+    private static DeviceRow Dev(string id, int customer, string name, bool online = true, int primary = 0) =>
         new(new DeviceDto
         {
-            Id = id, Name = name, CustomerId = customer, CustomerName = "고객 " + customer, Line = line,
+            Id = id, Name = name, CustomerId = customer, CustomerName = customer == 0 ? "" : "고객 " + customer,
             Online = online, Permission = "view",
             Monitors = [new MonitorDto { Index = 0, Primary = primary == 0 }, new MonitorDto { Index = 1, Primary = primary == 1 }],
         });
@@ -20,9 +20,9 @@ public sealed class MonitoringTests
     private static List<DeviceRow> Fleet()
     {
         var list = new List<DeviceRow>();
-        for (int i = 19; i >= 0; i--) list.Add(Dev($"a{i:00}", 1, "L1", $"PC-{i:00}", online: i != 5));
-        list.Add(Dev("b1", 2, "L1", "B-PC1"));
-        list.Add(Dev("b2", 2, "L1", "B-PC2", primary: 1));
+        for (int i = 19; i >= 0; i--) list.Add(Dev($"a{i:00}", 1, $"PC-{i:00}", online: i != 5));
+        list.Add(Dev("b1", 2, "B-PC1"));
+        list.Add(Dev("b2", 2, "B-PC2", primary: 1));
         return list;
     }
 
@@ -59,7 +59,7 @@ public sealed class MonitoringTests
     };
 
     [Fact]
-    public async Task Opens_on_all_customers_and_pages_hold_nine_sorted_by_line_name()
+    public async Task Opens_on_all_customers_and_pages_hold_nine_sorted_by_name()
     {
         var (h, _, vm) = await MakeAsync();
         using var _h = h;
@@ -86,7 +86,7 @@ public sealed class MonitoringTests
         vm.PageCount.Should().Be(1);
         vm.Tiles.Should().HaveCount(2);
 
-        vm.SelectedCustomer = vm.Customers[0];                       // 전체: 22 PCs, customer then line/name
+        vm.SelectedCustomer = vm.Customers[0];                       // 전체: 22 PCs, group then name
         vm.PageCount.Should().Be(3);
         vm.NextPageCommand.Execute(null);
         vm.NextPageCommand.Execute(null);
@@ -199,7 +199,7 @@ public sealed class MonitoringTests
         using var _h = h;
         using var _vm = vm;
 
-        devices.Add(Dev("a000", 1, "L1", "PC-0"));            // sorts first on page 1
+        devices.Add(Dev("a000", 1, "PC-0"));            // sorts first on page 1
         vm.Tiles[0].Device.Id.Should().Be("a000");
         await Task.Delay(100);
         RequestedIds(h).Should().HaveCount(8, "list changes do not fetch by themselves");
@@ -208,9 +208,17 @@ public sealed class MonitoringTests
         await Harness.WaitUntil(() => RequestedIds(h).Count == 10);
         RequestedIds(h).Skip(8).Should().BeEquivalentTo(new[] { "a000", "a05" });
 
-        devices.Add(Dev("c1", 3, "L1", "C-PC1"));
+        devices.Add(Dev("c1", 3, "C-PC1"));
         vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2", "고객 3");
         vm.SelectedCustomer.Should().Be(MonitoringViewModel.All);
+
+        devices.Add(Dev("n1", 0, "A-PC"));
+        vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2", "고객 3", "그룹 없음");
+        vm.SelectedCustomer = vm.Customers[4];
+        vm.Tiles.Select(t => t.Device.Id).Should().Equal("n1");
+        devices[devices.Count - 1] = Dev("n1", 3, "A-PC"); // got a group
+        vm.SelectedCustomer.Should().Be(MonitoringViewModel.All, "nothing is without a group any more");
+        vm.Customers.Select(c => c.Name).Should().Equal("전체", "고객 1", "고객 2", "고객 3");
     }
 
     [Fact]

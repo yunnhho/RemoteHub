@@ -4,6 +4,7 @@ using System.Collections.Specialized;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using RemoteHub.Console.Logic;
+using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 using RemoteHub.Protocol;
 
@@ -34,8 +35,8 @@ public sealed partial class MonitoringTile : ObservableObject
 public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
 {
     public const int PageSize = 9;
-    /// <summary>First entry of the customer list: every PC of every customer. Real customer ids start at 1.</summary>
-    public static readonly CustomerItem All = new(0, "전체");
+    /// <summary>First entry of the group list: every PC. Real group ids start at 1, 0 = PCs without a group.</summary>
+    public static readonly CustomerItem All = new(-1, "전체");
     public const int ThumbnailWidth = 640;
     public static IReadOnlyList<int> RefreshChoices { get; } = [10, 30, 60];
     public static IReadOnlyList<int> RotateChoices { get; } = [15, 30, 60];
@@ -92,8 +93,8 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
         if (restore != null && SelectedCustomer?.Id != restore.Id) SelectedCustomer = restore; // back after a Clear
         else
         {
-            var deleted = e.Action == NotifyCollectionChangedAction.Remove;
-            if (deleted && restore == null) SelectedCustomer = All; // its last PC was deleted
+            var deleted = e.Action is NotifyCollectionChangedAction.Remove or NotifyCollectionChangedAction.Replace;
+            if (deleted && restore == null) SelectedCustomer = All; // its last PC was deleted or moved to another group
             LayOut(deleted);
         }
     }
@@ -101,8 +102,8 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
     /// <summary>In-place update: clearing would make the ComboBox write null back and reset the page.</summary>
     private void SyncCustomers()
     {
-        var wanted = _devices.GroupBy(d => d.CustomerId).Select(g => new CustomerItem(g.Key, g.First().CustomerName))
-            .OrderBy(c => c.Name, StringComparer.CurrentCulture).Prepend(All).ToList();
+        var wanted = _devices.GroupBy(d => d.CustomerId).Select(g => new CustomerItem(g.Key, g.Key == NamedItem.NoGroup.Id ? NamedItem.NoGroupName : g.First().CustomerName))
+            .OrderBy(c => c.Id == NamedItem.NoGroup.Id).ThenBy(c => c.Name, StringComparer.CurrentCulture).Prepend(All).ToList();
         for (int i = Customers.Count - 1; i >= 0; i--)
             if (!wanted.Contains(Customers[i])) Customers.RemoveAt(i);
         for (int i = 0; i < wanted.Count; i++)
@@ -124,8 +125,7 @@ public sealed partial class MonitoringViewModel : ObservableObject, IDisposable
     private void LayOut(bool deleted = false)
     {
         _customerDevices = _devices.Where(d => _customerId == All.Id || d.CustomerId == _customerId)
-            .OrderBy(d => d.CustomerName, StringComparer.CurrentCulture)
-            .ThenBy(d => d.Line, StringComparer.CurrentCulture)
+            .OrderBy(d => d.CustomerId == NamedItem.NoGroup.Id).ThenBy(d => d.CustomerName, StringComparer.CurrentCulture)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture).ToList();
         if (_customerDevices.Count == 0 && _devices.Count == 0 && !deleted) return; // mid-reload: keep what is shown
         PageCount = Math.Max(1, (_customerDevices.Count + PageSize - 1) / PageSize);

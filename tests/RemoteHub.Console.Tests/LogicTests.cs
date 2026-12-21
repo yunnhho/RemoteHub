@@ -443,7 +443,7 @@ public class DeviceRowTests
         var d = new DeviceDto
         {
             Id = "1", Name = "PC-A", CustomerId = 1, CustomerName = "ACME",
-            Line = "L1", Online = false, Permission = "control", Os = "Win10", LoggedInUser = "kim",
+            Online = false, Permission = "control", Os = "Win10", LoggedInUser = "kim",
             IpAddresses = { "10.0.0.5" },
             Disks = { new DiskDto { Name = "C:\\", TotalBytes = 100, FreeBytes = 25 }, new DiskDto { Name = "D:\\", TotalBytes = 100, FreeBytes = 90 } },
             MemTotalBytes = 200, MemUsedBytes = 50,
@@ -523,9 +523,9 @@ public class DeviceRowTests
         DeviceFilter.Matches(r, "kim 10.0", StatusFilter.All, null).Should().BeTrue();
         DeviceFilter.Matches(r, "nomatch", StatusFilter.All, null).Should().BeFalse();
         DeviceFilter.Matches(Row(), null, StatusFilter.Online, null).Should().BeFalse();
-        DeviceFilter.Matches(r, null, StatusFilter.Online, new TreeSelection(1, "L1")).Should().BeTrue();
+        DeviceFilter.Matches(r, null, StatusFilter.Online, new TreeSelection(1)).Should().BeTrue();
         DeviceFilter.Matches(r, null, StatusFilter.All, new TreeSelection(2)).Should().BeFalse();
-        DeviceFilter.Matches(r, null, StatusFilter.All, new TreeSelection(1, "L9")).Should().BeFalse();
+        DeviceFilter.Matches(Row(d => d.CustomerId = 0), null, StatusFilter.All, new TreeSelection(0)).Should().BeTrue();
 
         DeviceFilter.Matches(r, null, StatusFilter.Connected, null).Should().BeFalse();
         r.StatusLabel.Should().Contain("온라인");

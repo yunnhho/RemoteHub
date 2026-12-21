@@ -62,14 +62,13 @@ public class AgentTests(ServerFixture f)
     }
 
     [Fact]
-    public async Task Heartbeat_MakesDeviceOnline_AndVisibleToPermittedUsersOnly()
+    public async Task Heartbeat_MakesDeviceOnline_AndVisibleToEveryAccount()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
         var customerId = await f.CreateCustomerAsync();
-        var otherCustomer = await f.CreateCustomerAsync();
-        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId, line: "Line A");
-        var viewer = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "view"));
-        var outsider = await f.CreateUserAsync(Roles.User, new Grant("customer", otherCustomer, "control"));
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, customerId);
+        var viewer = await f.CreateUserAsync(Roles.User);
+        var controller = await f.CreateUserAsync(Roles.User, new Grant("customer", customerId, "control"));
 
         await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
         var config = (await agent.ExpectAsync(MsgType.AgentConfig)).Unpack(AgentConfig.Parser);
@@ -84,23 +83,19 @@ public class AgentTests(ServerFixture f)
         var dto = devices!.Single(d => d.GetProperty("id").GetGuid() == deviceId);
         dto.GetProperty("online").GetBoolean().Should().BeTrue();
         dto.GetProperty("permission").GetString().Should().Be("view");
-        dto.GetProperty("line").GetString().Should().Be("Line A");
+        dto.TryGetProperty("line", out _).Should().BeFalse();
         dto.GetProperty("monitors").GetArrayLength().Should().Be(1);
         dto.GetProperty("disks")[0].GetProperty("freeBytes").GetUInt64().Should().Be(50);
         (await f.Client(viewer.Token).GetAsync($"/api/devices/{deviceId}")).StatusCode.Should().Be(HttpStatusCode.OK);
 
-        (await f.Client(outsider.Token).GetFromJsonAsync<List<JsonElement>>("/api/devices"))!
-            .Should().NotContain(d => d.GetProperty("id").GetGuid() == deviceId);
-        (await f.Client(outsider.Token).GetAsync($"/api/devices/{deviceId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await f.Client(controller.Token).GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}"))
+            .GetProperty("permission").GetString().Should().Be("control");
 
         var tree = await f.Client(viewer.Token).GetFromJsonAsync<List<JsonElement>>("/api/tree");
-        var node = tree!.Single(c => c.GetProperty("id").GetInt32() == customerId);
-        node.GetProperty("lines")[0].GetString().Should().Be("Line A");
-        (await f.Client(outsider.Token).GetFromJsonAsync<List<JsonElement>>("/api/tree"))!
-            .Should().NotContain(c => c.GetProperty("id").GetInt32() == customerId);
+        tree!.Should().ContainSingle(c => c.GetProperty("id").GetInt32() == customerId);
 
-        var me = await f.Client(viewer.Token).GetFromJsonAsync<JsonElement>("/api/me");
-        me.GetProperty("permissions")[0].GetProperty("level").GetString().Should().Be("view");
+        var me = await f.Client(controller.Token).GetFromJsonAsync<JsonElement>("/api/me");
+        me.GetProperty("permissions")[0].GetProperty("level").GetString().Should().Be("control");
 
         // last_seen + heartbeat facts are flushed to the DB.
         await f.Services.GetServices<IHostedService>().OfType<Housekeeping>().Single().FlushLastSeenAsync();
@@ -194,8 +189,8 @@ public class AgentTests(ServerFixture f)
         var (deviceId, _) = await f.EnrollDeviceAsync(admin.Token, customerId);
         var press = ServerFixture.UniqueName("Press");
         var client = f.Client(admin.Token);
-        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = press, customerId = customer2, line = "L2" })).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = press, customerId = 999999, line = "" })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = press, customerId = customer2 })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = press, customerId = 999999 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await client.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name = "", customerId = customer2 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await client.PutAsJsonAsync($"/api/admin/devices/{Guid.NewGuid()}", new { name = "x", customerId = customer2 })).StatusCode.Should().Be(HttpStatusCode.NotFound);
         var dto = await client.GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}");
@@ -278,6 +273,11 @@ public class AgentTests(ServerFixture f)
         await agent.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = start.SessionId, Reason = "helper_failed" });
         (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
         await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 0 });
+
+        // Only the newest upload can still be changed.
+        var newer = version[..^1] + "1";
+        (await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(newer, [1], ServerFixture.SignRelease(newer, [1]), "0"))).StatusCode.Should().Be(HttpStatusCode.Created);
+        (await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 50 })).StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
 
     [Fact]
@@ -291,7 +291,7 @@ public class AgentTests(ServerFixture f)
         await agent.SendAsync(MsgType.Heartbeat, Beat("2.5.0"));
         var presence = f.Get<Presence>();
         var ghost = Guid.NewGuid(); // in memory, but its row is gone (deleted between heartbeat and flush)
-        presence.Connect(ghost, customerId, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+        presence.Connect(ghost, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
         presence.Heartbeat(ghost, Beat("9.9.9"));
         for (var i = 0; i < 50 && presence.Get(deviceId)?.LastHeartbeat?.AgentVersion != "2.5.0"; i++) await Task.Delay(20);
 

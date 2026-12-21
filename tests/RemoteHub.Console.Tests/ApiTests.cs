@@ -157,11 +157,11 @@ public class ApiClientTests
     {
         var (c, h) = Make();
         h.Respond = r => r.RequestUri!.AbsolutePath == "/api/tree"
-            ? FakeHandler.Json("""[{"id":1,"name":"ACME","lines":["L1","L2"]}]""")
+            ? FakeHandler.Json("""[{"id":1,"name":"ACME"}]""")
             : FakeHandler.Json("""[{"id":"7","name":"PC","online":true,"permission":"control","disks":[{"name":"C:\\","totalBytes":10,"freeBytes":5}],"lastSeen":"2026-01-01T00:00:00Z"}]""");
         var tree = await c.GetTreeAsync();
         tree[0].Id.Should().Be(1);
-        tree[0].Lines.Should().Equal("L1", "L2");
+        tree[0].Name.Should().Be("ACME");
         var dev = (await c.GetDevicesAsync()).Single();
         dev.Id.Should().Be("7");
         dev.Disks.Single().FreeBytes.Should().Be(5);

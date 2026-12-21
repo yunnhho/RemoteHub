@@ -16,30 +16,21 @@ public static class Rbac
     public const string ScopeCustomer = "customer";
     public const string LevelControl = "control";
     public const string LevelView = "view";
+    /// <summary>Scope id of the devices without a group (their CustomerId is null in the database).</summary>
+    public const int NoGroup = 0;
 
-    /// <summary>Admin → control. Otherwise the highest grant on the device's customer; none → no access.</summary>
+    /// <summary>
+    /// Every account may view every device (user decision 2026-12-21). Control needs the Admin role or a control grant on the
+    /// device's group ("customer" in code and database), or on <see cref="NoGroup"/> for a device without one.
+    /// </summary>
     public static AccessLevel Resolve(bool isAdmin, IEnumerable<Grant> grants, int customerId)
     {
-        if (isAdmin) return AccessLevel.Control;
-        var best = AccessLevel.None;
-        foreach (var g in grants)
-        {
-            if (g.Scope != ScopeCustomer || g.ScopeId != customerId) continue;
-            var level = ParseLevel(g.Level);
-            if (level > best) best = level;
-        }
-        return best;
+        var control = isAdmin || grants.Any(g => g.Scope == ScopeCustomer && g.ScopeId == customerId && g.Level == LevelControl);
+        return control ? AccessLevel.Control : AccessLevel.View;
     }
-
-    public static AccessLevel ParseLevel(string? level) => level switch
-    {
-        LevelControl => AccessLevel.Control,
-        LevelView => AccessLevel.View,
-        _ => AccessLevel.None,
-    };
 
     public static string ToWire(AccessLevel level) => level == AccessLevel.Control ? LevelControl : LevelView;
 
     public static bool IsValidGrant(Grant g) =>
-        g.Scope == ScopeCustomer && g.Level is LevelControl or LevelView && g.ScopeId > 0;
+        g.Scope == ScopeCustomer && g.Level == LevelControl && g.ScopeId >= NoGroup;
 }
