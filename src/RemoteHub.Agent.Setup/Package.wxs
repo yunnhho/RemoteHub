@@ -4,7 +4,8 @@
            InstallerVersion="500">
     <SummaryInformation Description="RemoteHub Agent" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-    <MajorUpgrade DowngradeErrorMessage="더 최신 버전의 RemoteHub Agent가 이미 설치되어 있습니다." />
+    <!-- afterInstallInitialize: in one transaction, so a failed upgrade puts the old version back. The default leaves the PC without an agent. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="더 최신 버전의 RemoteHub Agent가 이미 설치되어 있습니다." />
     <!-- logo in Apps & features -->
     <Icon Id="RemoteHub.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\assets\logo\remotehub.ico" />
     <Property Id="ARPPRODUCTICON" Value="RemoteHub.ico" />

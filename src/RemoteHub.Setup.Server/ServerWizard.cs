@@ -111,7 +111,7 @@ namespace RemoteHub.Setup.Server
         private void ShowDone(string title, ServerResult r, string message)
         {
             var host = Input(_host, false);
-            ShowPage(title, "배포 파일 저장...", () => SaveFiles(host.Text.Trim(), r.CertPin), TextLine(message),
+            ShowPage(title, "배포 파일 저장...", () => SaveFiles(host.Text.Trim(), r.CertPin), TextLine(message), r.Warning == null ? TextLine("매일 새벽 2시에 자동으로 백업합니다. (기본 폴더 D:\\RH_Backup)") : ErrorLine(r.Warning),
                 TextLine("다른 PC에 필요한 파일 2개를 저장하세요.\n· setup.json: Agent 설치 폴더에 넣어 현장에 배포\n· console.json: 관리자 PC의 %APPDATA%\\RemoteHub 폴더에 복사"),
                 TextLine("파일에 적을 서버 주소"), host, TextLine("인증서 지문: " + r.CertPin));
         }

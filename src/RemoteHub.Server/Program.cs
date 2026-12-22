@@ -47,6 +47,8 @@ builder.Services.AddSingleton<UserKicker>();
 builder.Services.AddScoped<ConsoleSocket>();
 builder.Services.AddHostedService<BootstrapService>(); // first: the others expect a migrated database
 builder.Services.AddHostedService<Housekeeping>();
+builder.Services.AddSingleton<Backups>();
+builder.Services.AddHostedService<BackupService>();
 
 var loginLimit = config.GetValue("RemoteHub:LoginRateLimitPerMinute", 10);
 builder.Services.AddRateLimiter(o =>
@@ -55,6 +57,9 @@ builder.Services.AddRateLimiter(o =>
     o.AddPolicy(AuthEndpoints.RateLimitPolicy, ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = loginLimit, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    o.AddPolicy(HealthEndpoint.RateLimitPolicy, ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 
 var app = builder.Build();
@@ -103,6 +108,7 @@ var admin = console.MapGroup("/admin").RequireAdminRole();
 AdminOrgEndpoints.Map(admin);
 AdminUserEndpoints.Map(admin);
 AdminSystemEndpoints.Map(admin);
+HealthEndpoint.Map(app);
 
 app.Map("/ws/agent", AgentSocket.HandleAsync);
 app.Map("/ws/console", ConsoleSocket.HandleAsync);

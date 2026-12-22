@@ -205,6 +205,18 @@
                             <Button Style="{StaticResource FormButton}" Grid.Row="4" Grid.Column="1" HorizontalAlignment="Left" Content="업로드" Command="{Binding UploadReleaseCommand}"/>
                         </Grid>
                     </GroupBox>
+                    <DockPanel DockPanel.Dock="Bottom" Height="190">
+                        <TextBlock DockPanel.Dock="Top" FontWeight="Bold" Margin="0,4"
+                                   Text="{Binding SelectedRelease.Version, StringFormat={}{0} 버전으로 아직 업데이트되지 않은 PC, FallbackValue=아직 업데이트되지 않은 PC}"/>
+                        <DataGrid ItemsSource="{Binding SelectedRelease.Rollout.Pending}" AutoGenerateColumns="False" IsReadOnly="True" AutomationProperties.Name="업데이트되지 않은 PC">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="PC" Binding="{Binding Name}" Width="200"/>
+                                <DataGridTextColumn Header="그룹" Binding="{Binding Group}" Width="160"/>
+                                <DataGridTextColumn Header="현재 버전" Binding="{Binding Version}" Width="90"/>
+                                <DataGridTextColumn Header="상태" Binding="{Binding Reason}" Width="*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
                     <DataGrid Margin="0,4" ItemsSource="{Binding Releases}" SelectedItem="{Binding SelectedRelease}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="버전" Binding="{Binding Version}" Width="140"/>
@@ -225,6 +237,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="배포 현황" Binding="{Binding Rollout.Text}" Width="130"/>
                             <DataGridTextColumn Header="등록일" Binding="{Binding CreatedAt.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>

@@ -233,7 +233,7 @@ namespace RemoteHub.Agent.Service.Tests
                 Assert.False(Directory.Exists(folder)); // released and cleaned up
 
                 u.SignatureB64 = Sign(Encoding.ASCII.GetBytes("other"));
-                Assert.Null(await updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None));
+                await Assert.ThrowsAsync<InvalidDataException>(() => updater.DownloadAndVerifyAsync(u, settings, "devtok", CancellationToken.None));
                 Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(_dir.Path, "updates")));
 
                 u.Version = "0.0.1";

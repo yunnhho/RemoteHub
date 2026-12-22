@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Net.Http.Headers;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using RemoteHub.Console.Logic;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 
@@ -142,7 +143,15 @@ public sealed partial class AdminViewModel
             r.IsLatest = releases.All(x => x.Id <= r.Id);
             r.TargetText = r.Target.Describe(GroupChoices);
         }
+        var selected = SelectedRelease?.Id;
         Replace(Releases, releases);
+        SelectedRelease = Releases.FirstOrDefault(r => r.Id == selected) ?? Releases.FirstOrDefault(r => r.IsLatest);
+        ShowRollouts();
+    }
+
+    private void ShowRollouts()
+    {
+        foreach (var r in Releases) r.Rollout = RolloutStatus.Of(r, Devices);
     }
 
     [RelayCommand]

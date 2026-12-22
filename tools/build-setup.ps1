@@ -60,6 +60,7 @@ if (-not $WithoutPrereqs) {
     Copy-MicrosoftInstaller 'ndp48-x86-x64-allos-enu.exe' "$agentOut\payload"
 }
 Publish-Setup 'RemoteHub.Setup.Server' $serverOut
+Copy-Item "$PSScriptRoot\restore-server.ps1", "$PSScriptRoot\monitor-server.ps1" $serverOut
 Publish-Setup 'RemoteHub.Setup.Agent' $agentOut
 Write-Output "SERVER : $serverOut"
 Write-Output "AGENT  : $agentOut (add setup.json from the server setup before shipping)"

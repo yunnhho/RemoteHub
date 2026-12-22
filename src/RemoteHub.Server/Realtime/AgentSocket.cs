@@ -72,7 +72,7 @@ public static class AgentSocket
         {
             await conn.SendAsync(Channel.Control, MsgType.AgentConfig, await push.BuildConfigAsync(), ct: ctx.RequestAborted);
             notifier.DeviceChanged(id);
-            await ReceiveLoopAsync(ctx, conn, id, presence, notifier, push, sessions, log);
+            await ReceiveLoopAsync(ctx, conn, device, presence, notifier, push, sessions, audit, log);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
         {
@@ -85,9 +85,23 @@ public static class AgentSocket
         }
     }
 
-    private static async Task ReceiveLoopAsync(
-        HttpContext ctx, WsConn conn, Guid id, Presence presence, Notifier notifier, AgentPush push, SessionManager sessions, ILogger log)
+    /// <summary>One row per failed try: the agent repeats its last failure in every heartbeat, also to a restarted server.</summary>
+    private static async Task AuditUpdateFailureAsync(Audit audit, Presence presence, Device device, UpdateFailure f)
     {
+        if (presence.Get(device.Id) is not { } state || !presence.ShouldAuditUpdateFailure(state, f.AtUnixMs)) return;
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(Math.Clamp(f.AtUnixMs, 0, DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()));
+        if (await audit.ExistsAsync(device.Id, "device.update_failed", $"\"at\":{f.AtUnixMs},")
+            || await audit.TryWriteAsync("agent:" + device.Name, "device.update_failed", device.Id,
+                new { at = f.AtUnixMs, time = at, version = Clip(f.Version, 50), stage = Clip(f.Stage, 20), f.Code, f.Attempts, f.GaveUp }))
+            lock (state) state.AuditedUpdateFailure = f.AtUnixMs;
+    }
+
+    private static string Clip(string s, int max) => s.Length > max ? s[..max] : s;
+
+    private static async Task ReceiveLoopAsync(
+        HttpContext ctx, WsConn conn, Device device, Presence presence, Notifier notifier, AgentPush push, SessionManager sessions, Audit audit, ILogger log)
+    {
+        var id = device.Id;
         var updateOffered = false;
         while (await conn.ReceiveAsync(ctx.RequestAborted) is { } bytes)
         {
@@ -98,13 +112,15 @@ public static class AgentSocket
                 switch (env.Type)
                 {
                     case MsgType.Heartbeat:
-                        var pushNow = presence.Heartbeat(id, env.Unpack(Heartbeat.Parser));
+                        var heartbeat = env.Unpack(Heartbeat.Parser);
+                        var pushNow = presence.Heartbeat(id, heartbeat);
                         if (!updateOffered && presence.Get(id) is { } state)
                         {
                             updateOffered = true;
                             await push.OfferLatestAsync(state);
                         }
                         if (pushNow) notifier.DeviceChanged(id);
+                        if (heartbeat.UpdateFailure is { } failure) await AuditUpdateFailureAsync(audit, presence, device, failure);
                         break;
                     case MsgType.SessionEnd:
                         var end = env.Unpack(SessionEnd.Parser);

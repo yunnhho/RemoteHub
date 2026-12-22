@@ -145,8 +145,9 @@ namespace RemoteHub.Agent.Service
 
         /// <summary>
         /// Downloads into a fresh random folder and verifies the bytes read through a handle that denies writers/deleters;
-        /// returns the still-locked package or null (reason logged). Failures are retried on the next connection.
+        /// returns the still-locked package, or null when there is nothing to do (not newer, or already in progress).
         /// </summary>
+        /// <exception cref="InvalidDataException">hash or signature mismatch</exception>
         public async Task<VerifiedPackage> DownloadAndVerifyAsync(UpdateAvailable u, AgentSettings settings, string deviceToken, CancellationToken ct)
         {
             if (!IsNewer(u.Version, HeartbeatCollector.AgentVersion)) { Log.Info("update " + u.Version + " ignored (not newer)"); return null; }
@@ -166,10 +167,7 @@ namespace RemoteHub.Agent.Service
                 byte[] hash;
                 using (var sha = SHA256.Create()) hash = sha.ComputeHash(held);
                 if (!VerifyHash(hash, u.Version, u.Sha256Hex, u.SignatureB64, _publicKeyXml))
-                {
-                    Log.Error("update " + u.Version + " rejected: hash or signature mismatch");
-                    return null;
-                }
+                    throw new InvalidDataException("hash or signature mismatch");
                 result = new VerifiedPackage(msi, dir, held, () => Interlocked.Exchange(ref _busy, 0)); // busy until Install is done
                 return result;
             }
@@ -189,23 +187,28 @@ namespace RemoteHub.Agent.Service
         /// <summary>
         /// Runs msiexec on the still-locked package and keeps the lock until msiexec exits (or <see cref="InstallWait"/>);
         /// a successful upgrade stops this service first, which releases it. Writes the upgrade marker that lets the old
-        /// package's uninstall password check pass (<see cref="UninstallGuard"/>).
+        /// package's uninstall password check pass (<see cref="UninstallGuard"/>). Returning at all means it failed: gives msiexec's exit code, 0 = still running.
         /// </summary>
-        public void Install(VerifiedPackage package, string version)
+        public int Install(VerifiedPackage package, string version)
         {
             using (package)
             {
-                var log = Path.Combine(_paths.LogDir, "update-" + SafeName(version) + ".msi.txt");
+                var log = MsiLog(_paths, version);
                 var args = "/i " + CommandLine.Quote(package.Path) + " /qn /norestart /l*v " + CommandLine.Quote(log);
-                AgentSettings.AtomicWrite(_paths.UpgradeMarker, Encoding.ASCII.GetBytes(DateTime.UtcNow.ToString("o")));
+                AgentSettings.AtomicWrite(_paths.UpgradeMarker, Encoding.ASCII.GetBytes(version));
                 try
                 {
                     Log.Info("starting msiexec " + args);
                     var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), args) { UseShellExecute = false, CreateNoWindow = true };
                     using (var p = Process.Start(psi))
                     {
-                        if (p.WaitForExit((int)InstallWait.TotalMilliseconds)) Log.Warn("update " + version + ": msiexec exited with " + p.ExitCode + " and this service is still running (see " + log + ")");
-                        else Log.Warn("update " + version + ": msiexec still running after " + InstallWait.TotalMinutes + " min; releasing package lock");
+                        if (p.WaitForExit((int)InstallWait.TotalMilliseconds))
+                        {
+                            Log.Warn("update " + version + ": msiexec exited with " + p.ExitCode + " and this service is still running (see " + log + ")");
+                            return p.ExitCode;
+                        }
+                        Log.Warn("update " + version + ": msiexec still running after " + InstallWait.TotalMinutes + " min; releasing package lock");
+                        return 0;
                     }
                 }
                 finally
@@ -214,6 +217,8 @@ namespace RemoteHub.Agent.Service
                 }
             }
         }
+
+        internal static string MsiLog(AgentPaths paths, string version) { return Path.Combine(paths.LogDir, "update-" + SafeName(version) + ".msi.txt"); }
 
         internal static void TryDeleteDir(string dir)
         {

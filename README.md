@@ -65,7 +65,30 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 **PC 이미지(복제) 주의:** Agent는 첫 접속 때 PC 하드웨어(SMBIOS UUID+BIOS 시리얼)를 장비에 고정합니다. 등록을 마친 PC의 디스크 이미지를 떠서 다른 PC에 뿌리면 두 PC가 같은 장비 토큰을 쓰게 되고, 나중에 접속한 쪽은 거부되며(409) Console 장비 목록의 ID 아래에 "복제 의심"이 표시됩니다. 이미지는 **Agent 설치 전**에 뜨거나, sysprep 후 각 PC에서 새 등록 코드로 설치하세요. 메인보드를 교체한 정상 PC는 관리 > 장비 > "하드웨어 초기화"로 다시 고정합니다.
 
-업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`). 서명은 MSI의 버전과 해시를 함께 묶으므로, 출력된 버전·SHA256·서명을 그대로 Console 관리 > 릴리스에 등록하세요(버전이 다르면 서버가 거부). 같은 버전 설치가 5번 실패하면 Agent는 다음 접속까지 그 버전을 포기합니다.
+업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`). 서명은 MSI의 버전과 해시를 함께 묶으므로, 출력된 버전·SHA256·서명을 그대로 Console 관리 > 릴리스에 등록하세요(버전이 다르면 서버가 거부). 같은 버전이 5번 실패하면 Agent는 다음 접속까지 그 버전을 포기합니다. 릴리스 목록의 "배포 현황"에서 몇 대가 끝났는지 보고, 릴리스를 고르면 아래에 아직 업데이트되지 않은 PC와 이유(오프라인, 실패 단계와 오류 코드)가 나옵니다.
+
+## 백업과 복구
+
+서버는 매일 02:00에 `D:\RH_Backup\<날짜-시각>` 폴더를 만들어 DB(`RemoteHub.bak`), 설정(`appsettings.json`), 서버 인증서(`hub.pfx`)를 함께 저장하고, 백업이 끝난 뒤에만 14일 지난 것을 지웁니다. 그 시각에 서버가 꺼져 있었으면 켜질 때 바로 백업합니다. 실패하면 1시간마다 다시 시도하고 이벤트 로그에 남깁니다.
+
+- 폴더·시각·보관 일수는 `%ProgramData%\RemoteHub Server\appsettings.json`의 `Backup`(`Folder`, `Time`, `KeepDays`)입니다. `Folder`를 비우면 백업하지 않습니다. 폴더를 바꿨으면 서버 setup을 다시 실행해야 새 폴더에 접근 권한이 설정됩니다.
+- **백업 폴더에는 인증서 개인키와 그 비밀번호가 들어 있습니다.** 관리자만 열 수 있게 되어 있으니, 다른 곳에 복사할 때도 접근을 제한하세요.
+- 같은 PC 안의 백업이라 PC가 통째로 고장 나거나 랜섬웨어에 걸리면 함께 잃습니다. 정기적으로 다른 PC나 외장 디스크에도 복사하세요.
+
+**새 PC에 복구:**
+
+1. 새 PC에 D: 디스크를 준비하고 `RemoteHubServerSetup.exe`로 서버를 설치합니다(잃은 서버와 같은 버전이거나 더 새 버전). 여기서 입력한 관리자 계정은 복구하면 백업의 계정으로 바뀝니다. `setup.json`과 `console.json`은 저장할 필요가 없습니다.
+2. 새 PC가 예전 서버의 주소(DNS 이름 또는 IP)를 쓰게 합니다. 주소가 같고 인증서도 함께 복구되므로 Agent와 Console은 고칠 것이 없습니다.
+3. 가장 최근 백업 폴더를 새 PC에 복사하고, 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <백업 폴더>` (`dist\Server`와 `tools`에 있음)
+4. "복구했습니다"가 나오면 Console에 예전 계정으로 로그인해 PC들이 온라인이 되는지 확인합니다.
+
+같은 PC에서 며칠 전으로 되돌릴 때는 3번부터 합니다. 스크립트가 지금 상태를 먼저 보관하고 그 위치를 알려 줍니다. 백업 뒤에 등록한 PC와 바꾼 계정·권한은 없어지며, 그 PC들은 다시 등록해야 합니다.
+
+## 서버 감시
+
+`https://<서버>/health`는 로그인 없이 서버, DB, 정기 백업 상태를 알려 줍니다(정상 200, 이상 503). 서버가 아닌, 늘 켜 두는 PC에서 `monitor-server.ps1`이 1분마다 확인합니다. 3번 연속 실패하면(서버가 꺼지면 약 4분 뒤) 그 PC 화면에 Windows 알림을 띄우고 이벤트 로그(응용 프로그램, 원본 `RemoteHubMonitor`)에 남깁니다. 계속 이상하면 1시간마다 다시 알리고, 해결되면 정상 알림을 띄웁니다.
+
+설치는 알림을 볼 사용자로 로그인한 관리자 PowerShell에서 합니다. 서버 주소는 그 PC의 `console.json`에서 읽습니다: `powershell -ExecutionPolicy Bypass -File monitor-server.ps1 -Install` (제거 `-Uninstall`, 한 번만 확인 `-Once`). 그 사용자가 로그인해 있는 동안만 동작하며, PC가 꺼지거나 절전 상태면 감시하지 않습니다.
 
 ## 운영 주의
 

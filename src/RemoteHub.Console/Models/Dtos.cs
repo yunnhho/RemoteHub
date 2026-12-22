@@ -1,4 +1,6 @@
 using System.Text.Json.Serialization;
+using CommunityToolkit.Mvvm.ComponentModel;
+using RemoteHub.Console.Logic;
 
 namespace RemoteHub.Console.Models;
 
@@ -47,6 +49,18 @@ public sealed class DeviceDto
     public string Permission { get; set; } = "view";
     public bool HardwareConflict { get; set; }
     public bool HardwareIdMissing { get; set; }
+    public UpdateFailureDto? UpdateFailure { get; set; }
+}
+
+/// <summary>The last update the PC could not install. Stage: "download", "verify" or "install".</summary>
+public sealed class UpdateFailureDto
+{
+    public string Version { get; set; } = "";
+    public string Stage { get; set; } = "";
+    public int Code { get; set; }
+    public int Attempts { get; set; }
+    public bool GaveUp { get; set; }
+    public long AtUnixMs { get; set; }
 }
 
 public sealed class TreeCustomer
@@ -116,7 +130,7 @@ public sealed record ReleaseTarget(bool AllGroups, IReadOnlyList<int> GroupIds)
     }
 }
 
-public sealed class ReleaseDto
+public sealed partial class ReleaseDto : ObservableObject
 {
     public int Id { get; set; }
     public string Version { get; set; } = "";
@@ -127,6 +141,8 @@ public sealed class ReleaseDto
     [JsonIgnore] public string TargetText { get; set; } = "";
     /// <summary>Only the newest upload can be changed; older ones keep the target they were rolled out with.</summary>
     [JsonIgnore] public bool IsLatest { get; set; }
+    /// <summary>Follows the device list.</summary>
+    [ObservableProperty] [property: JsonIgnore] private RolloutStatus? _rollout;
     public DateTimeOffset? CreatedAt { get; set; }
 }
 

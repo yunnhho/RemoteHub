@@ -104,6 +104,16 @@ message DiskInfo {
   uint64 free_bytes = 3;
 }
 
+// The last update this agent could not install. Gone once it runs that version or a newer one.
+message UpdateFailure {
+  string version = 1;
+  string stage = 2;         // "download", "verify" (hash or signature), "install"
+  int32 code = 3;           // msiexec exit code, 0 = none or unknown
+  int32 attempts = 4;
+  bool gave_up = 5;         // no more tries until a later connection or a newer release
+  int64 at_unix_ms = 6;     // last try
+}
+
 message Heartbeat {
   double cpu_percent = 1;
   uint64 mem_total_bytes = 2;
@@ -115,6 +125,7 @@ message Heartbeat {
   string os = 8;                // e.g. "Windows 10 Pro 22H2 (10.0.19045) x64"
   string agent_version = 9;
   string machine_name = 10;
+  UpdateFailure update_failure = 11; // absent = none
 }
 
 message DeviceStatus {

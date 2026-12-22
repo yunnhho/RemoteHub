@@ -183,21 +183,96 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Null(value);
         }
     }
-    public class InstallFailuresTests
+    public class UpdateFailuresTests : IDisposable
     {
-        [Fact]
-        public void Version_IsGivenUp_AfterTheLimit_PerVersion_UntilCleared()
-        {
-            var f = new InstallFailures(AgentRuntime.MaxInstallFailures);
-            for (var i = 1; i < AgentRuntime.MaxInstallFailures; i++) Assert.Equal(i, f.Record("1.2.0"));
-            Assert.False(f.GaveUp("1.2.0"));
+        private readonly TempDir _dir = new TempDir();
+        private static readonly DateTime Now = new DateTime(2026, 12, 22, 3, 0, 0, DateTimeKind.Utc);
+        private const string V = "1.2.0";
 
-            Assert.Equal(AgentRuntime.MaxInstallFailures, f.Record("1.2.0"));
-            Assert.True(f.GaveUp("1.2.0"));
+        public void Dispose() { _dir.Dispose(); }
+
+        private UpdateFailures Make(string current = "1.0.0") { return new UpdateFailures(_dir.Combine("update-failure.json"), current); }
+
+        [Fact]
+        public void Version_IsGivenUp_AfterTheLimit_PerVersion_UntilAReconnect()
+        {
+            var f = Make();
+            for (var i = 1; i < UpdateFailures.Limit; i++) f.Record(V, UpdateFailures.Download, 0, Now);
+            Assert.False(f.GaveUp(V));
+
+            f.Record(V, UpdateFailures.Download, 0, Now);
+            Assert.True(f.GaveUp(V));
             Assert.False(f.GaveUp("1.3.0")); // a newer release gets its own chances
 
-            f.Clear(); // reconnect
-            Assert.False(f.GaveUp("1.2.0"));
+            f.NewChance(Now.AddMinutes(1)); // an unstable line
+            Assert.True(f.GaveUp(V));
+            f.NewChance(Now + UpdateFailures.RetryDelay);
+            Assert.False(f.GaveUp(V));
+            f.Record(V, UpdateFailures.Download, 0, Now);
+            Assert.False(f.GaveUp(V)); // five new tries
+            Assert.Equal(UpdateFailures.Limit + 1, f.Last.Attempts);
+
+            f.Record("1.3.0", UpdateFailures.Verify, 0, Now);
+            Assert.Equal(1, f.Last.Attempts);
+        }
+
+        [Fact]
+        public void RolledBackInstall_WaitsAndCounts_AcrossRestarts()
+        {
+            var now = Now;
+            for (var i = 1; i <= UpdateFailures.Limit; i++)
+            {
+                var f = Make(); // Windows Installer restarted the service
+                f.Record(V, UpdateFailures.Install, 0, now);
+                f.NewChance(now.AddSeconds(5)); // the reconnect right after it is no new chance
+                Assert.Equal(i, f.Last.Attempts);
+                Assert.Equal(i == UpdateFailures.Limit, f.GaveUp(V));
+                Assert.InRange(f.WaitBeforeRetry(V, now.AddMinutes(1)), TimeSpan.FromMinutes(58), TimeSpan.FromMinutes(59));
+                Assert.Equal(TimeSpan.Zero, f.WaitBeforeRetry("1.3.0", now));
+                now += UpdateFailures.RetryDelay;
+                Assert.Equal(TimeSpan.Zero, f.WaitBeforeRetry(V, now));
+            }
+            var later = Make();
+            Assert.True(later.GaveUp(V));
+            later.NewChance(now);
+            Assert.False(later.GaveUp(V));
+        }
+
+        [Fact]
+        public void Failure_IsForgotten_OnceUpdated_OrWhenTheFileIsDamaged()
+        {
+            var f = Make();
+            f.Record(V, UpdateFailures.Install, 0, Now);
+            f.SetCode(V, 1603);
+            Assert.Equal(1603, Make().Last.Code);
+            Assert.Null(Make(V).Last);
+            Assert.Equal(1, Make().Last.Attempts); // rolled back to the old version: it goes on counting
+
+            File.WriteAllText(_dir.Combine("update-failure.json"), "{\"version\":\"1.2.0\"");
+            Assert.Null(Make().Last);
+            File.WriteAllText(_dir.Combine("update-failure.json"), "{\"version\":\"1.2.0\"}");
+            Assert.Null(Make().Last);
+        }
+
+        [Fact]
+        public void ExitCode_IsTheLastOneInTheMsiLog()
+        {
+            var log = _dir.Combine("msi.txt");
+            Assert.Equal(0, UpdateFailures.ExitCodeFromLog(log));
+            File.WriteAllText(log, "MainEngineThread is returning 0\r\nx\r\nMSI (s) MainEngineThread is returning 1603\r\nend", System.Text.Encoding.Unicode);
+            Assert.Equal(1603, UpdateFailures.ExitCodeFromLog(log));
+        }
+
+        [Theory]
+        [InlineData("1.2.0", "1.2.0")]
+        [InlineData("1.0.0", null)] // it worked
+        [InlineData("2026-12-22T03:00:00.0000000Z", null)] // written by 1.0.8
+        public void InterruptedUpdate_IsReadFromTheMarker(string marker, string expected)
+        {
+            var paths = new AgentPaths(_dir.Path);
+            Assert.Null(Program.InterruptedUpdate(paths, "1.0.0"));
+            File.WriteAllText(paths.UpgradeMarker, marker);
+            Assert.Equal(expected, Program.InterruptedUpdate(paths, "1.0.0"));
         }
     }
 }

@@ -86,9 +86,35 @@ namespace RemoteHub.Agent.Service
                 catch (OperationCanceledException) { return; }
             }
             Log.Init(paths.LogDir);
-            if (File.Exists(paths.UpgradeMarker)) File.Delete(paths.UpgradeMarker); // a finished (or abandoned) upgrade must not keep exempting uninstall
+            var interrupted = InterruptedUpdate(paths, HeartbeatCollector.AgentVersion);
+            if (interrupted == null && WatchdogService.MsiInstalling()) _ = Task.Run(() => DeleteMarkerAfterInstallAsync(paths, ct));
+            else if (File.Exists(paths.UpgradeMarker)) File.Delete(paths.UpgradeMarker); // a finished (or abandoned) upgrade must not keep exempting uninstall
             Updater.TryDeleteDir(paths.UpdateDir); // packages left behind when an upgrade stopped us mid-wait
-            await new AgentHost(paths).RunAsync(ct).ConfigureAwait(false);
+            await new AgentHost(paths, interrupted).RunAsync(ct).ConfigureAwait(false);
+        }
+
+        /// <summary>The installer that started this version can still roll it back: the old version then needs the marker to know.</summary>
+        private static async Task DeleteMarkerAfterInstallAsync(AgentPaths paths, CancellationToken ct)
+        {
+            try
+            {
+                var written = File.GetLastWriteTimeUtc(paths.UpgradeMarker);
+                while (WatchdogService.MsiInstalling()) await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                if (File.GetLastWriteTimeUtc(paths.UpgradeMarker) == written) File.Delete(paths.UpgradeMarker); // else: of the next update
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log.Warn("cannot delete " + paths.UpgradeMarker, ex); } // it expires after 30 minutes
+        }
+
+        /// <summary>
+        /// The version whose installation stopped the last run of this service although the old version is running again (rolled back,
+        /// or the PC went down meanwhile). Null = there was none, or it worked.
+        /// </summary>
+        internal static string InterruptedUpdate(AgentPaths paths, string currentVersion)
+        {
+            if (!File.Exists(paths.UpgradeMarker)) return null;
+            var version = File.ReadAllText(paths.UpgradeMarker).Trim(); // a time stamp in 1.0.8 and older: not newer
+            return Updater.IsNewer(version, currentVersion) ? version : null;
         }
     }
 

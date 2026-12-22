@@ -279,6 +279,48 @@ public class AgentTests(ServerFixture f)
     }
 
     [Fact]
+    public async Task UpdateFailure_IsShown_AndAuditedOncePerTry()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, await f.CreateCustomerAsync());
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+        async Task BeatAsync(int attempt)
+        {
+            var hb = Beat("99.0.0");
+            hb.UpdateFailure = new UpdateFailure { Version = "99.1.0", Stage = "install", Code = 1603, Attempts = attempt, AtUnixMs = 1000 + attempt };
+            await agent.SendAsync(MsgType.Heartbeat, hb);
+        }
+        async Task<int> RowsAsync()
+        {
+            await using var db = f.Db();
+            return db.AuditLogs.Count(a => a.DeviceId == deviceId && a.Action == "device.update_failed" && a.Detail.Contains("1603"));
+        }
+
+        await BeatAsync(1);
+        await BeatAsync(1);
+        await BeatAsync(9); // too soon after the first: an agent cannot flood the audit log
+        for (var i = 0; i < 100 && f.Get<Presence>().Get(deviceId)?.LastHeartbeat?.UpdateFailure?.Attempts != 9; i++) await Task.Delay(20);
+        await Task.Delay(300);
+        (await RowsAsync()).Should().Be(1);
+        for (var restart = 0; restart < 2; restart++)
+        {
+            f.Get<Presence>().Forget(deviceId); // a restarted server knows no earlier heartbeat
+            await using var again = await f.ConnectAsync("/ws/agent", "Device " + token);
+            await again.ExpectAsync(MsgType.AgentConfig);
+            var repeated = Beat("99.0.0");
+            repeated.UpdateFailure = new UpdateFailure { Version = "99.1.0", Stage = "install", Code = 1603, Attempts = 2, AtUnixMs = 1002 };
+            await again.SendAsync(MsgType.Heartbeat, repeated);
+            for (var i = 0; i < 100 && f.Get<Presence>().Get(deviceId)?.AuditedUpdateFailure is null; i++) await Task.Delay(20);
+        }
+
+        (await RowsAsync()).Should().Be(2);
+        var dto = await f.Client(admin.Token).GetFromJsonAsync<JsonElement>($"/api/devices/{deviceId}");
+        dto.GetProperty("updateFailure").GetProperty("attempts").GetInt32().Should().Be(2);
+        dto.GetProperty("updateFailure").GetProperty("code").GetInt32().Should().Be(1603);
+    }
+
+    [Fact]
     public async Task UpdateOffer_WaitsWhileSessionActive_SentWhenLastSessionEnds()
     {
         var admin = await f.CreateUserAsync(Roles.Admin);
