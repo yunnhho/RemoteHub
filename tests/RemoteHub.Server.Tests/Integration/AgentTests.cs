@@ -280,6 +280,34 @@ public class AgentTests(ServerFixture f)
         (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Should().Be(new UpdateAvailable());
     }
 
+    [Fact]
+    public async Task OlderRelease_CanOnlyBeStopped()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var http = f.Client(admin.Token);
+        async Task<int> CreateAsync()
+        {
+            var version = $"6.{Random.Shared.Next(1, 60000)}.{Random.Shared.Next(1, 60000)}";
+            var created = await http.PostAsync("/api/admin/releases", Form(version, [1], ServerFixture.SignRelease(version, [1]), "false", "0"));
+            created.StatusCode.Should().Be(HttpStatusCode.Created);
+            return (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        }
+        var (older, latest) = (await CreateAsync(), await CreateAsync());
+        Task<HttpResponseMessage> PutAsync(int id, bool all, params int[] groups) => http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = all, groupIds = groups });
+
+        foreach (var refused in new[] { await PutAsync(older, true), await PutAsync(older, false, 0) })
+        {
+            refused.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("not_latest");
+        }
+        (await PutAsync(older, false)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        await using var db = f.Db();
+        db.AgentReleases.Where(r => r.Id == older).Select(r => r.GroupIds).Single().Should().BeEmpty();
+        db.AuditLogs.Count(a => a.Actor == admin.Login && a.Action == "admin.release.update").Should().Be(1, "the refused changes are not recorded");
+        (await PutAsync(latest, false)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
     /// <summary>Skips "nothing to install" (an empty version).</summary>
     private static async Task<UpdateAvailable> ExpectOfferAsync(WsPeer agent)
     {
