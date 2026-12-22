@@ -41,11 +41,11 @@ dotnet run --project src/RemoteHub.Console            # 접속할 서버는 cons
 ## setup 프로그램
 
 ```powershell
-pwsh tools/build-setup.ps1 -Prereqs <폴더>     # dist\Server, dist\Agent 생성
+pwsh tools/build-setup.ps1 -Prereqs <폴더> -Version 1.0.9     # dist\Server, dist\Agent 생성
 pwsh tools/build-setup.ps1 -WithoutPrereqs     # .NET 4.8·SQL Server Express가 이미 있는 PC용 작은 빌드
 ```
 
-`-Prereqs` 폴더에는 Microsoft에서 받은 오프라인 설치 파일 `ndp48-x86-x64-allos-enu.exe`와 `SQLEXPR*.exe`(x64)를 둡니다. 스크립트가 Microsoft 서명을 확인합니다.
+`-Version`은 서버와 Agent MSI를 포함해 만드는 모든 파일의 버전입니다. 빼면 `Directory.Build.props`의 버전을 씁니다. `-Prereqs` 폴더에는 Microsoft에서 받은 오프라인 설치 파일 `ndp48-x86-x64-allos-enu.exe`와 `SQLEXPR*.exe`(x64)를 둡니다. 스크립트가 Microsoft 서명을 확인합니다.
 
 1. **서버 PC**: `dist\Server` 폴더를 복사해 `RemoteHubServerSetup.exe`를 실행합니다. 끝나면 `setup.json`과 `console.json`을 저장합니다. 다시 실행하면 DB를 백업하고 업데이트합니다.
 2. **관리자 PC**: `console.json`을 `%APPDATA%\RemoteHub`에 넣고 Console 폴더를 복사해 실행합니다.
@@ -58,14 +58,14 @@ pwsh tools/build-setup.ps1 -WithoutPrereqs     # .NET 4.8·SQL Server Express가
 ## Agent 설치 (MSI 직접 실행)
 
 ```powershell
-dotnet build src/RemoteHub.Agent.Setup -c Release -p:Platform=x64   # x86도 동일
+dotnet build src/RemoteHub.Agent.Setup -c Release -p:Platform=x64 -p:Version=1.0.9   # x86도 동일. MSI와 안에 든 Agent의 버전이 함께 정해짐
 msiexec /i RemoteHubAgent-x64.msi /qn SERVER_URL=https://hub:443 CERT_PIN=<sha256> ENROLL_CODE=<등록 코드>
 msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>    # 앱 제거 화면에는 제거 버튼 없음
 ```
 
 **PC 이미지(복제) 주의:** Agent는 첫 접속 때 PC 하드웨어(SMBIOS UUID+BIOS 시리얼)를 장비에 고정합니다. 등록을 마친 PC의 디스크 이미지를 떠서 다른 PC에 뿌리면 두 PC가 같은 장비 토큰을 쓰게 되고, 나중에 접속한 쪽은 거부되며(409) Console 장비 목록의 ID 아래에 "복제 의심"이 표시됩니다. 이미지는 **Agent 설치 전**에 뜨거나, sysprep 후 각 PC에서 새 등록 코드로 설치하세요. 메인보드를 교체한 정상 PC는 관리 > 장비 > "하드웨어 초기화"로 다시 고정합니다.
 
-업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`). 서명은 MSI의 버전과 해시를 함께 묶으므로, 출력된 버전·SHA256·서명을 그대로 Console 관리 > 릴리스에 등록하세요(버전이 다르면 서버가 거부). 같은 버전이 5번 실패하면 Agent는 다음 접속까지 그 버전을 포기합니다. 릴리스 목록의 "배포 현황"에서 몇 대가 끝났는지 보고, 릴리스를 고르면 아래에 아직 업데이트되지 않은 PC와 이유(오프라인, 실패 단계와 오류 코드)가 나옵니다.
+업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`). 서명은 MSI의 버전과 해시를 함께 묶으므로, 출력된 버전·SHA256·서명을 그대로 Console 관리 > 릴리스에 등록하세요(버전이 다르면 서버가 거부). MSI와 안에 든 Agent의 버전이 다르면 스크립트가 서명하지 않습니다. 같은 버전이 5번 실패하면 Agent는 다음 접속까지 그 버전을 포기합니다. 릴리스 목록의 "배포 현황"에서 몇 대가 끝났는지 보고, 릴리스를 고르면 아래에 아직 업데이트되지 않은 PC와 이유(오프라인, 실패 단계와 오류 코드)가 나옵니다.
 
 ## 백업과 복구
 
