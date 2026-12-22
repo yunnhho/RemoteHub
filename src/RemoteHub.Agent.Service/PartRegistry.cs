@@ -23,7 +23,10 @@ namespace RemoteHub.Agent.Service
 
         public void Remove(string path) { Change(list => list.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase))); }
 
-        /// <summary>Deletes parts (and their .sha256 records) untouched for <see cref="MaxAge"/>; forgets finished ones. Returns deleted parts.</summary>
+        /// <summary>
+        /// Deletes parts (and their .sha256 records) untouched for <see cref="MaxAge"/>; forgets finished ones. Returns deleted parts.
+        /// Never through a link (<see cref="LinkGuard"/>): such a part stays, stays listed and is logged.
+        /// </summary>
         public int Sweep(DateTime nowUtc)
         {
             var deleted = 0;
@@ -32,14 +35,11 @@ namespace RemoteHub.Agent.Service
                 var part = path + FileSessionHandler.PartSuffix;
                 try
                 {
-                    if (!File.Exists(part))
-                    {
-                        File.Delete(path + FileSessionHandler.PartShaSuffix);
-                        return true;
-                    }
-                    if (nowUtc - File.GetLastWriteTimeUtc(part) < MaxAge) return false;
-                    File.Delete(part);
-                    File.Delete(path + FileSessionHandler.PartShaSuffix);
+                    bool tooNew;
+                    var gone = LinkGuard.DeleteFile(part, nowUtc - MaxAge, out tooNew);
+                    if (tooNew) return false;
+                    LinkGuard.DeleteFile(path + FileSessionHandler.PartShaSuffix);
+                    if (!gone) return true;
                     deleted++;
                     Log.Info("deleted abandoned upload part " + part);
                     return true;

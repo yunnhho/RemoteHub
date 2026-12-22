@@ -290,13 +290,6 @@ namespace RemoteHub.Agent.Service.Tests
 
     public class DataDirTests
     {
-        private static void Junction(string link, string target)
-        {
-            var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
-            p.WaitForExit();
-            Assert.True(Directory.Exists(link));
-        }
-
         private static readonly SecurityIdentifier Everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
 
         [Fact]
@@ -316,7 +309,7 @@ namespace RemoteHub.Agent.Service.Tests
                 fs.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.FullControl, AccessControlType.Allow));
                 File.SetAccessControl(planted, fs);
                 File.WriteAllText(outside.Combine("victim.txt"), "keep");
-                Junction(Path.Combine(dir, "updates"), outside.Path);
+                Links.Junction(Path.Combine(dir, "updates"), outside.Path);
 
                 string error;
                 Assert.True(DataDir.EnsureSecure(dir, out error), error);
@@ -342,7 +335,7 @@ namespace RemoteHub.Agent.Service.Tests
             using (var outside = new TempDir())
             {
                 var dir = t.Combine("RemoteHub");
-                Junction(dir, outside.Path);
+                Links.Junction(dir, outside.Path);
                 string error;
                 Assert.True(DataDir.EnsureSecure(dir, out error), error);
                 Assert.Equal((FileAttributes)0, File.GetAttributes(dir) & FileAttributes.ReparsePoint);

@@ -83,6 +83,24 @@ namespace RemoteHub.Agent.Service.Tests
         }
     }
 
+    public static class Links
+    {
+        /// <summary>Needs no admin rights.</summary>
+        public static void Junction(string link, string target)
+        {
+            var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
+            p.WaitForExit();
+            Xunit.Assert.True(p.ExitCode == 0 && Directory.Exists(link));
+        }
+
+        /// <summary>What an attacker does: the folder moves away and a link to another folder takes its place.</summary>
+        public static void Swap(string dir, string target)
+        {
+            Directory.Move(dir, dir + "-moved");
+            Junction(dir, target);
+        }
+    }
+
     public static class Ports
     {
         public static int Free()
