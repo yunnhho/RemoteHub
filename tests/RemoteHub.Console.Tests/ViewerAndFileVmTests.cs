@@ -665,6 +665,47 @@ public class FileTransferViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task RemoteFolderThatFails_LeavesThePathAtTheShownList()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        agent.ListEntries.Add(new FileEntry { Name = "denied", FullPath = @"C:\denied", IsDirectory = true });
+        vm.RemoteDir = @"C:\inbox";
+        await vm.RefreshRemoteAsync();
+
+        await vm.OpenRemoteAsync(vm.RemoteItems[0]);
+        vm.RemoteDir.Should().Be(@"C:\inbox");
+        vm.RemoteItems.Should().ContainSingle("the list did not change");
+        vm.StatusText.Should().Contain(@"C:\denied").And.Contain("권한");
+
+        vm.RemoteDir = @"C:\denied";                             // typed
+        await vm.RefreshRemoteAsync();
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new") });
+        dialogs.Prompts.Enqueue("n");
+        await vm.RemoteMkdirCommand.ExecuteAsync(null);
+        agent.Files.Keys.Should().Equal(@"C:\inbox\a");
+        agent.Dirs.Should().Equal(@"C:\inbox\n");
+    }
+
+    [Fact]
+    public async Task RemoteDelete_SaysWhereAndForGood_AndDefaultsToNo()
+    {
+        var (vm, _, dialogs, h) = Make();
+        using var _h = h;
+        dialogs.ConfirmResult = false;
+        var a = new FileItem { Name = "a.txt", FullPath = @"C:\A\a.txt" };
+        await vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { a });
+        await vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { a, new() { Name = "sub", FullPath = @"C:\A\sub", IsDirectory = true } });
+        dialogs.Confirms.Should().HaveCount(2).And.OnlyContain(m => m.Contains(@"C:\A") && m.Contains("영구 삭제") && m.Contains("되돌릴 수 없"));
+        dialogs.DefaultNo.Should().Equal(dialogs.Confirms);
+
+        dialogs.DefaultNo.Clear();
+        vm.LocalDeleteCommand.Execute(new List<FileItem> { Local("b", "x") });
+        dialogs.Confirms.Last().Should().Contain("휴지통으로");
+        dialogs.DefaultNo.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Upload_And_Download_ShowProgressAndVerify()
     {
         var (vm, agent, _, h) = Make();
