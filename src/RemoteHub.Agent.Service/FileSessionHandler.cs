@@ -38,6 +38,12 @@ namespace RemoteHub.Agent.Service
         }
     }
 
+    /// <summary>A file being sent became shorter than it was at the start; the message is shown to the user.</summary>
+    public sealed class FileChangedException : IOException
+    {
+        public FileChangedException() : base("전송 중 파일이 바뀌었습니다. 다시 시도하세요.") { }
+    }
+
     /// <summary>
     /// Agent side of the FILE protocol (DESIGN "파일"). One instance per FILE session; messages handled one at a time.
     /// Upload: Begin → Ready{resume} → Chunk/Ack (stop-and-wait) → SHA-256 verify → rename .rhpart → Complete.
@@ -270,7 +276,7 @@ namespace RemoteHub.Agent.Service
             try
             {
                 if (!File.Exists(part)) using (File.Create(part)) { }
-                done.Sha256Hex = Sha256File(part);
+                done.Sha256Hex = Sha256File(part, new FileInfo(part).Length);
                 if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
                 {
                     File.Delete(part);
@@ -304,7 +310,7 @@ namespace RemoteHub.Agent.Service
                 info.RemotePath = path;
                 info.Size = (ulong)new FileInfo(path).Length;
                 if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
-                else info.Sha256Hex = Sha256File(path);
+                else info.Sha256Hex = Sha256File(path, (long)info.Size);
             }
             catch (Exception ex) when (IsFileError(ex)) { info.Error = ToError(ex); }
             await SendAsync(MsgType.FileDownloadInfo, info, ct).ConfigureAwait(false);
@@ -332,7 +338,8 @@ namespace RemoteHub.Agent.Service
                     var buf = new byte[(int)Math.Min((ulong)_chunkSize, dl.Size - offset)];
                     int n = 0, r;
                     while (n < buf.Length && (r = fs.Read(buf, n, buf.Length - n)) > 0) n += r;
-                    chunk.Data = ByteString.CopyFrom(buf, 0, n);
+                    if (n < buf.Length) throw new FileChangedException();
+                    chunk.Data = ByteString.CopyFrom(buf);
                 }
             }
             catch (Exception ex) when (IsFileError(ex))
@@ -425,12 +432,23 @@ namespace RemoteHub.Agent.Service
 
         // ---- helpers ----
 
-        public static string Sha256File(string path)
+        /// <summary>SHA-256 of the first <paramref name="length"/> bytes: a log file may grow meanwhile.</summary>
+        /// <exception cref="FileChangedException">the file is shorter</exception>
+        public static string Sha256File(string path, long length)
         {
             using (var sha = SHA256.Create())
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+                var buf = new byte[81920];
+                for (long left = length; left > 0;)
+                {
+                    int n = fs.Read(buf, 0, (int)Math.Min(buf.Length, left));
+                    if (n == 0) throw new FileChangedException();
+                    sha.TransformBlock(buf, 0, n, null, 0);
+                    left -= n;
+                }
+                sha.TransformFinalBlock(buf, 0, 0);
+                return BitConverter.ToString(sha.Hash).Replace("-", "");
             }
         }
 
@@ -456,6 +474,7 @@ namespace RemoteHub.Agent.Service
             else if (ex is UnauthorizedAccessException || ex is System.Security.SecurityException) code = "access_denied";
             else if (ex is ArgumentException || ex is NotSupportedException) code = "invalid_path";
             else if (ex is ZipSourceException) code = "zip_source"; // the message names the file
+            else if (ex is FileChangedException) code = "file_changed";
             else if (ex.HResult == DiskFullHResult) code = "disk_full";
             else code = "io_error";
             return new Error { Code = code, Message = ex.Message };

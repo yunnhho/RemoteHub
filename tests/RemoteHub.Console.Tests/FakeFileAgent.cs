@@ -23,6 +23,8 @@ internal sealed class FakeFileAgent
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
+    /// <summary>Downloads answer with empty chunks, like an agent up to 1.0.9 whose file was emptied meanwhile.</summary>
+    public bool EmptyChunks;
     public bool CorruptHash, FailDownloadInfo, BadAckOffset, FailComplete;
     public int ChunksReceived;
     public int DownloadBegins, UploadBegins;
@@ -111,9 +113,9 @@ internal sealed class FakeFileAgent
                         }
                         await Conn.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo
                         { TransferId = d.TransferId, RemotePath = d.RemotePath, Size = (ulong)data.Length, Sha256Hex = CorruptHash ? "bad" : Hex(data) }, ct);
-                        for (long off = (long)d.Offset; off < data.Length; off += ProtocolInfo.FileChunkSize)
+                        for (long off = (long)d.Offset; off < data.Length; off += EmptyChunks ? 0 : ProtocolInfo.FileChunkSize)
                         {
-                            int n = (int)Math.Min(ProtocolInfo.FileChunkSize, data.Length - off);
+                            int n = EmptyChunks ? 0 : (int)Math.Min(ProtocolInfo.FileChunkSize, data.Length - off);
                             await Conn.SendAsync(MsgType.FileChunk, new FileChunk { TransferId = d.TransferId, Offset = (ulong)off, Data = ByteString.CopyFrom(data, (int)off, n) }, ct);
                             var reply = await Conn.ReceiveAsync(ct); // ack (stop-and-wait)
                             if (reply?.Type != MsgType.FileChunkAck) { pending = reply; break; } // e.g. FileError cancelling this download
