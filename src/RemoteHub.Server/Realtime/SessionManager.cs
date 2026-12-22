@@ -261,12 +261,20 @@ public sealed class SessionManager(
 
     /// <summary>
     /// "제어 다시 얻기" in a session switched to view: control again when the user still has control rights on the device
-    /// and nobody else took control meanwhile; otherwise the console is told why ("forbidden" / "busy").
+    /// and nobody else took control meanwhile; otherwise the console is told why ("forbidden" / "busy" / "audit_unavailable").
     /// </summary>
     public async Task RegainControlAsync(RelaySession s)
     {
         if (s.IsEnded || s.Mode == SessionMode.Control) return;
-        if (await LevelAsync(s.UserId, s.DeviceId) != AccessLevel.Control)
+        AccessLevel level;
+        try { level = await LevelAsync(s.UserId, s.DeviceId); }
+        catch (Exception ex) // the DB is down, so the change could not be audited either; the view goes on
+        {
+            log.LogError(ex, "Could not check control rights for session {SessionId}", s.Id);
+            await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "audit_unavailable" }, toAgent: false);
+            return;
+        }
+        if (level != AccessLevel.Control)
         {
             await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "forbidden" }, toAgent: false);
             return;
@@ -288,7 +296,19 @@ public sealed class SessionManager(
             await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "busy", Holder = holder }, toAgent: false);
             return;
         }
-        await audit.WriteAsync(s.Login, "session.mode_change", s.DeviceId, new { sessionId = s.Id, mode = "control", reason = "regained" });
+        // Fail closed like a session start. Input cannot slip through meanwhile: the relay reads the console's next message after this.
+        // Not under the lock: the DB may take long to fail.
+        var audited = await audit.TryWriteAsync(s.Login, "session.mode_change", s.DeviceId, new { sessionId = s.Id, mode = "control", reason = "regained" });
+        lock (_startLock)
+        {
+            if (s.IsEnded || s.Superseded || s.Mode != SessionMode.Control) return; // whoever changed it told both sides
+            if (!audited) SetMode(s, SessionMode.View);
+        }
+        if (!audited)
+        {
+            await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.View, Reason = "audit_unavailable" }, toAgent: false);
+            return;
+        }
         await SendModeAsync(s, new SessionModeChanged { Mode = SessionMode.Control, Reason = "regained" }, toAgent: true);
         notifier.DeviceChanged(s.DeviceId);
     }

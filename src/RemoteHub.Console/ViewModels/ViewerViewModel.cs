@@ -176,6 +176,9 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
                 CanRegainControl = false;
                 StatusText = "제어 권한이 없어 제어를 다시 얻을 수 없습니다.";
                 break;
+            case "audit_unavailable":
+                StatusText = "서버가 감사 기록을 남길 수 없어 제어를 다시 얻지 못했습니다. 잠시 후 다시 시도하세요.";
+                break;
         }
     }
 
