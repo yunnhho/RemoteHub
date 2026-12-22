@@ -58,6 +58,7 @@ public sealed partial class AdminViewModel
         NewUserLogin = "";
         NewUserPassword = "";
         await LoadUsersAsync();
+        return true;
     }, "계정을 만들었습니다.");
 
     private Task UpdateUserAsync(string role, bool disabled, string message) => Run(async () =>
@@ -65,6 +66,7 @@ public sealed partial class AdminViewModel
         var u = RequireUser();
         await Api.SendAsync(HttpMethod.Put, UserPath(u), new { role, disabled });
         await LoadUsersAsync();
+        return true;
     }, message);
 
     [RelayCommand]
@@ -88,8 +90,9 @@ public sealed partial class AdminViewModel
     {
         var u = RequireUser();
         var pw = _dialogs.Prompt("비밀번호 초기화", "새 비밀번호", "", true);
-        if (string.IsNullOrEmpty(pw)) return;
+        if (string.IsNullOrEmpty(pw)) return false;
         await Api.SendAsync(HttpMethod.Post, UserPath(u, "/reset-password"), new { newPassword = pw });
+        return true;
     }, "비밀번호를 초기화했습니다.");
 
     [RelayCommand]
@@ -97,6 +100,7 @@ public sealed partial class AdminViewModel
     {
         await Api.SendAsync(HttpMethod.Post, UserPath(RequireUser(), "/unlock"), null);
         await LoadUsersAsync();
+        return true;
     }, "잠금을 해제했습니다.");
 
     // ---- permissions ----
@@ -122,6 +126,7 @@ public sealed partial class AdminViewModel
         var u = RequireUser();
         var body = Permissions.Select(p => new { scope = p.Scope, scopeId = p.ScopeId, level = p.Level }).ToList();
         await Api.SendAsync(HttpMethod.Put, UserPath(u, "/permissions"), body);
+        return true;
     }, "권한을 저장했습니다.");
 
     public string DescribeTarget(PermissionDto p) =>

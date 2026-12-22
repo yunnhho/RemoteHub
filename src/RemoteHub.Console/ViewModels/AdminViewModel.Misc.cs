@@ -70,6 +70,7 @@ public sealed partial class AdminViewModel
         IssuedCode = r.Code ?? "";
         IssuedCodeNote = "지금 한 번만 표시됩니다. 복사해서 안전한 곳에 전달하세요. 만료: " + r.ExpiresAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
         await LoadCodesAsync();
+        return true;
     }, "등록 코드를 발급했습니다.");
 
     [RelayCommand]
@@ -84,9 +85,10 @@ public sealed partial class AdminViewModel
     private Task DeleteCodeAsync() => Run(async () =>
     {
         var c = SelectedCode ?? throw new ApiException(0, "invalid", "삭제할 코드를 선택하세요.");
-        if (!_dialogs.Confirm("선택한 등록 코드를 삭제하시겠습니까?", "삭제")) return;
+        if (!_dialogs.Confirm("선택한 등록 코드를 삭제하시겠습니까?", "삭제")) return false;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/enroll-codes/" + c.Id, null);
         await LoadCodesAsync();
+        return true;
     }, "등록 코드를 삭제했습니다.");
 
     // ---- audit ----
@@ -212,6 +214,7 @@ public sealed partial class AdminViewModel
         await Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
         ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ReleaseSignaturePath = ""; ReleaseTarget = ReleaseTarget.Everyone;
         await LoadReleasesAsync();
+        return true;
     }, "릴리스를 업로드했습니다.");
 
     [RelayCommand]
@@ -244,8 +247,9 @@ public sealed partial class AdminViewModel
     private Task SaveSettingsAsync() => Run(async () =>
     {
         if (string.IsNullOrEmpty(ProtectionPassword) &&
-            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호")) return;
+            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호")) return false;
         await Api.SendAsync(HttpMethod.Put, "api/admin/settings", new { agentProtectionPassword = ProtectionPassword });
         ProtectionPassword = "";
+        return true;
     }, "Agent 보호 비밀번호를 저장했습니다. 모든 Agent에 전달됩니다.");
 }

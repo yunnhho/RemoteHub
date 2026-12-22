@@ -18,7 +18,7 @@ public sealed class MessageDialog : Window
 {
     private const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
 
-    private MessageDialog(string message, string title, DialogKind kind, bool modal = true)
+    private MessageDialog(string message, string title, DialogKind kind, bool modal = true, bool defaultNo = false)
     {
         DialogChrome.Apply(this, title);
         var (glyph, color) = kind switch
@@ -39,7 +39,6 @@ public sealed class MessageDialog : Window
         body.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
 
         var primary = DialogChrome.Button(kind == DialogKind.Question ? "예" : "확인", accent: true);
-        primary.IsDefault = true;
         primary.Click += (_, _) =>
         {
             if (modal) DialogResult = true;
@@ -48,14 +47,16 @@ public sealed class MessageDialog : Window
         Button? secondary = null;
         if (kind == DialogKind.Question) { secondary = DialogChrome.Button("아니요", accent: false); secondary.IsCancel = true; }
         else primary.IsCancel = true; // Esc closes a notice too
+        var initial = defaultNo && secondary != null ? secondary : primary;
+        initial.IsDefault = true;
         Content = DialogChrome.Layout(body, primary, secondary);
-        Loaded += (_, _) => primary.Focus();
+        Loaded += (_, _) => initial.Focus();
     }
 
     /// <summary>True when the main button (확인 / 예) was pressed.</summary>
-    public static bool Show(Window? owner, string message, string title, DialogKind kind)
+    public static bool Show(Window? owner, string message, string title, DialogKind kind, bool defaultNo = false)
     {
-        var d = new MessageDialog(message, title, kind);
+        var d = new MessageDialog(message, title, kind, defaultNo: defaultNo);
         if (owner is { IsLoaded: true }) d.Owner = owner;
         else d.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         return d.ShowDialog() == true;

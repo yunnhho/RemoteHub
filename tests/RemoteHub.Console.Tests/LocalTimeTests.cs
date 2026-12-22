@@ -143,7 +143,7 @@ public class LocalTimeTests
     }
 
     /// <summary>WPF windows need an STA thread.</summary>
-    private static void RunSta(Action test)
+    internal static void RunSta(Action test)
     {
         Exception? error = null;
         var thread = new Thread(() => { try { test(); } catch (Exception ex) { error = ex; } });

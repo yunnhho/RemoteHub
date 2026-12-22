@@ -48,7 +48,7 @@ public sealed class WpfDialogService : IDialogService
 {
     internal static Window? Owner => Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive);
 
-    public bool Confirm(string message, string title) => MessageDialog.Show(Owner, message, title, DialogKind.Question);
+    public bool Confirm(string message, string title, bool defaultNo = false) => MessageDialog.Show(Owner, message, title, DialogKind.Question, defaultNo);
 
     public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) => ConflictDialog.Ask(Owner, path, several);
     public void Info(string message, string title = "RemoteHub") => MessageDialog.Show(Owner, message, title, DialogKind.Info);
