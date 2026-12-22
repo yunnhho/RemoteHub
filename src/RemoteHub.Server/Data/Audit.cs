@@ -68,6 +68,13 @@ public sealed class Audit(IDbContextFactory<AppDb> dbFactory, TimeProvider clock
         await tx.CommitAsync();
     }
 
+    /// <summary>Whether a row of this device has <paramref name="detailPart"/> in its Detail JSON.</summary>
+    public async Task<bool> ExistsAsync(Guid deviceId, string action, string detailPart)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        return await db.AuditLogs.AnyAsync(a => a.DeviceId == deviceId && a.Action == action && a.Detail.Contains(detailPart));
+    }
+
     private AuditLog Entry(string actor, string action, Guid? deviceId, object? detail) => new()
     {
         At = clock.GetUtcNow(),

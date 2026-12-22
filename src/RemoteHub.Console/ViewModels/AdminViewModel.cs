@@ -44,13 +44,13 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     private void OnDeviceStatus(DeviceStatus s) => _session.Post(() => _ = OnDeviceStatusAsync(s));
 
     /// <summary>
-    /// A PC was enrolled, deleted, moved to another group, or went on/offline: reload the device and code lists. Heartbeats of PCs shown correctly
+    /// A PC was enrolled, deleted, moved to another group, went on/offline, was updated or failed to: reload the device and code lists. Heartbeats of PCs shown correctly
     /// cost nothing. Nobody asked for this reload, so a failure goes to the status bar, not to a dialog.
     /// </summary>
     public async Task OnDeviceStatusAsync(DeviceStatus s)
     {
         var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
-        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId)) return;
+        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId) && SameUpdate(row, s.LastHeartbeat)) return;
         _reloadAgain = true;
         if (_reloading) return; // the running reload goes round once more
         _reloading = true;
@@ -66,6 +66,10 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (ex is ApiException or System.Text.Json.JsonException) { StatusText = "목록을 자동으로 갱신하지 못했습니다: " + ex.Message; }
         finally { _reloading = false; }
     }
+
+    private static bool SameUpdate(DeviceDto row, Heartbeat? hb) =>
+        hb == null || (hb.AgentVersion.Length == 0 || hb.AgentVersion == row.AgentVersion) && hb.UpdateFailure?.AtUnixMs == row.UpdateFailure?.AtUnixMs
+            && (hb.UpdateFailure?.Code ?? 0) == (row.UpdateFailure?.Code ?? 0) && (hb.UpdateFailure?.GaveUp ?? false) == (row.UpdateFailure?.GaveUp ?? false);
 
     public async Task LoadAllAsync()
     {
@@ -170,6 +174,7 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         Replace(Devices, devices);
         SelectedDevice = Devices.FirstOrDefault(d => d.Id == selected);
         HasGroupEdits = Devices.Any(d => d.GroupEdited);
+        ShowRollouts();
     }
 
     /// <summary>From the dropdown in the list; sent by <see cref="SaveGroupsAsync"/>.</summary>

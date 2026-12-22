@@ -192,7 +192,11 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 ### 자동 업데이트 (AG-06)
 릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고, 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
 
-배포 대상은 전체 또는 그룹 여러 개(그룹 없음 포함)이고 기본값은 전체(업로드할 때마다 전체로 돌아감). 아무것도 고르지 않으면 배포하지 않는다. 올린 뒤에는 릴리스 목록의 배포 대상 버튼에서 바꾸며, 가장 최근 버전만 바꿀 수 있다. 서명은 `sign-package.ps1` 출력을 저장한 `signature.txt`를 골라 읽으며 버전도 함께 채운다. 서버는 장비의 현재 그룹이 대상에 든 Release 중 장비 버전보다 높은 가장 최신 것을 Agent 연결 시·릴리스 변경 시·장비의 그룹이 바뀔 때 `UpdateAvailable`로 보냄. 그룹을 삭제하면 그 PC들은 그룹 없음으로 취급. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로). msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
+배포 대상은 전체 또는 그룹 여러 개(그룹 없음 포함)이고 기본값은 전체(업로드할 때마다 전체로 돌아감). 아무것도 고르지 않으면 배포하지 않는다. 올린 뒤에는 릴리스 목록의 배포 대상 버튼에서 바꾸며, 가장 최근 버전만 바꿀 수 있다. 서명은 `sign-package.ps1` 출력을 저장한 `signature.txt`를 골라 읽으며 버전도 함께 채운다. 서버는 장비의 현재 그룹이 대상에 든 Release 중 장비 버전보다 높은 가장 최신 것을 Agent 연결 시·릴리스 변경 시·장비의 그룹이 바뀔 때 `UpdateAvailable`로 보냄. 그룹을 삭제하면 그 PC들은 그룹 없음으로 취급. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로).
+- **실패 기록과 보고:** Agent는 마지막 실패를 `update-failure.json`에 저장하고 모든 `Heartbeat.update_failure`(버전, 단계 `download`/`verify`/`install`, msiexec 종료 코드, 횟수, 포기 여부, 시각)에 실어 보냄. 그 버전 이상이 되면 기록을 지움. 설치가 롤백되면 Windows Installer가 서비스를 다시 시작하므로, `upgrade.pending`에 적힌 버전이 지금 버전보다 높으면 설치 실패로 셈(종료 코드는 1분 뒤 msiexec 로그에서 읽음). 그래서 재시작 직후 서버가 다시 제공해도 1시간을 기다리고, 실패한 설치 때문에 생긴 재접속은 횟수를 되돌리지 않음.
+- **롤백:** MSI는 `MajorUpgrade Schedule="afterInstallInitialize"`라 옛 버전 제거와 새 버전 설치가 한 트랜잭션. 새 버전 설치가 실패하면 옛 Agent가 되살아남(2026-12-22 VM 확인. 기본값이면 실패한 PC에 Agent가 남지 않음).
+- **서버와 Console:** 서버는 실패마다 감사 `device.update_failed`를 한 번 기록(시각으로 중복 제거, 장비당 분당 최대 1회)하고 `DeviceDto.updateFailure`로 내려줌. Console 릴리스 목록은 장비 목록으로 `완료 n/m대`와 남은 PC·이유를 계산(인증 폐기 장비 제외). 1.0.8 이하 Agent는 실패를 보고하지 않아 이유가 "업데이트 대기 중"으로 보임.
+- msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
 
 설치는 서비스를 재시작해 진행 중인 세션(Helper·파일)을 끊으므로: 서버는 활성 세션(STREAM·FILE)이 있는 장비에는 `UpdateAvailable`을 보내지 않고, 그 장비의 마지막 세션이 끝날 때(`SessionEnd`를 Agent에 보낸 뒤) 다시 보냄. Agent도 msiexec 직전에 실행 중인 Helper·파일 세션이 있으면 패키지를 버리고 설치를 미룸(다운로드 중 시작된 세션 대비). 미룬 제공은 그 세션이 끝날 때 서버가 다시 보내고, Agent도 1시간 뒤 스스로 재시도(실패 횟수에 넣지 않음).
 
@@ -222,7 +226,13 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 서버 setup이 관리자 권한으로 `RemoteHub.Server.exe --setup`을 실행하고 입력을 stdin JSON으로 넘김(비밀번호가 명령줄에 남지 않음). 결과는 stdout 마지막 줄의 JSON `{ok, certPin, adminCreated, error}`.
 - 순서: 입력 검증 → (업데이트면 `usp_BackupBeforeUpdate`) → 마이그레이션 → 서비스 계정 권한(`usp_GrantServiceAccount`) → 사용자가 없을 때만 최초 Admin → 인증서 → 설정 파일. 설정 파일이 있으면 설치된 것으로 보고, 기존 값은 바꾸지 않음.
 - `%ProgramData%\RemoteHub Server\appsettings.json`은 Windows 서비스로 실행될 때만 읽음. DACL은 SYSTEM·Administrators 전체, 서비스 계정 읽기. 다른 계정이 미리 만든 폴더면 거부.
+- 설정에 `Backup`이 없으면 `{Folder: D:\RH_Backup, Time: 02:00, KeepDays: 14}`를 넣고, 폴더를 SYSTEM·Administrators 전체, 서비스 계정·SQL Server 계정 수정 권한으로 만듦(인증서 개인키가 들어가므로 그 밖의 계정은 접근 불가). 디스크가 없으면 설치는 끝내고 결과의 `warning`으로 알림.
 - DB 초기화는 `BootstrapService`(hosted service)가 Kestrel보다 먼저 실행. 설계: `docs/superpowers/specs/2026-12-16-setup-design.md`.
+
+## 백업과 상태 확인
+- `BackupService`가 1분마다 확인해, 마지막 `Backup:Time` 이후 백업이 없으면 실행(꺼져 있던 시각의 백업은 시작할 때). `<yyyyMMdd-HHmmss>.partial`에 `BACKUP DATABASE … WITH CHECKSUM`, 설정, 인증서를 모은 뒤 이름을 바꿔 완료 표시, 그다음에만 `KeepDays` 지난 백업을 삭제하되 최신 `KeepDays`개는 날짜와 무관하게 남김(새 서버가 잃은 서버의 옛 백업을 복구 전에 지우지 않도록). 폴더가 setup이 만든 보호 폴더(관리자 소유, 상속 없음)가 아니면 백업하지 않음. 미래 날짜의 백업은 없는 것으로 봄. 실패는 이벤트 로그에 남기고 1시간 뒤 재시도.
+- `GET /health`(로그인 없음, IP당 분당 30회): DB 조회(5초 제한)와 마지막 백업 나이(26시간)를 `{database: ok|failed, backup: ok|failed|off}`로 응답, 하나라도 failed면 503. 다른 PC의 `tools/monitor-server.ps1`이 읽음.
+- 복구는 `tools/restore-server.ps1`, 절차는 `README.md` "백업과 복구".
 
 ## 서버 재시작 (운영)
 - 관리자 토큰·세션·Presence는 메모리에만 있음 → 재시작하면 **모든 Console이 로그아웃**(다음 연결에서 401 → 열린 뷰어·파일 전송·관리 창이 닫히고 로그인 화면, 비밀번호 재입력), 진행 중인 원격 세션·파일 전송은 끊김(업로드는 같은 파일을 다시 올리면 이어받기). Agent는 백오프(최대 60초) 후 재접속.
@@ -232,7 +242,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 ## 감사 action 목록
 Console은 코드 대신 한국어 이름을 보여 주고 같은 이름의 드롭다운으로 거른다(`Logic/AuditActions.cs`). action을 추가하면 이름도 함께 추가한다(테스트가 확인).
 
-`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.job_start`, `file.job_end`, `file.upload`, `file.download`, `file.complete`, `file.op`, `terminal.open`, `terminal.input`, `session.mode_change`, `device.hwid_missing`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.enroll_failed`, `device.revoke`, `device.conflict`, `auth.password_change`.
+`auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.job_start`, `file.job_end`, `file.upload`, `file.download`, `file.complete`, `file.op`, `terminal.open`, `terminal.input`, `session.mode_change`, `device.hwid_missing`, `device.update_failed`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.enroll_failed`, `device.revoke`, `device.conflict`, `auth.password_change`.
 
 ## Agent 로컬 파일
 - `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.
@@ -243,7 +253,8 @@ Console은 코드 대신 한국어 이름을 보여 주고 같은 이름의 드�
 - `%ProgramData%\RemoteHub\device.dat`: DPAPI(LocalMachine) 암호화 `{deviceId, deviceToken}`
 - `%ProgramData%\RemoteHub\status.json`: 마지막 연결 결과 `{state, error, at}` (토큰·코드 없음). 클라이언트 setup이 설치 성공 여부를 판단할 때 읽음
 - `%ProgramData%\RemoteHub\protect.dat`: 보호 비밀번호 해시 또는 `none`(보호 없음)
-- `%ProgramData%\RemoteHub\upgrade.pending`: 서비스가 시작한 업데이트 표식(제거 비밀번호 면제용, 30분 유효, 서비스 시작 시 삭제)
+- `%ProgramData%\RemoteHub\update-failure.json`: 마지막 업데이트 실패(위 "자동 업데이트")
+- `%ProgramData%\RemoteHub\upgrade.pending`: 서비스가 시작한 업데이트의 버전(제거 비밀번호 면제용, 30분 유효, 서비스 시작 시 삭제)
 - `%ProgramData%\RemoteHub\updates\<guid>\`: 업데이트 MSI 임시 폴더
 - `%ProgramData%\RemoteHub\logs\`: 일자별 로그, 7일 보관
 - 설치 경로 `%ProgramFiles%\RemoteHub Agent\` (x86 OS는 x86 MSI)

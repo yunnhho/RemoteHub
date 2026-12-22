@@ -29,9 +29,11 @@ namespace RemoteHub.Setup.Server
 
     internal sealed class ServerResult
     {
-        public ServerResult(string certPin, bool adminCreated) { CertPin = certPin; AdminCreated = adminCreated; }
+        public ServerResult(string certPin, bool adminCreated, string warning) { CertPin = certPin; AdminCreated = adminCreated; Warning = warning; }
         public string CertPin { get; private set; }
         public bool AdminCreated { get; private set; }
+        /// <summary>Installed, but something needs attention. Null = nothing.</summary>
+        public string Warning { get; private set; }
     }
 
     /// <summary>Installs or updates the server. Safe to run again after a failure. Failures are <see cref="SetupException"/>s.</summary>
@@ -206,7 +208,7 @@ namespace RemoteHub.Setup.Server
             if (json == null) throw new SetupException("서버 설정 프로그램이 실행되지 않았습니다. (오류 코드 " + r.ExitCode + ")");
             var d = SetupJson.Parse(json);
             if (SetupJson.GetString(d, "ok") != "True") throw new SetupException(SetupJson.GetString(d, "error"));
-            return new ServerResult(SetupJson.GetString(d, "certPin"), SetupJson.GetString(d, "adminCreated") == "True");
+            return new ServerResult(SetupJson.GetString(d, "certPin"), SetupJson.GetString(d, "adminCreated") == "True", SetupJson.GetString(d, "warning"));
         }
 
         /// <summary>Copies next to the old files first, then swaps folders, so a failed copy leaves the old version intact.</summary>

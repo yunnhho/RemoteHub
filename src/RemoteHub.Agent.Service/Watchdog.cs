@@ -136,7 +136,7 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>Windows Installer holds this mutex while any install runs (also our own upgrade/uninstall stopping the agent).</summary>
-        private static bool MsiInstalling()
+        internal static bool MsiInstalling()
         {
             Mutex m;
             // Synchronize only: asking for more (the default) could be denied and silently read as "not installing".

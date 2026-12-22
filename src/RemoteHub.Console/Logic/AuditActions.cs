@@ -39,6 +39,7 @@ public static class AuditActions
         new("device.sas", "Ctrl+Alt+Del 전송"),
         new("device.conflict", "PC 복제 의심"),
         new("device.hwid_missing", "PC 식별값 없음"),
+        new("device.update_failed", "PC 업데이트 실패"),
         new("admin.*", "관리 - 전체"),
         new("admin.customer.create", "그룹 추가"),
         new("admin.customer.update", "그룹 이름 변경"),

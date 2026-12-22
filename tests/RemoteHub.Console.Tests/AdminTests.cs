@@ -404,6 +404,39 @@ public class AdminViewModelTests
         h.Dialogs.Confirms.Last().Should().Contain(release.Version).And.Contain("그룹 없음, ACME");
     }
 
+    [Fact]
+    public async Task Rollout_CountsTargets_AndSaysWhyAPcIsNotUpdated()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        var respond = h.Http.Respond!;
+        var c = """{"id":"c","name":"C","customerId":0,"online":true,"agentVersion":"0.9.0"}""";
+        h.Http.Respond = r => r.Method == HttpMethod.Get && r.RequestUri!.AbsolutePath == "/api/devices"
+            ? FakeHandler.Json("[" + string.Join(",",
+                """{"id":"a","name":"A","customerId":0,"online":true,"agentVersion":"1.0.0"}""",
+                """{"id":"b","name":"B","customerId":0,"agentVersion":"0.9.0"}""", c,
+                """{"id":"d","name":"D","customerId":0,"agentVersion":"0.8.0","revoked":true}""",
+                """{"id":"e","name":"E","customerId":1,"online":true,"agentVersion":"0.10.0"}""") + "]")
+            : respond(r);
+        await vm.LoadAllAsync();
+
+        vm.Releases.Select(r => r.Rollout!.Text).Should().Equal("완료 4/4대", "완료 1/3대");
+        vm.SelectedRelease.Should().Be(vm.Releases[1], "the newest is shown first");
+        vm.Releases[1].Rollout!.Pending.Select(p => (p.Name, p.Reason)).Should().Equal(("B", "오프라인 (켜지면 업데이트)"), ("C", "업데이트 대기 중"));
+
+        c = """{"id":"c","name":"C","customerId":0,"online":true,"agentVersion":"0.9.0","updateFailure":{"version":"1.0.0","stage":"install","code":1603,"attempts":5,"gaveUp":true,"atUnixMs":7}}""";
+        var beat = new Heartbeat { AgentVersion = "0.9.0", UpdateFailure = new UpdateFailure { Version = "1.0.0", Stage = "install", Code = 1603, Attempts = 5, GaveUp = true, AtUnixMs = 7 } };
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "c", Online = true, LastHeartbeat = beat });
+        vm.SelectedRelease!.Rollout!.Pending[1].Reason.Should().Be("1.0.0 설치 실패 (오류 1603), 5회, 재시도 중단");
+
+        var requests = h.Http.Requests.Count;
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "c", Online = true, LastHeartbeat = beat });
+        h.Http.Requests.Should().HaveCount(requests, "nothing new");
+
+        c = """{"id":"c","name":"C","customerId":0,"online":true,"agentVersion":"1.0.0"}""";
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "c", Online = true, LastHeartbeat = new Heartbeat { AgentVersion = "1.0.0" } });
+        vm.SelectedRelease.Rollout.Text.Should().Be("완료 2/3대");
+    }
+
     /// <summary>Another admin adds a group called 전체 and targets it while this window is open.</summary>
     [Fact]
     public async Task ReleaseTarget_IsReadAgain_AndComparedById()

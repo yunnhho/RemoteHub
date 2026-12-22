@@ -23,14 +23,21 @@ namespace RemoteHub.Agent.Service
         /// <summary>A connection must stay up this long before the reconnect backoff starts over.</summary>
         public static readonly TimeSpan StableConnection = TimeSpan.FromSeconds(30);
 
-        public AgentHost(AgentPaths paths) { _paths = paths; }
+        private readonly string _interruptedUpdate;
+
+        /// <param name="interruptedUpdate">See <see cref="Program.InterruptedUpdate"/>.</param>
+        public AgentHost(AgentPaths paths, string interruptedUpdate = null)
+        {
+            _paths = paths;
+            _interruptedUpdate = interruptedUpdate;
+        }
 
         /// <summary>Abandoned upload parts are checked at start and once a day.</summary>
         public static readonly TimeSpan PartSweepInterval = TimeSpan.FromDays(1);
 
         public async Task RunAsync(CancellationToken ct)
         {
-            if (_runtime == null) _runtime = new AgentRuntime(_paths);
+            if (_runtime == null) _runtime = new AgentRuntime(_paths, _interruptedUpdate);
             _ = Task.Run(() => SweepPartsAsync(ct));
             try
             {
@@ -56,6 +63,14 @@ namespace RemoteHub.Agent.Service
             {
                 if (_runtime != null) _runtime.StopAll();
             }
+        }
+
+        private Heartbeat Beat()
+        {
+            Liveness.Touch(_paths);
+            var hb = _collector.Collect();
+            hb.UpdateFailure = _runtime.UpdateFailure;
+            return hb;
         }
 
         private async Task SweepPartsAsync(CancellationToken ct)
@@ -87,7 +102,6 @@ namespace RemoteHub.Agent.Service
             var creds = _unsaved ?? DeviceStore.Load(_paths.DeviceDat) ?? await EnrollAsync(settings, ct).ConfigureAwait(false);
             if (creds == null) return _backoff.Next();
             if (_unsaved != null) SaveEnrollment(settings);
-            if (_runtime == null) _runtime = new AgentRuntime(_paths);
             _runtime.SetIdentity(settings, creds);
 
             Stopwatch up = null;
@@ -104,7 +118,7 @@ namespace RemoteHub.Agent.Service
                     AgentStatus.Write(_paths, AgentStatus.Connected);
                     DropUnusedCode(settings);
                     up = Stopwatch.StartNew();
-                    await new ControlSession(conn, _runtime, () => { Liveness.Touch(_paths); return _collector.Collect(); }).RunAsync(ct).ConfigureAwait(false);
+                    await new ControlSession(conn, _runtime, Beat).RunAsync(ct).ConfigureAwait(false);
                     Log.Info("control connection closed by server");
                     AgentStatus.Write(_paths, AgentStatus.Unreachable);
                 }
@@ -206,9 +220,12 @@ namespace RemoteHub.Agent.Service
 
         private readonly PartRegistry _parts;
 
-        public AgentRuntime(AgentPaths paths)
+        /// <param name="interruptedUpdate">See <see cref="Program.InterruptedUpdate"/>.</param>
+        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null)
         {
             _paths = paths;
+            _updateFailures = new UpdateFailures(paths.UpdateFailureJson, HeartbeatCollector.AgentVersion);
+            if (interruptedUpdate != null) RecordInterruptedUpdate(interruptedUpdate);
             _updater = new Updater(paths);
             _parts = new PartRegistry(paths.PartsList);
         }
@@ -216,12 +233,12 @@ namespace RemoteHub.Agent.Service
         /// <summary>Deletes upload parts nobody resumed for 7 days (see <see cref="PartRegistry"/>).</summary>
         public void SweepParts() { _parts.Sweep(DateTime.UtcNow); }
 
-        /// <summary>Per connection attempt: also gives updates that gave up (see <see cref="MaxInstallFailures"/>) a new chance.</summary>
+        /// <summary>Per connection attempt: also gives an update that was given up a new chance.</summary>
         public void SetIdentity(AgentSettings settings, DeviceCredentials creds)
         {
             _settings = settings;
             _creds = creds;
-            _installFailures.Clear();
+            _updateFailures.NewChance(DateTime.UtcNow);
         }
 
         private volatile string _connectedCert;
@@ -331,29 +348,28 @@ namespace RemoteHub.Agent.Service
             return string.Equals(merged, string.Join(",", CertPinning.ParsePins(current)), StringComparison.Ordinal) ? null : merged;
         }
 
-        /// <summary>After a failed install or download the same offer is retried once this has passed (e.g. msiexec 1618).</summary>
-        public static readonly TimeSpan UpdateRetryDelay = TimeSpan.FromHours(1);
-        /// <summary>
-        /// Failed installs of one version before giving up on it until the next connection or a newer release
-        /// (each retry downloads the whole package again).
-        /// </summary>
-        public const int MaxInstallFailures = 5;
-
         private volatile UpdateAvailable _lastOffer;
-        private readonly InstallFailures _installFailures = new InstallFailures(MaxInstallFailures);
+        private readonly UpdateFailures _updateFailures;
 
         public void Update(UpdateAvailable update)
         {
-            if (_installFailures.GaveUp(update.Version))
+            if (_updateFailures.GaveUp(update.Version))
             {
-                Log.Warn("update " + update.Version + " ignored: failed " + MaxInstallFailures + " times (retried after reconnect or for a newer release)");
+                Log.Warn("update " + update.Version + " ignored: failed " + UpdateFailures.Limit + " times (tried again after a later connection or for a newer release)");
                 return;
             }
             _lastOffer = update;
+            var wait = _updateFailures.WaitBeforeRetry(update.Version, DateTime.UtcNow);
+            if (wait > TimeSpan.Zero)
+            {
+                RetryLater(update, wait);
+                return;
+            }
             var settings = _settings;
             var creds = _creds;
             Task.Run(async () =>
             {
+                var stage = UpdateFailures.Download;
                 try
                 {
                     var package = await _updater.DownloadAndVerifyAsync(update, settings, creds.DeviceToken, CancellationToken.None).ConfigureAwait(false);
@@ -367,41 +383,59 @@ namespace RemoteHub.Agent.Service
                         // this connection's offers.
                         Log.Info("update " + update.Version + " deferred: a remote session is active");
                         package.Dispose();
-                        RetryLater(update);
+                        RetryLater(update, UpdateFailures.RetryDelay);
                         return;
                     }
-                    _updater.Install(package, update.Version);
+                    stage = UpdateFailures.Install;
+                    var code = _updater.Install(package, update.Version);
                     // Still running: a successful upgrade would have stopped this service.
-                    RetryAfterFailure(update);
+                    Failed(update, stage, code);
                 }
                 catch (Exception ex)
                 {
                     Log.Error("update " + update.Version + " failed", ex);
-                    RetryAfterFailure(update);
+                    Failed(update, ex is InvalidDataException ? UpdateFailures.Verify : stage, 0);
                 }
             });
         }
 
-        private void RetryAfterFailure(UpdateAvailable update)
+        private void Failed(UpdateAvailable update, string stage, int code)
         {
-            var failures = _installFailures.Record(update.Version);
-            if (failures >= MaxInstallFailures)
-            {
-                Log.Error("update " + update.Version + " failed " + failures + " times; giving up until the next connection or a newer release");
-                return;
-            }
-            RetryLater(update);
+            _updateFailures.Record(update.Version, stage, code, DateTime.UtcNow);
+            if (_updateFailures.GaveUp(update.Version))
+                Log.Error("update " + update.Version + " failed " + UpdateFailures.Limit + " times; giving up until a later connection or a newer release");
+            else RetryLater(update, UpdateFailures.RetryDelay);
         }
 
-        /// <summary>Retries the offer after <see cref="UpdateRetryDelay"/> unless a newer offer arrived meanwhile.</summary>
-        private void RetryLater(UpdateAvailable update)
+        /// <summary>Retries the offer after <paramref name="delay"/> unless a newer offer arrived meanwhile.</summary>
+        private void RetryLater(UpdateAvailable update, TimeSpan delay)
         {
-            Log.Info("update " + update.Version + " will be retried in " + UpdateRetryDelay.TotalMinutes + " min");
-            Task.Delay(UpdateRetryDelay).ContinueWith(_ =>
+            Log.Info("update " + update.Version + " will be tried in " + Math.Ceiling(delay.TotalMinutes) + " min");
+            Task.Delay(delay).ContinueWith(_ =>
             {
                 if (ReferenceEquals(_lastOffer, update)) Update(update);
             }, TaskScheduler.Default);
         }
+
+        /// <summary>Failures are held back for this long after a rollback, until msiexec has finished its log.</summary>
+        private static readonly TimeSpan MsiLogDelay = TimeSpan.FromMinutes(1);
+
+        /// <summary>
+        /// An installation was rolled back and Windows Installer started this service again. It counts at once, so that the server's
+        /// offer on this connection waits; its exit code is only known when msiexec is done.
+        /// </summary>
+        private void RecordInterruptedUpdate(string version)
+        {
+            Log.Error("update " + version + " was rolled back or interrupted (see " + Updater.MsiLog(_paths, version) + ")");
+            _updateFailures.Record(version, UpdateFailures.Install, 0, DateTime.UtcNow);
+            _reportFailuresFrom = DateTime.UtcNow + MsiLogDelay;
+            Task.Delay(MsiLogDelay).ContinueWith(_ => _updateFailures.SetCode(version, UpdateFailures.ExitCodeFromLog(Updater.MsiLog(_paths, version))), TaskScheduler.Default);
+        }
+
+        private DateTime _reportFailuresFrom = DateTime.MinValue;
+
+        /// <summary>For the heartbeat; null = none.</summary>
+        public UpdateFailure UpdateFailure { get { return DateTime.UtcNow < _reportFailuresFrom ? null : _updateFailures.Last; } }
 
         private bool HasActiveSessions()
         {

@@ -31,7 +31,9 @@ namespace RemoteHub.Agent.Service
         public string UpdateDir { get { return Path.Combine(BaseDir, "updates"); } }
         /// <summary>Unfinished upload parts, see <see cref="PartRegistry"/>.</summary>
         public string PartsList { get { return Path.Combine(BaseDir, "parts.txt"); } }
-        /// <summary>Written by <see cref="Updater.Install"/> right before msiexec; lets the old package's uninstall password check pass during a service-initiated upgrade.</summary>
+        /// <summary>See <see cref="UpdateFailures"/>.</summary>
+        public string UpdateFailureJson { get { return Path.Combine(BaseDir, "update-failure.json"); } }
+        /// <summary>The offered version, written by <see cref="Updater.Install"/> right before msiexec; lets the old package's uninstall password check pass during a service-initiated upgrade.</summary>
         public string UpgradeMarker { get { return Path.Combine(BaseDir, "upgrade.pending"); } }
     }
 

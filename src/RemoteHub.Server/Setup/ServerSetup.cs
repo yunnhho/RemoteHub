@@ -21,7 +21,8 @@ public sealed record SetupRequest(string? ServerHost, string? AdminLogin, string
     string? DataDir, string? ConnectionString, bool Update);
 
 /// <param name="Error">Korean message for the setup screen.</param>
-public sealed record SetupResult(bool Ok, string? CertPin, bool AdminCreated, string? Error);
+/// <param name="Warning">Installed, but something needs attention (Korean).</param>
+public sealed record SetupResult(bool Ok, string? CertPin, bool AdminCreated, string? Error, string? Warning = null);
 
 /// <summary>
 /// <c>RemoteHub.Server.exe --setup</c>, run elevated by the server setup program: database, first admin, certificate, settings file.
@@ -30,6 +31,7 @@ public sealed record SetupResult(bool Ok, string? CertPin, bool AdminCreated, st
 public static partial class ServerSetup
 {
     public const string ConfigFileName = "appsettings.json";
+    private const string DefaultBackupFolder = @"D:\RH_Backup";
     private const string PfxFileName = "hub.pfx";
     private const string DefaultConnectionString = @"Server=.\SQLEXPRESS;Database=RemoteHub;Trusted_Connection=True;TrustServerCertificate=True";
     private const int ProcedureTimeoutSeconds = 1800; // a backup may take long
@@ -77,7 +79,9 @@ public static partial class ServerSetup
             var adminCreated = !request.Update && await Bootstrap.CreateFirstAdminAsync(db, request.AdminLogin!, request.AdminPassword!);
 
             var pin = await EnsureConfigAsync(config, configPath, connectionString, request.ServerHost);
-            return new SetupResult(true, pin, adminCreated, null);
+            var warning = OperatingSystem.IsWindows() && request.ServiceAccount is not null
+                ? await PrepareBackupDirAsync(db, (string?)config["Backup"]?["Folder"], request.ServiceAccount) : null;
+            return new SetupResult(true, pin, adminCreated, null, warning);
         }
         catch (SqlException ex)
         {
@@ -107,8 +111,14 @@ public static partial class ServerSetup
     /// <summary>Keeps every existing setting; fills in only what is missing. Written last, so its presence means "installed".</summary>
     private static async Task<string> EnsureConfigAsync(JsonObject config, string configPath, string connectionString, string? host)
     {
+        var backupMissing = config["Backup"] is null;
+        if (backupMissing) config["Backup"] = new JsonObject { ["Folder"] = DefaultBackupFolder, ["Time"] = "02:00", ["KeepDays"] = 14 };
         var existing = config["Kestrel"]?["Certificates"]?["Default"];
-        if (existing is not null) return SetupCertificate.Pin((string)existing["Path"]!, (string?)existing["Password"]);
+        if (existing is not null)
+        {
+            if (backupMissing) await SaveConfigAsync(config, configPath);
+            return SetupCertificate.Pin((string)existing["Path"]!, (string?)existing["Password"]);
+        }
 
         var pfxPath = Path.Combine(Path.GetDirectoryName(configPath)!, PfxFileName);
         var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
@@ -118,10 +128,38 @@ public static partial class ServerSetup
         {
             ["Certificates"] = new JsonObject { ["Default"] = new JsonObject { ["Path"] = pfxPath, ["Password"] = password } },
         };
+        await SaveConfigAsync(config, configPath);
+        return SetupCertificate.Pin(pfxPath, password);
+    }
+
+    private static async Task SaveConfigAsync(JsonObject config, string configPath)
+    {
         var temp = configPath + ".tmp";
         await File.WriteAllTextAsync(temp, config.ToJsonString(Indented));
         File.Move(temp, configPath, true);
-        return SetupCertificate.Pin(pfxPath, password);
+    }
+
+    /// <summary>
+    /// The daily backup (<see cref="Backups"/>) is written by SQL Server and the service. A server without it still works, so a problem
+    /// is a warning. Null = ready, or backups were switched off.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static async Task<string?> PrepareBackupDirAsync(AppDb db, string? folder, string serviceAccount)
+    {
+        if (string.IsNullOrEmpty(folder)) return null;
+        try
+        {
+            if (new DriveInfo(folder) is not { DriveType: DriveType.Fixed, IsReady: true })
+                throw new IOException("디스크 드라이브가 아니거나 준비되지 않았습니다.");
+            var sqlAccount = await db.Database.SqlQueryRaw<string>(
+                "SELECT service_account AS Value FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server (%'").SingleAsync();
+            SecureDir(folder, (serviceAccount, FileSystemRights.Modify), (sqlAccount, FileSystemRights.Modify));
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or SqlException or IdentityNotMappedException)
+        {
+            return $"매일 백업할 폴더 {folder}를 준비하지 못해 백업이 되지 않습니다. ({ex.Message})";
+        }
     }
 
     /// <summary>True for a database left by an earlier install whose settings are gone: back it up before touching it.</summary>
@@ -147,31 +185,44 @@ public static partial class ServerSetup
         await command.ExecuteNonQueryAsync();
     }
 
-    /// <summary>SYSTEM and Administrators full, service account read. A folder somebody else pre-created is refused: its content cannot be trusted.</summary>
     [SupportedOSPlatform("windows")]
     private static void PrepareDataDir(string dir, string? serviceAccount)
     {
+        if (serviceAccount is null) Directory.CreateDirectory(dir);
+        else SecureDir(dir, (serviceAccount, FileSystemRights.ReadAndExecute));
+    }
+
+    /// <summary>True for a folder made by <see cref="SecureDir"/>: owned by administrators and without rights inherited from the drive.</summary>
+    internal static bool IsSecured(string dir)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
         var info = new DirectoryInfo(dir);
-        if (serviceAccount is null)
-        {
-            info.Create();
-            return;
-        }
+        return IsOwnedByAdmins(info) && info.GetAccessControl().AreAccessRulesProtected;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsOwnedByAdmins(DirectoryInfo info) =>
+        (info.Attributes & FileAttributes.ReparsePoint) == 0
+        && info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
+        && (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
+
+    /// <summary>SYSTEM and Administrators full, <paramref name="accounts"/> as given, nobody else. A folder somebody else pre-created is refused: its content cannot be trusted.</summary>
+    [SupportedOSPlatform("windows")]
+    private static void SecureDir(string dir, params (string Account, FileSystemRights Rights)[] accounts)
+    {
+        var info = new DirectoryInfo(dir);
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        if (info.Exists)
-        {
-            var owner = info.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
-            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || (!admins.Equals(owner) && !system.Equals(owner)))
-                throw new InvalidOperationException($"{dir} 폴더를 다른 계정이 만들었습니다. 내용을 확인하고 폴더를 지운 뒤 다시 실행하세요.");
-        }
+        if (info.Exists && !IsOwnedByAdmins(info))
+            throw new InvalidOperationException($"{dir} 폴더를 다른 계정이 만들었습니다. 내용을 확인하고 폴더를 지운 뒤 다시 실행하세요.");
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(true, false);
         security.SetOwner(admins);
         const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
         security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        security.AddAccessRule(new FileSystemAccessRule(new NTAccount(serviceAccount), FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+        foreach (var (account, rights) in accounts)
+            security.AddAccessRule(new FileSystemAccessRule(new NTAccount(account), rights, inherit, PropagationFlags.None, AccessControlType.Allow));
         if (info.Exists) info.SetAccessControl(security);
         else info.Create(security);
     }

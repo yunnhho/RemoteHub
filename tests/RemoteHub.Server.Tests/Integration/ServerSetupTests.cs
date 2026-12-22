@@ -67,7 +67,9 @@ public sealed class ServerSetupTests : IAsyncLifetime
     {
         var first = await ServerSetup.RunAsync(Request());
         var config = JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath))!;
+        ((string)config["Backup"]!["Folder"]!).Should().Be(@"D:\RH_Backup");
         config["RemoteHub"] = new JsonObject { ["AgentCertPins"] = "kept" };
+        config["Backup"] = new JsonObject { ["Folder"] = "" }; // switched off by the operator
         await File.WriteAllTextAsync(ConfigPath, config.ToJsonString());
 
         var second = await ServerSetup.RunAsync(Request("another-password-1") with { AdminLogin = "other" });
@@ -76,6 +78,7 @@ public sealed class ServerSetupTests : IAsyncLifetime
         second.AdminCreated.Should().BeFalse();
         second.CertPin.Should().Be(first.CertPin);
         ((string)JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath))!["RemoteHub"]!["AgentCertPins"]!).Should().Be("kept");
+        ((string)JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath))!["Backup"]!["Folder"]!).Should().BeEmpty();
         await using var db = Db();
         Passwords.Verify(Password, (await db.AdminUsers.SingleAsync()).PasswordHash).Should().BeTrue();
     }
@@ -84,11 +87,15 @@ public sealed class ServerSetupTests : IAsyncLifetime
     public async Task Update_backs_up_the_database_and_needs_no_password()
     {
         var first = await ServerSetup.RunAsync(Request());
+        var config = JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath))!.AsObject();
+        config.Remove("Backup"); // installed before there were daily backups
+        await File.WriteAllTextAsync(ConfigPath, config.ToJsonString());
 
         var updated = await ServerSetup.RunAsync(new SetupRequest(null, null, null, null, _dir, null, true));
 
         updated.Ok.Should().BeTrue(updated.Error);
         updated.CertPin.Should().Be(first.CertPin);
+        ((string)JsonNode.Parse(await File.ReadAllTextAsync(ConfigPath))!["Backup"]!["Folder"]!).Should().Be(@"D:\RH_Backup");
         (await ExecuteMasterAsync($"SELECT COUNT(*) FROM msdb.dbo.backupset WHERE database_name='{_db}'")).Should().Be(1);
         var file = (string)(await ExecuteMasterAsync("SELECT TOP 1 f.physical_device_name FROM msdb.dbo.backupset b " +
             $"JOIN msdb.dbo.backupmediafamily f ON f.media_set_id=b.media_set_id WHERE b.database_name='{_db}'"))!;

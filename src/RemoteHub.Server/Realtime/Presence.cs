@@ -20,6 +20,9 @@ public sealed class DeviceState(Guid id)
     /// <summary>Its current connection carried no hardware id although one is pinned: the clone check was skipped.</summary>
     public bool HardwareIdMissing { get; set; }
     public DateTimeOffset? LastMissingAudit { get; set; }
+    /// <summary>UpdateFailure.at_unix_ms known to be in the audit log, and when that was last looked at.</summary>
+    public long? AuditedUpdateFailure { get; set; }
+    public DateTimeOffset? LastUpdateFailureCheck { get; set; }
     /// <summary>"control:&lt;login&gt;" / "view:&lt;login&gt;" labels, maintained by <see cref="SessionManager"/>.</summary>
     public List<string> ActiveSessions { get; } = [];
 }
@@ -75,7 +78,7 @@ public sealed class Presence(TimeProvider clock)
 
     /// <summary>
     /// Records a heartbeat. True when consoles should get it now: the first one, a change they act on (logged-in user,
-    /// monitors, addresses, OS, version, name) or <see cref="MetricsPushInterval"/> since the last push.
+    /// monitors, addresses, OS, version, name, failed update) or <see cref="MetricsPushInterval"/> since the last push.
     /// </summary>
     public bool Heartbeat(Guid id, Heartbeat hb)
     {
@@ -96,7 +99,7 @@ public sealed class Presence(TimeProvider clock)
 
     private static bool SameFacts(Heartbeat a, Heartbeat b) =>
         a.LoggedInUser == b.LoggedInUser && a.Os == b.Os && a.AgentVersion == b.AgentVersion && a.MachineName == b.MachineName
-        && a.Monitors.Equals(b.Monitors) && a.IpAddresses.Equals(b.IpAddresses);
+        && Equals(a.UpdateFailure, b.UpdateFailure) && a.Monitors.Equals(b.Monitors) && a.IpAddresses.Equals(b.IpAddresses);
 
     /// <summary>Marks devices without a heartbeat for 30 s offline and aborts their sockets. Returns them.</summary>
     public List<DeviceState> SweepTimeouts()
@@ -165,6 +168,21 @@ public sealed class Presence(TimeProvider clock)
             var now = clock.GetUtcNow();
             if (s.LastMissingAudit is { } last && now - last < TimeSpan.FromHours(1)) return false;
             s.LastMissingAudit = now;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// True when this failed update may still have to be audited: set <see cref="DeviceState.AuditedUpdateFailure"/> once it is. At most once a
+    /// minute per device whatever the agent sends (real tries are an hour apart), so it cannot flood the audit log.
+    /// </summary>
+    public bool ShouldAuditUpdateFailure(DeviceState s, long at)
+    {
+        lock (s)
+        {
+            var now = clock.GetUtcNow();
+            if (s.AuditedUpdateFailure == at || s.LastUpdateFailureCheck is { } last && now - last < TimeSpan.FromMinutes(1)) return false;
+            s.LastUpdateFailureCheck = now;
             return true;
         }
     }

@@ -11,7 +11,7 @@
 | 1 | 서버를 둘 PC와 주소 | 고정 IP보다 DNS 이름 | 모든 PC의 설정에 들어가 나중에 바꾸기 어렵다. 64비트 Windows 10 또는 Windows Server 2016 이상 필요 | |
 | 2 | 현장에서 서버로 접속하는 방법 | 사내망·VPN만 허용 | 서버 setup에서 허용할 IP 대역을 꼭 입력해야 한다. 본사와 완전히 분리된 망은 그 안에 서버를 따로 둔다 | |
 | 3 | 감사 로그 보관 기간 | 1년 (`Audit__RetentionDays=365`) | 지금은 무기한(0). SQL Server Express는 DB 크기 제한이 있다 | |
-| 4 | DB 정기 백업 | 매일, 다른 PC나 디스크에 | 지금은 서버 업데이트 때만 백업한다. DB를 잃으면 계정과 장비 등록도 잃는다 | |
+| 4 | DB 정기 백업 | 매일, 다른 PC나 디스크에 | DB를 잃으면 계정과 장비 등록도 잃는다 | 2026-12-22: 매일 02:00, 서버의 `D:\RH_Backup`, 14일 보관 (`README.md` "백업과 복구"). **남은 것:** 서버 PC가 통째로 고장 나면 D:도 잃으므로 다른 PC로 복사하는 방법은 아직 정하지 않았다 |
 | 5 | 코드 서명 인증서 구매 | 시범 운영에서 백신이 막는지 보고 결정 | 없으면 "알 수 없는 게시자" 경고가 뜨고 백신이 막을 수 있다 | |
 | 6 | 첫 시범 현장과 일정 | 사내 PC 몇 대 → 현장 1곳 | 문제가 생겨도 영향이 작다 | |
 | 7 | 접속 배너를 끌 수 있게 할지 | 지금처럼 항상 표시 | 현장에서 원격 접속 중임을 알 수 있어야 한다 | |
@@ -42,8 +42,8 @@
 
 ## 3. 배포할 때 순서
 
-1. 서버 PC에서 `RemoteHubServerSetup.exe` 실행 → `setup.json`, `console.json` 저장
-2. 관리자 PC의 `%APPDATA%\RemoteHub`에 `console.json`을 넣고 Console 폴더 복사
+1. 서버 PC에 D: 디스크가 있는지 확인하고 `RemoteHubServerSetup.exe` 실행 → `setup.json`, `console.json` 저장. 마지막 화면에 백업 폴더 경고가 없어야 한다
+2. 관리자 PC의 `%APPDATA%\RemoteHub`에 `console.json`을 넣고 Console 폴더 복사. 늘 켜 두는 PC 1대에는 서버 감시도 설치 (`README.md` "서버 감시")
 3. Console 관리 > 설정에서 **"Agent 보호 비밀번호"** 설정 (Agent를 제거할 때 필요, 현장 설치 전에)
 4. 필요하면 그룹 추가(원격PC 탭 > 그룹 관리), 계정별 제어 권한 설정, 등록 코드 발급 (코드 1개에 PC 1대, 발급할 때 장비 이름 입력)
 5. `dist\Agent`에 `setup.json`을 넣어 폴더째 현장에 전달 → `RemoteHubAgentSetup.exe` 실행
