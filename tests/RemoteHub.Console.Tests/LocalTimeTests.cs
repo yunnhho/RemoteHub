@@ -132,7 +132,7 @@ public class LocalTimeTests
         return cell.Text;
     }
 
-    private static IEnumerable<object> Descendants(System.Windows.DependencyObject root)
+    internal static IEnumerable<object> Descendants(System.Windows.DependencyObject root)
     {
         foreach (var child in System.Windows.LogicalTreeHelper.GetChildren(root))
         {

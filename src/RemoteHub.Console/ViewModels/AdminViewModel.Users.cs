@@ -20,8 +20,8 @@ public sealed partial class AdminViewModel
     [ObservableProperty] private PermissionDto? _selectedPermission;
     [ObservableProperty] private NamedItem? _permTarget;
 
-    /// <summary>Set from the PasswordBox code-behind.</summary>
-    public string NewUserPassword { get; set; } = "";
+    /// <summary>Kept equal to its PasswordBox by the code-behind.</summary>
+    [ObservableProperty] private string _newUserPassword = "";
 
     private async Task LoadUsersAsync() => Replace(Users, await Api.GetAsync<List<UserDto>>("api/admin/users"));
 
@@ -61,28 +61,37 @@ public sealed partial class AdminViewModel
         return true;
     }, "계정을 만들었습니다.");
 
-    private Task UpdateUserAsync(string role, bool disabled, string message) => Run(async () =>
+    private async Task UpdateUserAsync(UserDto u, string role, bool disabled)
     {
-        var u = RequireUser();
         await Api.SendAsync(HttpMethod.Put, UserPath(u), new { role, disabled });
         await LoadUsersAsync();
-        return true;
-    }, message);
+    }
 
     [RelayCommand]
-    private Task ToggleRoleAsync()
+    private Task ToggleRoleAsync() => Run(async () =>
     {
-        var u = SelectedUser;
-        return u == null ? Run(() => throw new ApiException(0, "invalid", "계정을 선택하세요."))
-            : UpdateUserAsync(u.Role == "Admin" ? "User" : "Admin", u.Disabled, "역할을 변경했습니다.");
-    }
+        var u = RequireUser();
+        var role = u.Role == "Admin" ? "User" : "Admin";
+        var result = role == "Admin"
+            ? "모든 그룹을 제어하고 관리 창을 쓸 수 있게 됩니다. 지금 설정된 그룹별 제어 권한은 삭제됩니다."
+            : "그룹별 제어 권한이 없는 상태가 되어 보기만 할 수 있고, 진행 중인 제어·파일 전송·터미널 세션은 종료됩니다. 제어할 그룹은 다시 추가해야 합니다.";
+        if (!_dialogs.Confirm("'" + u.Login + "' 계정의 역할을 " + u.Role + "에서 " + role + (role == "Admin" ? "으로" : "로") + " 바꾸시겠습니까?\n\n" + result, "역할 전환", defaultNo: true)) return false;
+        await UpdateUserAsync(u, role, u.Disabled);
+        return true;
+    }, "역할을 변경했습니다.");
 
     [RelayCommand]
     private Task ToggleDisabledAsync()
     {
-        var u = SelectedUser;
-        return u == null ? Run(() => throw new ApiException(0, "invalid", "계정을 선택하세요."))
-            : UpdateUserAsync(u.Role, !u.Disabled, u.Disabled ? "계정을 활성화했습니다." : "계정을 비활성화했습니다.");
+        var action = SelectedUser is { Disabled: true } ? "활성화" : "비활성화";
+        return Run(async () =>
+        {
+            var u = RequireUser();
+            var result = u.Disabled ? "이 계정으로 다시 로그인할 수 있게 됩니다." : "바로 로그아웃되고, 진행 중인 원격 세션이 종료됩니다.";
+            if (!_dialogs.Confirm("'" + u.Login + "' 계정을 " + action + "하시겠습니까?\n\n" + result, "계정 " + action, defaultNo: !u.Disabled)) return false;
+            await UpdateUserAsync(u, u.Role, !u.Disabled);
+            return true;
+        }, "계정을 " + action + "했습니다.");
     }
 
     [RelayCommand]

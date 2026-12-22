@@ -47,8 +47,8 @@ public sealed partial class AdminViewModel
     public string ReleaseTargetText => ReleaseTarget.Describe(GroupChoices);
     [ObservableProperty] private ReleaseDto? _selectedRelease;
 
-    /// <summary>Set from the PasswordBox code-behind.</summary>
-    public string ProtectionPassword { get; set; } = "";
+    /// <summary>Kept equal to its PasswordBox by the code-behind.</summary>
+    [ObservableProperty] private string _protectionPassword = "";
 
     // ---- enroll codes ----
     private async Task LoadCodesAsync()
@@ -201,6 +201,10 @@ public sealed partial class AdminViewModel
         if (string.IsNullOrWhiteSpace(ReleaseVersion)) throw new ApiException(0, "invalid", "버전을 입력하세요.");
         if (!File.Exists(ReleasePackagePath)) throw new ApiException(0, "invalid", "MSI 패키지 파일을 선택하세요.");
         if (string.IsNullOrWhiteSpace(ReleaseSignature)) throw new ApiException(0, "invalid", "서명 파일을 선택하세요.");
+        var nobody = ReleaseTarget is { AllGroups: false, GroupIds.Count: 0 };
+        if (!_dialogs.Confirm(ReleaseVersion.Trim() + (nobody ? " 버전을 업로드하시겠습니까? 대상이 없어 아직 배포하지 않습니다." : " 버전을 업로드하고 바로 배포하시겠습니까?")
+                + "\n\n배포 대상: " + (ReleaseTarget.AllGroups ? "전체 PC" : ReleaseTargetText)
+                + (nobody ? "" : "\n\n대상 PC는 바로 업데이트를 시작합니다. 업데이트된 PC는 이전 버전으로 돌아가지 않습니다."), "릴리스 업로드", defaultNo: true)) return false;
 
         await using var file = File.OpenRead(ReleasePackagePath);
         using var form = new MultipartFormDataContent();
@@ -247,7 +251,7 @@ public sealed partial class AdminViewModel
     private Task SaveSettingsAsync() => Run(async () =>
     {
         if (string.IsNullOrEmpty(ProtectionPassword) &&
-            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호")) return false;
+            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호", defaultNo: true)) return false;
         await Api.SendAsync(HttpMethod.Put, "api/admin/settings", new { agentProtectionPassword = ProtectionPassword });
         ProtectionPassword = "";
         return true;

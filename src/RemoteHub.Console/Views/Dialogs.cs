@@ -18,7 +18,7 @@ public sealed class MessageDialog : Window
 {
     private const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
 
-    private MessageDialog(string message, string title, DialogKind kind, bool modal = true, bool defaultNo = false)
+    internal MessageDialog(string message, string title, DialogKind kind, bool modal = true, bool defaultNo = false)
     {
         DialogChrome.Apply(this, title);
         var (glyph, color) = kind switch

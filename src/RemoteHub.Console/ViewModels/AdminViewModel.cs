@@ -219,11 +219,13 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         return true;
     }, "장비 이름을 변경했습니다.");
 
+    private const string ReEnrollText = "되돌리려면 새 등록 코드를 발급해 현장 PC에서 Agent를 다시 등록해야 합니다.";
+
     [RelayCommand]
     private Task RevokeDeviceAsync() => Run(async () =>
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        if (!_dialogs.Confirm("'" + d.Name + "' 장비의 인증을 폐기하고 연결을 끊습니다. 계속하시겠습니까?", "인증 폐기")) return false;
+        if (!_dialogs.Confirm("'" + d.Name + "' 장비의 인증을 폐기하고 연결을 끊습니다. 계속하시겠습니까?\n\n" + ReEnrollText, "인증 폐기", defaultNo: true)) return false;
         await Api.SendAsync(HttpMethod.Post, "api/admin/devices/" + Uri.EscapeDataString(d.Id) + "/revoke", null);
         await LoadDevicesAsync();
         return true;
@@ -245,7 +247,7 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     private Task DeleteDeviceAsync() => Run(async () =>
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        if (!_dialogs.Confirm("'" + d.Name + "' 장비를 삭제하시겠습니까?", "삭제")) return false;
+        if (!_dialogs.Confirm("'" + d.Name + "' 장비를 삭제하시겠습니까?\n\n" + ReEnrollText, "삭제", defaultNo: true)) return false;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/devices/" + Uri.EscapeDataString(d.Id), null);
         await LoadDevicesAsync();
         return true;
