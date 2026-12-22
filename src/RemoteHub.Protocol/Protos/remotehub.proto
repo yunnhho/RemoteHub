@@ -228,7 +228,7 @@ message CommandResult {
 }
 
 message UpdateAvailable {
-  string version = 1;
+  string version = 1;        // empty = nothing to install: forget an earlier offer waiting for a retry
   string download_path = 2;  // relative to server base url, GET with "Authorization: Device <token>"
   string sha256_hex = 3;     // of the package bytes
   string signature_b64 = 4;  // RSA PKCS#1 v1.5 SHA-256 signature over UTF-8 "<version>|<sha256_hex lower-case>" (ReleaseSignature)

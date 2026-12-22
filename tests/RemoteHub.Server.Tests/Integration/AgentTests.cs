@@ -225,7 +225,7 @@ public class AgentTests(ServerFixture f)
         (await http.PostAsync("/api/admin/releases", Form(version, package, signature))).StatusCode.Should().Be(HttpStatusCode.Conflict);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
 
-        var update = (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser);
+        var update = await ExpectOfferAsync(agent);
         update.Version.Should().Be(version);
         update.Sha256Hex.Should().Be(Convert.ToHexStringLower(SHA256.HashData(package)));
         update.SignatureB64.Should().Be(signature);
@@ -264,18 +264,30 @@ public class AgentTests(ServerFixture f)
         await agent.SendAsync(MsgType.Heartbeat, Beat(version[..^2]));
         for (var i = 0; i < 100 && f.Get<Presence>().Get(deviceId)?.LastHeartbeat is null; i++) await Task.Delay(20);
         await f.Get<AgentPush>().OfferToAllAsync();
-        await f.Get<AgentPush>().PushConfigToAllAsync();
-        (await agent.ReceiveAsync())!.Type.Should().Be(MsgType.AgentConfig, "the release is for another group");
+        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Should().Be(new UpdateAvailable(), "the release is for another group");
 
         var name = ServerFixture.UniqueName("Moved");
         (await http.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId = target })).StatusCode.Should().Be(HttpStatusCode.OK);
-        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
+        (await ExpectOfferAsync(agent)).Version.Should().Be(version);
 
         // A PC of a deleted group counts as one without a group.
         (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = new[] { 0 } })).StatusCode.Should().Be(HttpStatusCode.NoContent);
         (await http.DeleteAsync($"/api/admin/customers/{target}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
-        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
-        await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = Array.Empty<int>() });
+        (await ExpectOfferAsync(agent)).Version.Should().Be(version);
+
+        // The rollout was stopped: an agent that failed before must drop its pending retry.
+        (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = Array.Empty<int>() })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Should().Be(new UpdateAvailable());
+    }
+
+    /// <summary>Skips "nothing to install" (an empty version).</summary>
+    private static async Task<UpdateAvailable> ExpectOfferAsync(WsPeer agent)
+    {
+        while (true)
+        {
+            var offer = (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser);
+            if (offer.Version.Length > 0) return offer;
+        }
     }
 
     [Fact]
@@ -346,7 +358,7 @@ public class AgentTests(ServerFixture f)
         (await agent.ReceiveAsync())!.Type.Should().Be(MsgType.AgentConfig, "no update offer while a remote session is active");
 
         await agent.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = start.SessionId, Reason = "helper_failed" });
-        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
+        (await ExpectOfferAsync(agent)).Version.Should().Be(version);
         await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = Array.Empty<int>() });
 
         // Only the newest upload can still be changed.
