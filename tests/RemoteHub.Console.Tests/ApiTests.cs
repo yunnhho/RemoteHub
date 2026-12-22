@@ -191,7 +191,7 @@ public class ApiClientTests
     public async Task Multipart_ParsesResponse()
     {
         var (c, h) = Make();
-        h.Respond = _ => FakeHandler.Json("""{"id":1,"version":"1.0","rolloutPercent":10}""");
+        h.Respond = _ => FakeHandler.Json("""{"id":1,"version":"1.0","allGroups":true}""");
 
         using var form = new MultipartFormDataContent { { new StringContent("1.0"), "version" } };
         (await c.SendMultipartAsync<ReleaseDto>("api/admin/releases", form)).Version.Should().Be("1.0");

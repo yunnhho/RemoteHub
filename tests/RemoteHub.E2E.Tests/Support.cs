@@ -25,6 +25,8 @@ public sealed class FakeDialogs : IDialogService
         }
         return null;
     }
+    public RemoteHub.Console.Models.ReleaseTarget? Target { get; set; }
+    public RemoteHub.Console.Models.ReleaseTarget? PickReleaseTarget(IReadOnlyList<RemoteHub.Console.Models.NamedItem> groups, RemoteHub.Console.Models.ReleaseTarget current) => Target;
     public string[]? PickFiles(string filter) => null;
     public string? PickFolder() => null;
     public void CopyText(string text) { }

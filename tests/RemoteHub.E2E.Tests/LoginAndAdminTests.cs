@@ -172,14 +172,15 @@ public sealed class LoginAndAdminTests(E2EServer server)
         vm.ReleaseVersion = version;
         vm.ReleasePackagePath = pkg;
         vm.ReleaseSignature = E2EServer.SignRelease(version, new byte[] { 1, 2, 3, 4, 5 });
-        vm.ReleaseRollout = 0;
+        vm.ReleaseTarget = new(false, []);
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         var rel = vm.Releases.Single(r => r.Version == version);
         rel.Id.Should().BePositive();
         rel.CreatedAt.Should().NotBeNull();
-        rel.RolloutPercent.Should().Be(0);
-        await vm.SetRolloutAsync(rel, 30);
-        vm.Releases.Single(r => r.Version == version).RolloutPercent.Should().Be(30);
+        rel.TargetText.Should().Be("대상 없음");
+        dialogs.Target = new(false, [0, cust.Id]);
+        await vm.ChangeTargetCommand.ExecuteAsync(rel);
+        vm.Releases.Single(r => r.Version == version).GroupIds.Should().Equal(0, cust.Id);
 
         // ---- settings ----
         vm.ProtectionPassword = "protect-pass-123";

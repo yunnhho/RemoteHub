@@ -19,6 +19,8 @@ public interface IDialogService
     /// and focused. Returns null when cancelled.
     /// </summary>
     string? PromptPassword(string title, string label, Func<string, Task<string?>> check);
+    /// <summary>전체, or any of the groups. Returns null when cancelled.</summary>
+    Models.ReleaseTarget? PickReleaseTarget(IReadOnlyList<Models.NamedItem> groups, Models.ReleaseTarget current);
     /// <param name="filter">Same format as OpenFileDialog.Filter.</param>
     string[]? PickFiles(string filter);
     string? PickFolder();

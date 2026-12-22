@@ -60,6 +60,9 @@ public sealed class WpfDialogService : IDialogService
     public string? PromptPassword(string title, string label, Func<string, Task<string?>> check) =>
         PromptDialog.Ask(Owner, title, label, "", isPassword: true, check);
 
+    public ReleaseTarget? PickReleaseTarget(IReadOnlyList<NamedItem> groups, ReleaseTarget current) =>
+        ReleaseTargetDialog.Ask(Owner, groups, current);
+
     public string[]? PickFiles(string filter)
     {
         var d = new OpenFileDialog { Multiselect = true, Filter = filter };

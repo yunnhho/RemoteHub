@@ -8,7 +8,24 @@ using RemoteHub.Server.Security;
 
 namespace RemoteHub.Server.Api;
 
-public sealed record RolloutRequest(int RolloutPercent);
+/// <summary>Who gets a release. Both missing (an older Console) is refused, never read as "nobody" or "everybody".</summary>
+/// <param name="GroupIds">0 = the devices without a group. Empty = nobody. Ignored when AllGroups is true.</param>
+public sealed record RolloutRequest(bool? AllGroups, List<int>? GroupIds)
+{
+    /// <summary>Form fields allGroups ("true"/"false") and groupIds ("0,3"). Null = not readable.</summary>
+    public static RolloutRequest? Parse(string? allGroups, string? groupIds)
+    {
+        if (!bool.TryParse(allGroups, out var all)) return null;
+        var ids = new List<int>();
+        foreach (var part in (groupIds ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!int.TryParse(part, out var id)) return null;
+            ids.Add(id);
+        }
+        return new RolloutRequest(all, ids);
+    }
+}
+
 /// <summary>Query string of the audit list and its count. An action ending in * matches by prefix.</summary>
 public sealed record AuditFilter(DateTimeOffset? From, DateTimeOffset? To, Guid? DeviceId, string? DeviceName, string? Actor, string? Action)
 {
@@ -38,7 +55,7 @@ public static class AdminSystemEndpoints
         admin.MapGet("/audit", QueryAuditAsync);
         admin.MapGet("/audit/count", async (AppDb db, [AsParameters] AuditFilter filter) => Results.Ok(new { total = await filter.Apply(db).CountAsync() }));
         admin.MapGet("/releases", async (AppDb db) => Results.Ok(await db.AgentReleases.OrderByDescending(r => r.CreatedAt)
-            .Select(r => new { r.Id, r.Version, r.Size, r.Sha256, r.RolloutPercent, r.CreatedAt }).ToListAsync()));
+            .Select(r => new { r.Id, r.Version, r.Size, r.Sha256, r.AllGroups, r.GroupIds, r.CreatedAt }).ToListAsync()));
         admin.MapPost("/releases", CreateReleaseAsync);
         admin.MapPut("/releases/{id:int}", UpdateReleaseAsync);
         admin.MapGet("/settings", async (AppDb db) => Results.Ok(new
@@ -74,7 +91,8 @@ public static class AdminSystemEndpoints
 
         var version = form["version"].ToString().Trim();
         if (!Version.TryParse(version, out _) || version.Length > 50) return Api.BadRequest("invalid_version");
-        if (!int.TryParse(form["rolloutPercent"], out var percent) || percent is < 0 or > 100) return Api.BadRequest("invalid_rollout");
+        var (target, targetError) = await ReadTargetAsync(db, RolloutRequest.Parse(form["allGroups"], form["groupIds"]));
+        if (targetError is not null) return targetError;
         var signature = form["signature"].ToString().Trim();
         if (!IsBase64(signature)) return Api.BadRequest("invalid_signature");
         var file = form.Files["package"];
@@ -91,15 +109,26 @@ public static class AdminSystemEndpoints
         var release = new AgentRelease
         {
             Version = version, Package = bytes, Size = bytes.Length, Sha256 = sha256,
-            Signature = signature, RolloutPercent = percent, CreatedAt = clock.GetUtcNow(),
+            Signature = signature, AllGroups = target.All, GroupIds = target.GroupIds, CreatedAt = clock.GetUtcNow(),
         };
         db.AgentReleases.Add(release);
         if (await AdminOrgEndpoints.SaveOrConflictAsync(db, "version_exists", audit, me.Login, "admin.release.create", null,
-                () => new { release.Id, release.Version, release.Sha256, release.RolloutPercent }) is { } err)
+                () => new { release.Id, release.Version, release.Sha256, release.AllGroups, release.GroupIds }) is { } err)
             return err;
         await push.OfferToAllAsync();
         return Results.Created($"/api/admin/releases/{release.Id}",
-            new { release.Id, release.Version, release.Size, release.Sha256, release.RolloutPercent, release.CreatedAt });
+            new { release.Id, release.Version, release.Size, release.Sha256, release.AllGroups, release.GroupIds, release.CreatedAt });
+    }
+
+    /// <summary>Error is set when the target is missing or names a group that does not exist.</summary>
+    private static async Task<((bool All, List<int> GroupIds) Target, IResult? Error)> ReadTargetAsync(AppDb db, RolloutRequest? req)
+    {
+        if (req is { AllGroups: true }) return ((true, []), null);
+        if (req?.GroupIds is null) return ((false, []), Api.BadRequest("invalid_rollout", "배포 대상을 읽을 수 없습니다."));
+        var ids = req.GroupIds.Distinct().Order().ToList();
+        var groups = ids.Where(i => i != Rbac.NoGroup).ToList();
+        var known = await db.Customers.CountAsync(c => groups.Contains(c.Id));
+        return ((false, ids), known == groups.Count ? null : AdminOrgEndpoints.UnknownGroup);
     }
 
     private static bool IsBase64(string s)
@@ -111,11 +140,12 @@ public static class AdminSystemEndpoints
 
     private static async Task<IResult> UpdateReleaseAsync(int id, RolloutRequest req, CurrentAdmin me, AppDb db, Audit audit, AgentPush push)
     {
-        if (req.RolloutPercent is < 0 or > 100) return Api.BadRequest("invalid_rollout");
+        var (target, targetError) = await ReadTargetAsync(db, req);
+        if (targetError is not null) return targetError;
         if (!await db.AgentReleases.AnyAsync(r => r.Id == id)) return Api.NotFound();
-        if (await db.AgentReleases.AnyAsync(r => r.Id > id)) return Api.Conflict("not_latest", "가장 최근에 올린 버전의 배포 비율만 바꿀 수 있습니다.");
-        await audit.SaveAuditedAsync(db, me.Login, "admin.release.update", null, () => new { id, req.RolloutPercent },
-            () => db.AgentReleases.Where(r => r.Id == id).ExecuteUpdateAsync(u => u.SetProperty(r => r.RolloutPercent, req.RolloutPercent)));
+        if (await db.AgentReleases.AnyAsync(r => r.Id > id)) return Api.Conflict("not_latest", "가장 최근에 올린 버전의 배포 대상만 바꿀 수 있습니다.");
+        await audit.SaveAuditedAsync(db, me.Login, "admin.release.update", null, () => new { id, allGroups = target.All, target.GroupIds },
+            () => db.AgentReleases.Where(r => r.Id == id).ExecuteUpdateAsync(u => u.SetProperty(r => r.AllGroups, target.All).SetProperty(r => r.GroupIds, target.GroupIds)));
         await push.OfferToAllAsync();
         return Results.NoContent();
     }

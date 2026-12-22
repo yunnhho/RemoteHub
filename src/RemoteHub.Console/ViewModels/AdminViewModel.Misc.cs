@@ -10,9 +10,6 @@ namespace RemoteHub.Console.ViewModels;
 public sealed partial class AdminViewModel
 {
     public const int AuditPageSize = 100;
-    /// <summary>A new release goes to a few PCs first; raise it once they are fine.</summary>
-    public const int DefaultRollout = 10;
-    public static int[] Rollouts { get; } = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 
     public ObservableCollection<EnrollCodeDto> Codes { get; } = new();
     public ObservableCollection<AuditEntryDto> Audit { get; } = new();
@@ -45,7 +42,8 @@ public sealed partial class AdminViewModel
     /// <summary>Read from <see cref="ReleaseSignaturePath"/>.</summary>
     [ObservableProperty] private string _releaseSignature = "";
     [ObservableProperty] private string _releaseSignaturePath = "";
-    [ObservableProperty] private int _releaseRollout = DefaultRollout;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ReleaseTargetText))] private ReleaseTarget _releaseTarget = ReleaseTarget.Everyone;
+    public string ReleaseTargetText => ReleaseTarget.Describe(GroupChoices);
     [ObservableProperty] private ReleaseDto? _selectedRelease;
 
     /// <summary>Set from the PasswordBox code-behind.</summary>
@@ -139,7 +137,11 @@ public sealed partial class AdminViewModel
     private async Task LoadReleasesAsync()
     {
         var releases = await Api.GetAsync<List<ReleaseDto>>("api/admin/releases");
-        foreach (var r in releases) r.IsLatest = releases.All(x => x.Id <= r.Id);
+        foreach (var r in releases)
+        {
+            r.IsLatest = releases.All(x => x.Id <= r.Id);
+            r.TargetText = r.Target.Describe(GroupChoices);
+        }
         Replace(Releases, releases);
     }
 
@@ -196,23 +198,36 @@ public sealed partial class AdminViewModel
         pkg.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         form.Add(pkg, "package", Path.GetFileName(ReleasePackagePath));
         form.Add(new StringContent(ReleaseSignature.Trim()), "signature");
-        form.Add(new StringContent(ReleaseRollout.ToString()), "rolloutPercent");
+        form.Add(new StringContent(ReleaseTarget.AllGroups ? "true" : "false"), "allGroups");
+        form.Add(new StringContent(string.Join(',', ReleaseTarget.GroupIds)), "groupIds");
         await Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
-        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ReleaseSignaturePath = ""; ReleaseRollout = DefaultRollout;
+        ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ReleaseSignaturePath = ""; ReleaseTarget = ReleaseTarget.Everyone;
         await LoadReleasesAsync();
     }, "릴리스를 업로드했습니다.");
 
-    /// <summary>From the dropdown in the list. PCs start updating at once, so it asks first.</summary>
-    public Task SetRolloutAsync(ReleaseDto r, int percent) => Run(async () =>
+    [RelayCommand]
+    private Task PickUploadTargetAsync() => Run(async () =>
     {
-        try
-        {
-            if (!_dialogs.Confirm(r.Version + " 버전의 배포 비율을 " + r.RolloutPercent + "%에서 " + percent + "%로 바꾸시겠습니까?", "배포 비율 변경")) return;
-            await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { rolloutPercent = percent });
-            await LoadReleasesAsync();
-            StatusText = "배포 비율을 변경했습니다.";
-        }
-        finally { Replace(Releases, Releases.ToList()); } // the dropdown shows the real value again after a refusal
+        await LoadCustomersAsync(); // another admin may have added or deleted a group
+        ReleaseTarget = _dialogs.PickReleaseTarget(GroupChoices.ToList(), ReleaseTarget) ?? ReleaseTarget;
+    });
+
+    /// <summary>From the button in the list. PCs start updating at once, so it asks first.</summary>
+    [RelayCommand]
+    private Task ChangeTargetAsync(ReleaseDto picked) => Run(async () =>
+    {
+        // Another admin may have changed the groups or the target: a group missing here would be dropped from the release.
+        await LoadCustomersAsync();
+        await LoadReleasesAsync();
+        var r = Releases.FirstOrDefault(x => x.Id == picked.Id) ?? picked;
+        if (_dialogs.PickReleaseTarget(GroupChoices.ToList(), r.Target) is not { } target) return;
+        var current = r.GroupIds.Where(id => GroupChoices.Any(g => g.Id == id)); // without deleted groups
+        if (target.AllGroups == r.AllGroups && target.GroupIds.ToHashSet().SetEquals(current)) return;
+        var text = target.Describe(GroupChoices);
+        if (!_dialogs.Confirm(r.Version + " 버전의 배포 대상을 바꾸시겠습니까?\n\n현재: " + r.TargetText + "\n변경: " + text, "배포 대상 변경")) return;
+        await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { allGroups = target.AllGroups, groupIds = target.GroupIds });
+        await LoadReleasesAsync();
+        StatusText = "배포 대상을 변경했습니다.";
     });
 
     // ---- settings ----
