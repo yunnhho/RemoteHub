@@ -9,7 +9,8 @@ public interface IDialogService
 {
     /// <summary>A file is already there. <paramref name="several"/> adds "모두 적용"; ForAll tells whether it was checked.</summary>
     (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several);
-    bool Confirm(string message, string title);
+    /// <param name="defaultNo">For what cannot be undone: 아니요 has the focus, so a stray Enter changes nothing.</param>
+    bool Confirm(string message, string title, bool defaultNo = false);
     void Info(string message, string title = "RemoteHub");
     void Error(string message, string title = "오류");
     /// <summary>Returns null when cancelled.</summary>

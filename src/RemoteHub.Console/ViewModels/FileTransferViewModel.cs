@@ -254,16 +254,22 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     // ---- remote pane ----
     private int _remoteRequests;
+    /// <summary>The folder whose list is on screen; null until the first one arrived.</summary>
+    private string? _shownRemoteDir;
 
-    /// <summary>The latest request wins: several can be under way on different sessions, and answers may arrive in any order.</summary>
+    /// <summary>
+    /// The latest request wins: several can be under way on different sessions, and answers may arrive in any order.
+    /// When it fails, the path goes back to the folder on screen: uploads and new folders go where the path says.
+    /// </summary>
     [RelayCommand]
     public async Task RefreshRemoteAsync()
     {
         var request = ++_remoteRequests;
+        var dir = RemoteDir;
         try
         {
             StatusText = "원격 목록을 가져오는 중…";
-            var entries = await _service.ListAsync(RemoteDir, false, _cts.Token);
+            var entries = await _service.ListAsync(dir, false, _cts.Token);
             if (request != _remoteRequests) return;
             Replace(RemoteItems, entries.OrderByDescending(x => x.IsDirectory).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(e => new FileItem
@@ -271,9 +277,17 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
                     Name = e.Name, FullPath = e.FullPath, IsDirectory = e.IsDirectory, Size = (long)e.Size,
                     Modified = e.ModifiedUnixMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(e.ModifiedUnixMs).LocalDateTime : null,
                 }).ToList());
+            _shownRemoteDir = dir;
             StatusText = "";
         }
-        catch (Exception ex) when (IsReportable(ex)) { if (request == _remoteRequests) StatusText = ex.Message; }
+        catch (Exception ex) when (IsReportable(ex))
+        {
+            if (request != _remoteRequests) return;
+            StatusText = ex.Message;
+            if (_shownRemoteDir == null || _shownRemoteDir == dir) return;
+            StatusText = "'" + (dir.Length == 0 ? "드라이브 목록" : dir) + "' 폴더를 열지 못했습니다: " + ex.Message;
+            if (RemoteDir == dir) RemoteDir = _shownRemoteDir; // else the user is already typing another one
+        }
     }
 
     /// <summary>Everything but cancellation is shown to the user: an exception escaping an async command crashes the app.</summary>
@@ -312,7 +326,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private async Task RemoteDeleteAsync(IList? selected)
     {
         var items = SelectedItems(selected, SelectedRemote);
-        if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "원격 장비에서 삭제하시겠습니까?"), "삭제")) return;
+        if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "원격 장비에서 영구 삭제하시겠습니까?")
+                + "\n\n폴더: " + RemotePath.Parent(items[0].FullPath) + "\n휴지통으로 이동하지 않으므로 되돌릴 수 없습니다.", "삭제", defaultNo: true)) return;
         var errors = new List<string>();
         foreach (var item in items)
         {

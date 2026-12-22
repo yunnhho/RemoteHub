@@ -9,7 +9,7 @@ namespace RemoteHub.Console.Tests;
 
 public class AdminViewModelTests
 {
-    private static (AdminViewModel vm, Harness h) Make()
+    internal static (AdminViewModel vm, Harness h) Make()
     {
         var h = new Harness();
         h.Http.Respond = r => r.Method == HttpMethod.Get
