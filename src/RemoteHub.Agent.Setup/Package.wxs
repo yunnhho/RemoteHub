@@ -120,7 +120,7 @@
 
     <!-- A failed custom action during removal is almost always a wrong/missing password; give it a clear message. -->
     <UI>
-      <Error Id="1722" Message="작업이 실패했습니다. 제거 중이라면 제거 암호가 없거나 올바르지 않은 것입니다. msiexec /x 에 UNINSTALL_PASSWORD=암호 를 지정하세요. (관리자 권한 필요) 세부 정보: [2] [3]" />
+      <Error Id="1722" Message="작업이 실패했습니다. 제거 중이라면 제거 암호가 없거나 올바르지 않거나, 관리자 권한 없이 연 창에서 실행한 것입니다. 관리자 권한으로 연 창에서 msiexec /x 에 UNINSTALL_PASSWORD=암호 를 지정하세요. 세부 정보: [2] [3]" />
     </UI>
   </Package>
 </Wix>

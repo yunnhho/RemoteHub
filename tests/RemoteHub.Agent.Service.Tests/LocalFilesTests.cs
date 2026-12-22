@@ -225,6 +225,39 @@ namespace RemoteHub.Agent.Service.Tests
             }
         }
 
+        /// <summary>SEC-7: a removal started without elevation runs this check with a token that may not read the data dir.</summary>
+        [Fact]
+        public void UnreadableDataDir_RefusesEvenTheRightPassword_MissingDir_Allows()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = t.Combine("RemoteHub");
+                Directory.CreateDirectory(dir);
+                var paths = new AgentPaths(dir);
+                File.WriteAllText(paths.DeviceDat, "x");
+                ProtectionStore.Save(paths.ProtectDat, Pbkdf2.Hash("pw", Encoding.ASCII.GetBytes("saltsalt"), 100));
+                Assert.False(UninstallGuard.Allow(paths, "", "wrong", DateTime.UtcNow));
+                Assert.True(UninstallGuard.Allow(paths, "", "pw", DateTime.UtcNow));
+
+                var me = WindowsIdentity.GetCurrent().User;
+                var denied = Directory.GetAccessControl(dir);
+                denied.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.ReadAndExecute,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Deny));
+                Directory.SetAccessControl(dir, denied);
+                try
+                {
+                    Assert.False(UninstallGuard.Allow(paths, "", "wrong", DateTime.UtcNow));
+                    Assert.False(UninstallGuard.Allow(paths, "", "pw", DateTime.UtcNow));
+                }
+                finally
+                {
+                    denied.RemoveAccessRuleAll(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Deny));
+                    Directory.SetAccessControl(dir, denied);
+                }
+                Assert.True(UninstallGuard.Allow(new AgentPaths(t.Combine("never-installed")), "", "", DateTime.UtcNow));
+            }
+        }
+
         [Theory]
         [InlineData("pw")]
         [InlineData("")]
