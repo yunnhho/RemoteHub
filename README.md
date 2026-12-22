@@ -94,7 +94,7 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 ## 서버 감시
 
-`https://<서버>/health`는 로그인 없이 서버, DB, 정기 백업 상태를 알려 줍니다(정상 200, 이상 503). 서버가 아닌, 늘 켜 두는 PC에서 `monitor-server.ps1`이 1분마다 확인합니다. 3번 연속 실패하면(서버가 꺼지면 약 4분 뒤) 그 PC 화면에 Windows 알림을 띄우고 이벤트 로그(응용 프로그램, 원본 `RemoteHubMonitor`)에 남깁니다. 계속 이상하면 1시간마다 다시 알리고, 해결되면 정상 알림을 띄웁니다.
+`https://<서버>/health`는 로그인 없이 서버, DB(읽기와 쓰기), 정기 백업 상태를 알려 줍니다(정상 200, 이상 503). 서버가 아닌, 늘 켜 두는 PC에서 `monitor-server.ps1`이 1분마다 확인합니다. 3번 연속 실패하면(서버가 꺼지면 약 4분 뒤) 그 PC 화면에 Windows 알림을 띄우고 이벤트 로그(응용 프로그램, 원본 `RemoteHubMonitor`)에 남깁니다. 계속 이상하면 1시간마다 다시 알리고, 해결되면 정상 알림을 띄웁니다.
 
 설치는 알림을 볼 사용자로 로그인한 관리자 PowerShell에서 합니다. 서버 주소는 그 PC의 `console.json`에서 읽습니다: `powershell -ExecutionPolicy Bypass -File monitor-server.ps1 -Install` (제거 `-Uninstall`, 한 번만 확인 `-Once`). 그 사용자가 로그인해 있는 동안만 동작하며, PC가 꺼지거나 절전 상태면 감시하지 않습니다.
 

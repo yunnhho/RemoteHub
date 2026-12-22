@@ -4,6 +4,7 @@ using FluentAssertions;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using RemoteHub.Server.Data;
 
 namespace RemoteHub.Server.Tests.Integration;
@@ -120,6 +121,47 @@ public sealed class BackupTests(ServerFixture f) : IDisposable
         backups.Due().Should().BeTrue("the server was off at 02:00");
         Existing("20261222-020000");
         backups.Due().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Health_FailsWhileTheDatabaseCannotBeWritten()
+    {
+        async Task Set(string mode)
+        {
+            await using var master = new SqlConnection("Server=.\\SQLEXPRESS;Database=master;Trusted_Connection=True;TrustServerCertificate=True");
+            await master.OpenAsync();
+            await using var alter = new SqlCommand($"ALTER DATABASE [{f.DbName}] SET {mode} WITH ROLLBACK IMMEDIATE", master);
+            await alter.ExecuteNonQueryAsync();
+            SqlConnection.ClearAllPools();
+        }
+        var probe = f.Get<WriteProbe>();
+        await Set("READ_ONLY");
+        try
+        {
+            (await f.Client().GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.OK, "a request does not test it itself");
+            await probe.RunAsync(default);
+            var r = await f.Client().GetAsync("/health");
+            r.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+            (await r.Content.ReadAsStringAsync()).Should().Contain("\"database\":\"failed\"");
+        }
+        finally { await Set("READ_WRITE"); }
+
+        await probe.RunAsync(default);
+
+        (await f.Client().GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.OK);
+        await using var db = f.Db();
+        (await db.Settings.AnyAsync(s => s.Key == "write-test")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task WriteProbe_IsHealthyAfterAStart_AndFailsWhenItStopsRunning()
+    {
+        var probe = new WriteProbe(f.Get<IDbContextFactory<AppDb>>(), _clock, NullLogger<WriteProbe>.Instance);
+        probe.Healthy.Should().BeTrue();
+        _clock.Local = _clock.Local.AddMinutes(3.1);
+        probe.Healthy.Should().BeFalse();
+        await probe.RunAsync(default);
+        probe.Healthy.Should().BeTrue();
     }
 
     [Fact]
