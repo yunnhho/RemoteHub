@@ -47,14 +47,14 @@ public sealed class BackupTests(ServerFixture f) : IDisposable
     {
         var backups = Make();
         for (var day = 5; day <= 21; day++) Existing($"202612{day:00}-020000");
-        foreach (var name in new[] { "20261222-020000.partial", "my notes" }) Existing(name);
+        foreach (var name in new[] { "20261222-020000.partial", "20261201-210000-before-update.partial", "20261201-210000-before-update", "my notes" }) Existing(name);
 
         var folder = await backups.RunAsync(default);
 
         Path.GetFileName(folder).Should().Be("20261222-090000");
         Directory.GetFiles(folder).Select(Path.GetFileName).Should().BeEquivalentTo("RemoteHub.bak", "appsettings.json", "hub.pfx");
         Directory.GetDirectories(Root).Select(Path.GetFileName).Should().BeEquivalentTo(
-            Enumerable.Range(9, 13).Select(day => $"202612{day:00}-020000").Append("20261222-090000").Append("my notes"));
+            Enumerable.Range(9, 13).Select(day => $"202612{day:00}-020000").Concat(["20261222-090000", "20261201-210000-before-update", "my notes"]));
         backups.Healthy().Should().BeTrue();
         await using var master = new SqlConnection("Server=.\\SQLEXPRESS;Database=master;Trusted_Connection=True;TrustServerCertificate=True");
         await master.OpenAsync();

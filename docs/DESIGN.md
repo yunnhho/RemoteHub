@@ -223,10 +223,12 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성.
 
 ## 서버 설치 (`--setup`)
-- 서버 setup이 관리자 권한으로 `RemoteHub.Server.exe --setup`을 실행하고 입력을 stdin JSON으로 넘김(비밀번호가 명령줄에 남지 않음). 결과는 stdout 마지막 줄의 JSON `{ok, certPin, adminCreated, error}`.
-- 순서: 입력 검증 → (업데이트면 `usp_BackupBeforeUpdate`) → 마이그레이션 → 서비스 계정 권한(`usp_GrantServiceAccount`) → 사용자가 없을 때만 최초 Admin → 인증서 → 설정 파일. 설정 파일이 있으면 설치된 것으로 보고, 기존 값은 바꾸지 않음.
+- 서버 setup이 관리자 권한으로 `RemoteHub.Server.exe --setup`을 실행하고 입력을 stdin JSON으로 넘김(비밀번호가 명령줄에 남지 않음). 결과는 stdout 마지막 줄의 JSON `{ok, certPin, adminCreated, error, warning, backup}`.
+- 순서: 입력 검증 → DB에 이 버전이 모르는 마이그레이션이 있으면 거부 → (기존 DB면) 업데이트 전 백업 → 마이그레이션 → 서비스 계정 권한(`usp_GrantServiceAccount`) → 사용자가 없을 때만 최초 Admin → 인증서 → 설정 파일. 설정 파일이 있으면 설치된 것으로 보고, 기존 값은 바꾸지 않음.
 - `%ProgramData%\RemoteHub Server\appsettings.json`은 Windows 서비스로 실행될 때만 읽음. DACL은 SYSTEM·Administrators 전체, 서비스 계정 읽기. 다른 계정이 미리 만든 폴더면 거부.
 - 설정에 `Backup`이 없으면 `{Folder: D:\RH_Backup, Time: 02:00, KeepDays: 14}`를 넣고, 폴더를 SYSTEM·Administrators 전체, 서비스 계정·SQL Server 계정 수정 권한으로 만듦(인증서 개인키가 들어가므로 그 밖의 계정은 접근 불가). 디스크가 없으면 설치는 끝내고 결과의 `warning`으로 알림.
+- 업데이트 전 백업은 정기 백업과 같은 형식의 `<yyyyMMdd-HHmmss>-before-update` 폴더(`Backup:Folder`, 없거나 쓸 수 없으면 데이터 폴더의 `backups`). 실패하면 업데이트하지 않음. 이름이 달라 정기 백업으로 세지도, 보관 기간으로 지우지도 않음. `usp_BackupBeforeUpdate`는 더 이상 쓰지 않음.
+- setup의 업데이트 순서: 새 파일을 `RemoteHub Server.new`에 복사(서버는 켜진 채) → 서비스 중지 → `--setup` → 폴더 이름 바꾸기(옛 것은 `.old`) → 시작 → 443 응답 뒤 `.old` 삭제. 이름을 바꾸기 전이나 바꾸다 실패하면 옛 버전을 다시 시작함. 옛 버전도 시작할 때 모르는 마이그레이션이 있으면 스스로 멈추므로, 이미 바뀐 DB 위에서 돌지 않음. 되돌리기 절차는 `README.md` "업데이트 되돌리기".
 - DB 초기화는 `BootstrapService`(hosted service)가 Kestrel보다 먼저 실행. 설계: `docs/superpowers/specs/2026-12-16-setup-design.md`.
 
 ## 백업과 상태 확인
