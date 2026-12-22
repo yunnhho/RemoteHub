@@ -502,7 +502,10 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             var work = t.RunAsync(run, ct);
             UpdateCounts();
             var skipped = await work;
-            if (skipped > 0) status += " (이미 있는 파일 " + skipped + "개 건너뜀)";
+            var left = new List<string>();
+            if (skipped > 0) left.Add("이미 있는 파일 " + skipped + "개 건너뜀");
+            if (t.MissingFolders > 0) left.Add("읽지 못한 폴더 " + t.MissingFolders + "개 제외");
+            if (left.Count > 0) status += " (" + string.Join(", ", left) + ")";
         }
         catch (OperationCanceledException) { (phase, status) = (TransferPhase.Cancelled, "취소됨"); }
         catch (Exception ex) { (phase, status) = (TransferPhase.Failed, "실패: " + ex.Message); }

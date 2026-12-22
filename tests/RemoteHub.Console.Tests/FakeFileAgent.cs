@@ -22,6 +22,7 @@ internal sealed class FakeFileAgent
     public readonly List<FileOp> Zips = new();
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
+    public readonly List<string> ListSkipped = new();
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
     /// <summary>Downloads answer with empty chunks, like an agent up to 1.0.9 whose file was emptied meanwhile.</summary>
     public bool EmptyChunks;
@@ -126,6 +127,7 @@ internal sealed class FakeFileAgent
                         var resp = new FileListResponse { RequestId = l.RequestId, Path = l.Path };
                         if (l.Path == "C:\\denied") resp.Error = new Error { Code = "forbidden" };
                         else resp.Entries.AddRange(ListEntries);
+                        if (l.Recursive) resp.Skipped.AddRange(ListSkipped);
                         await Conn.SendAsync(MsgType.FileListResponse, resp, ct);
                         break;
                     case MsgType.FileOp:

@@ -133,18 +133,20 @@ namespace RemoteHub.Agent.Service
                 {
                     var dir = PathGuard.Normalize(req.Path);
                     if (!Directory.Exists(dir)) throw new DirectoryNotFoundException("not found: " + dir);
-                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries);
+                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries, resp.Skipped);
                 }
                 if (resp.CalculateSize() > ProtocolInfo.MaxMessageSize - 1024)
                 {
                     // ponytail: one message per listing; paging would need a proto change.
                     resp.Entries.Clear();
+                    resp.Skipped.Clear();
                     resp.Error = new Error { Code = "too_large", Message = "목록이 너무 큽니다. 하위 폴더를 나눠 요청하세요." };
                 }
             }
             catch (Exception ex) when (IsFileError(ex))
             {
                 resp.Entries.Clear();
+                resp.Skipped.Clear();
                 resp.Error = ToError(ex);
             }
             await SendAsync(MsgType.FileListResponse, resp, ct).ConfigureAwait(false);
@@ -159,7 +161,8 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries)
+        /// <param name="skipped">recursive only: folders listed without (all of) their content</param>
+        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries, ICollection<string> skipped)
         {
             foreach (var info in dir.EnumerateFileSystemInfos())
             {
@@ -172,11 +175,11 @@ namespace RemoteHub.Agent.Service
                     Size = isDir ? 0 : (ulong)((FileInfo)info).Length,
                     ModifiedUnixMs = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
                 });
+                if (!recursive || !isDir) continue;
                 // Reparse points (junctions) are listed but not followed to avoid cycles.
-                if (!recursive || !isDir || (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                try { AddDirectory((DirectoryInfo)info, true, entries); }
-                catch (UnauthorizedAccessException) { }
-                catch (IOException) { }
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0) { skipped.Add(info.FullName); continue; }
+                try { AddDirectory((DirectoryInfo)info, true, entries, skipped); }
+                catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { skipped.Add(info.FullName); }
             }
         }
 

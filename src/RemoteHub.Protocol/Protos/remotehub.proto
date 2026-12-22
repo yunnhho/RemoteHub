@@ -343,6 +343,7 @@ message FileListResponse {
   string path = 2;
   repeated FileEntry entries = 3;
   Error error = 4;
+  repeated string skipped = 5; // recursive: folders whose content is missing (unreadable, or a link that is not followed)
 }
 
 message FileUploadBegin {

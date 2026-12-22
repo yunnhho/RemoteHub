@@ -159,14 +159,18 @@ public sealed class FileSession : IDisposable
     private const string FileChanged = "전송 중 파일이 바뀌었습니다. 다시 시도하세요.";
 
     // ---- list / ops ----
-    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct)
+    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
+        (await RequestListAsync(path, recursive, ct)).Entries;
+
+    /// <summary>The whole answer: also names the folders a recursive listing had to leave out.</summary>
+    public async Task<FileListResponse> RequestListAsync(string path, bool recursive, CancellationToken ct)
     {
         var id = NewId();
         var env = await RequestAsync(MsgType.FileListRequest, new FileListRequest { RequestId = id, Path = path, Recursive = recursive }, id,
             recursive ? _checkTimeout : _timeout, ct);
         var resp = env.Unpack(FileListResponse.Parser);
         if (resp.Error != null && resp.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(resp.Error));
-        return resp.Entries;
+        return resp;
     }
 
     public async Task OpAsync(FileOpKind kind, string path, string newPath = "", bool recursive = false, CancellationToken ct = default,

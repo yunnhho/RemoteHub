@@ -405,6 +405,41 @@ namespace RemoteHub.Agent.Service.Tests
         }
 
         [Fact]
+        public async Task List_Recursive_NamesTheFoldersItLeftOut()
+        {
+            Directory.CreateDirectory(_dir.Combine("ok"));
+            File.WriteAllBytes(_dir.Combine("ok", "in.txt"), Data);
+            Directory.CreateDirectory(_dir.Combine("ok", "locked"));
+            var target = _dir.Combine("ok"); // the link points back up
+            using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                "/c mklink /J \"" + _dir.Combine("ok", "link") + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+                p.WaitForExit();
+            var locked = new DirectoryInfo(_dir.Combine("ok", "locked"));
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+            var acl = locked.GetAccessControl();
+            acl.AddAccessRule(deny);
+            locked.SetAccessControl(acl);
+            try
+            {
+                await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r", Path = _dir.Path, Recursive = true });
+                var all = Expect(MsgType.FileListResponse, FileListResponse.Parser);
+                Assert.Null(all.Error);
+                Assert.Equal(new[] { _dir.Combine("ok", "link"), _dir.Combine("ok", "locked") }, all.Skipped.OrderBy(p => p));
+                Assert.Contains(all.Entries, e => e.Name == "in.txt");
+
+                await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r", Path = _dir.Combine("ok") });
+                Assert.Empty(Expect(MsgType.FileListResponse, FileListResponse.Parser).Skipped); // browsing leaves nothing out
+            }
+            finally
+            {
+                acl.RemoveAccessRule(deny);
+                locked.SetAccessControl(acl);
+                Directory.Delete(_dir.Combine("ok", "link"));
+            }
+        }
+
+        [Fact]
         public async Task List_EmptyPath_ListsDrives()
         {
             await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r" });

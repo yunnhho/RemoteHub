@@ -150,6 +150,31 @@ public sealed class TransferQueueTests : IDisposable
         _agents.Sum(a => a.BeginsOf(@"C:\d\proj\a")).Should().Be(1);
     });
 
+    [Fact]
+    public void DownloadedFolder_TellsHowManyFoldersAreMissing() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        await vm.RefreshRemoteAsync(); // creates the agent
+        _hold.SetResult();
+        _agents[0].Files[@"C:\d\proj\a"] = [1];
+        _agents[0].ListEntries.Add(new FileEntry { Name = "a", FullPath = @"C:\d\proj\a", Size = 1 });
+        var proj = new List<FileItem> { new() { Name = "proj", FullPath = @"C:\d\proj", IsDirectory = true } };
+
+        await vm.DownloadCommand.ExecuteAsync(proj.ToList()); // an older agent sends no skipped folders
+        vm.Transfers.Last().Status.Should().Be("완료");
+
+        _agents[0].ListSkipped.AddRange([@"C:\d\proj\locked", @"C:\d\proj\link"]);
+        Directory.Delete(Path.Combine(_local, "proj"), true);
+        await vm.DownloadCommand.ExecuteAsync(proj.ToList());
+        vm.Transfers.Last().Status.Should().Be("완료 (읽지 못한 폴더 2개 제외)");
+        _notices.Last().Message.Should().Be("proj\n완료 (읽지 못한 폴더 2개 제외)");
+
+        h.Dialogs.ConflictAnswers.Enqueue((ConflictChoice.Skip, true));
+        await vm.DownloadCommand.ExecuteAsync(proj.ToList());
+        vm.Transfers.Last().Status.Should().Be("완료 (이미 있는 파일 1개 건너뜀, 읽지 못한 폴더 2개 제외)");
+    });
+
     private static List<(string Path, string Body)> Jobs(Harness h) =>
         h.Http.Requests.Select((r, i) => (r.RequestUri!.AbsolutePath, h.Http.Bodies[i])).ToList();
 
