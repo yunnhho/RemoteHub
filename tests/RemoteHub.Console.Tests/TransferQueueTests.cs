@@ -227,6 +227,71 @@ public sealed class TransferQueueTests : IDisposable
         _notices.Single().Message.Should().StartWith("성공 1개, 실패 1개\n\ngone - 실패: ");
     });
 
+    /// <summary>Windows standing in for the file window and the main one, watched like App does.</summary>
+    [Fact]
+    public void ClosingAWindow_WhileTransferring_AsksFirst() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var guard = new TransferCloseGuard(h.Dialogs);
+        static T Hidden<T>(T w) where T : Window
+        {
+            (w.ShowInTaskbar, w.ShowActivated, w.WindowStartupLocation, w.Left, w.Top) = (false, false, WindowStartupLocation.Manual, -5000, -5000);
+            return w;
+        }
+        var files = Hidden(new Window { Width = 1, Height = 1 });
+        files.Closed += (_, _) => vm.Dispose();
+        var main = Hidden(new Window { Width = 1, Height = 1 });
+        var open = new List<Window> { files, main };
+        foreach (var w in open.ToList()) w.Closed += (_, _) => open.Remove(w);
+        guard.Watch(files, () => vm.IsTransferring, "파일 전송 창을 닫으시겠습니까?");
+        guard.Watch(main, () => vm.IsTransferring, "프로그램을 닫으시겠습니까?");
+        files.Show();
+        main.Show();
+        async Task Close(Window w)
+        {
+            w.Close();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+
+        var upload = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        await Harness.WaitUntil(() => vm.ActiveTransfers.Count == 1);
+        h.Dialogs.ConfirmResult = false;
+        await Close(files);
+        await Close(main);
+        open.Should().HaveCount(2);
+        h.Dialogs.Confirms.Should().HaveCount(2).And.OnlyContain(m => m.Contains("중단"));
+        h.Dialogs.DefaultNo.Should().HaveCount(2);
+        upload.IsCompleted.Should().BeFalse("the transfer goes on");
+
+        h.Dialogs.ConfirmResult = true;
+        await Close(files);
+        open.Should().Equal(main);
+        await upload.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.Transfers.Single().Status.Should().Be("취소됨");
+
+        h.Dialogs.Confirms.Clear();
+        await Close(main);
+        open.Should().BeEmpty();
+        h.Dialogs.Confirms.Should().BeEmpty("nothing is being transferred");
+    });
+
+    [Fact]
+    public void ClosingAWindow_ByLogoutOrExpiry_IsNotHeldUp() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var guard = new TransferCloseGuard(h.Dialogs);
+        var window = new Window { Width = 1, Height = 1, ShowInTaskbar = false, ShowActivated = false };
+        var closed = 0;
+        window.Closed += (_, _) => closed++;
+        guard.Watch(window, () => true, "?");
+        window.Show();
+        guard.Off = true;
+        window.Close();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        (closed, h.Dialogs.Confirms.Count).Should().Be((1, 0));
+    });
+
     [Fact]
     public void Delete_SeveralItems_AsksOnce_ReportsWhatFailed() => RunUi(async () =>
     {
