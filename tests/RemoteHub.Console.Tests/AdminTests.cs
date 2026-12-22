@@ -22,12 +22,12 @@ public class AdminViewModelTests
                 "/api/admin/enroll-codes" => FakeHandler.Json("""[{"id":3,"customerId":1,"customerName":"ACME","deviceName":"PC"}]"""),
                 "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","deviceId":null,"action":"session.start","detail":"x"}]"""),
                 "/api/admin/audit/count" => FakeHandler.Json("""{"total":1234}"""),
-                "/api/admin/releases" => FakeHandler.Json("""[{"id":1,"version":"0.9.0","rolloutPercent":100},{"id":2,"version":"1.0.0","rolloutPercent":50}]"""),
+                "/api/admin/releases" => FakeHandler.Json("""[{"id":1,"version":"0.9.0","allGroups":true,"groupIds":[]},{"id":2,"version":"1.0.0","allGroups":false,"groupIds":[0,99]}]"""),
                 _ => new HttpResponseMessage(HttpStatusCode.OK),
             }
             : r.RequestUri!.AbsolutePath == "/api/admin/enroll-codes"
                 ? FakeHandler.Json("""{"code":"ABCD-1234","expiresAt":"2026-01-02T00:00:00Z"}""")
-                : FakeHandler.Json("""{"id":9,"version":"2.0","rolloutPercent":10}""");
+                : FakeHandler.Json("""{"id":9,"version":"2.0","allGroups":true,"groupIds":[]}""");
         return (new AdminViewModel(h.Session, h.Dialogs), h);
     }
 
@@ -43,7 +43,7 @@ public class AdminViewModelTests
         vm.Devices.Should().ContainSingle();
         vm.Users.Should().ContainSingle();
         vm.Codes.Should().ContainSingle();
-        vm.Releases.Select(r => (r.RolloutPercent, r.IsLatest)).Should().Equal((100, false), (50, true));
+        vm.Releases.Select(r => (r.TargetText, r.IsLatest)).Should().Equal(("전체", false), ("그룹 없음", true));
         vm.Audit.Single().ActionText.Should().Be("원격 접속 시작");
         vm.Audit.Single().Detail.Should().Be("x");
         vm.Audit.Single().At.Should().NotBeNull();
@@ -346,7 +346,7 @@ public class AdminViewModelTests
         var msi = Path.Combine(Path.GetTempPath(), "rh-" + Guid.NewGuid().ToString("N") + ".msi");
         File.WriteAllBytes(msi, new byte[] { 1, 2, 3 });
         h.Dialogs.Files = new[] { msi };
-        vm.ReleaseRollout.Should().Be(10, "a new release starts with a few PCs");
+        vm.ReleaseTargetText.Should().Be("전체");
         vm.PickPackageCommand.Execute(null);
         vm.ReleasePackagePath.Should().Be(msi);
 
@@ -364,13 +364,13 @@ public class AdminViewModelTests
         await vm.PickSignatureCommand.ExecuteAsync(null);
         (vm.ReleaseVersion, vm.ReleaseSignature, vm.ReleaseSignaturePath).Should().Be(("2.1", "c2ln", txt), "the signature is only valid for its version");
         File.Delete(txt);
-        vm.ReleaseRollout = 50;
+        vm.ReleaseTarget = new(false, [0, 1]);
         await vm.UploadReleaseCommand.ExecuteAsync(null);
         var i = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Post);
-        h.Http.Bodies[i].Should().Contain("name=version").And.Contain("name=package").And.Contain("name=signature").And.Contain("c2ln").And.Contain("name=rolloutPercent");
+        h.Http.Bodies[i].Should().Contain("name=version").And.Contain("name=package").And.Contain("name=signature").And.Contain("c2ln").And.Contain("name=allGroups").And.Contain("false").And.Contain("name=groupIds").And.Contain("0,1");
         vm.ReleaseVersion.Should().BeEmpty();
         vm.ReleaseSignaturePath.Should().BeEmpty();
-        vm.ReleaseRollout.Should().Be(10, "the next release must not inherit this one's rollout");
+        vm.ReleaseTarget.Should().Be(ReleaseTarget.Everyone, "the next release must not inherit this one's target");
 
         File.Delete(msi);
     }
@@ -384,20 +384,61 @@ public class AdminViewModelTests
         AdminViewModel.ParseSignature(text).Should().Be((version, signature));
 
     [Fact]
-    public async Task Rollout_IsChangedFromTheList_AfterAQuestion()
+    public async Task ReleaseTarget_IsChangedFromTheList_AfterAQuestion()
     {
         var (vm, h) = Make(); using var _ = h;
         await vm.LoadAllAsync();
         var release = vm.Releases[1];
+        await vm.ChangeTargetCommand.ExecuteAsync(release);                // cancelled
+        h.Dialogs.Target = new(false, [0]);
+        await vm.ChangeTargetCommand.ExecuteAsync(release);                // the same as now
+        h.Dialogs.Confirms.Should().BeEmpty();
+        h.Dialogs.Target = new(false, [0, 1]);
         h.Dialogs.ConfirmResult = false;
-        await vm.SetRolloutAsync(release, 70);
+        await vm.ChangeTargetCommand.ExecuteAsync(release);
         h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
         h.Dialogs.ConfirmResult = true;
-        await vm.SetRolloutAsync(release, 70);
+        await vm.ChangeTargetCommand.ExecuteAsync(release);
         var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
-        h.Http.Bodies[put].Should().Contain("\"rolloutPercent\":70");
-        h.Dialogs.Confirms.Last().Should().Contain(release.Version).And.Contain("70%");
-        new ReleaseDto { RolloutPercent = 55 }.RolloutChoices.Should().Contain([10, 55, 100]).And.BeInAscendingOrder();
+        h.Http.Bodies[put].Should().Contain("\"allGroups\":false").And.Contain("\"groupIds\":[0,1]");
+        h.Dialogs.Confirms.Last().Should().Contain(release.Version).And.Contain("그룹 없음, ACME");
+    }
+
+    /// <summary>Another admin adds a group called 전체 and targets it while this window is open.</summary>
+    [Fact]
+    public async Task ReleaseTarget_IsReadAgain_AndComparedById()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var respond = h.Http.Respond;
+        var release = """[{"id":2,"version":"1.0.0","allGroups":true,"groupIds":[]}]""";
+        h.Http.Respond = r => r.Method != HttpMethod.Get ? respond(r) : r.RequestUri!.AbsolutePath switch
+        {
+            "/api/admin/customers" => FakeHandler.Json("""[{"id":1,"name":"ACME"},{"id":5,"name":"전체"}]"""),
+            "/api/admin/releases" => FakeHandler.Json(release),
+            _ => respond(r),
+        };
+        h.Dialogs.Target = new(false, [5]);
+        await vm.ChangeTargetCommand.ExecuteAsync(vm.Releases[1]);
+        h.Http.Bodies[h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put)].Should().Contain("\"groupIds\":[5]", "the group named 전체 is not everyone");
+
+        release = """[{"id":2,"version":"1.0.0","allGroups":false,"groupIds":[1,5]}]""";
+        h.Dialogs.Target = new(false, [1]);
+        await vm.ChangeTargetCommand.ExecuteAsync(vm.Releases[0]);
+        h.Dialogs.Confirms.Last().Should().Contain("현재: ACME, 전체");
+    }
+
+    [Fact]
+    public async Task ReleaseTarget_ForAnUpload_DropsADeletedGroup()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        h.Dialogs.Target = new(false, [1, 7]);
+        await vm.PickUploadTargetCommand.ExecuteAsync(null);
+        h.Dialogs.Target = null;
+        await vm.PickUploadTargetCommand.ExecuteAsync(null);                          // cancelled: the pick stays
+        vm.ReleaseTarget.GroupIds.Should().Equal([1], "the groups were read again: there is no 7");
+        vm.ReleaseTargetText.Should().Be("ACME");
     }
 
     [Fact]

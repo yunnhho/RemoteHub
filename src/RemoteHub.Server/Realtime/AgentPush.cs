@@ -1,34 +1,24 @@
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.EntityFrameworkCore;
 using RemoteHub.Protocol;
 using RemoteHub.Protocol.Transport;
 using RemoteHub.Server.Data;
+using RemoteHub.Server.Security;
 
 namespace RemoteHub.Server.Realtime;
 
-public sealed record ReleaseInfo(string Version, string Sha256, string Signature, int RolloutPercent);
+public sealed record ReleaseInfo(string Version, string Sha256, string Signature, bool AllGroups, List<int> GroupIds);
 
-/// <summary>Staged rollout (AG-06): a device is in a release when Bucket(deviceId) &lt; rolloutPercent.</summary>
+/// <summary>Staged rollout (AG-06): a device is in a release when the release targets its group, or every group.</summary>
 public static class Rollout
 {
-    /// <summary>Stable 0..99 bucket: first 4 bytes of SHA-256 over the device id ("D" format) mod 100.</summary>
-    public static int Bucket(Guid deviceId)
-    {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(deviceId.ToString("D")));
-        return (int)(BinaryPrimitives.ReadUInt32BigEndian(hash) % 100);
-    }
-
-    /// <summary>Highest release that is newer than <paramref name="currentVersion"/> and includes this device.</summary>
-    public static ReleaseInfo? Pick(IEnumerable<ReleaseInfo> releases, Guid deviceId, string? currentVersion)
+    /// <summary>Highest release that is newer than <paramref name="currentVersion"/> and targets the device's group (0 = none).</summary>
+    public static ReleaseInfo? Pick(IEnumerable<ReleaseInfo> releases, int groupId, string? currentVersion)
     {
         if (!Version.TryParse(currentVersion, out var current)) return null;
-        var bucket = Bucket(deviceId);
         return releases
             .Select(r => (Release: r, Parsed: Version.TryParse(r.Version, out var v) ? v : null))
-            .Where(x => x.Parsed is not null && x.Parsed > current && bucket < x.Release.RolloutPercent)
+            .Where(x => x.Parsed is not null && x.Parsed > current && (x.Release.AllGroups || x.Release.GroupIds.Contains(groupId)))
             .OrderByDescending(x => x.Parsed)
             .Select(x => x.Release)
             .FirstOrDefault();
@@ -63,18 +53,18 @@ public sealed class AgentPush(
     public async Task<List<ReleaseInfo>> LoadReleasesAsync()
     {
         await using var db = await dbFactory.CreateDbContextAsync();
-        return await db.AgentReleases.Select(r => new ReleaseInfo(r.Version, r.Sha256, r.Signature, r.RolloutPercent)).ToListAsync();
+        return await db.AgentReleases.Select(r => new ReleaseInfo(r.Version, r.Sha256, r.Signature, r.AllGroups, r.GroupIds)).ToListAsync();
     }
 
     /// <summary>
     /// Sends the best release, unless a remote session is active (msiexec restarts the service and kills it):
     /// <see cref="SessionManager"/> offers again via <see cref="OfferLatestAsync"/> when the last session ends.
     /// </summary>
-    public static Task OfferAsync(DeviceState state, IEnumerable<ReleaseInfo> releases)
+    private static Task OfferAsync(DeviceState state, IEnumerable<ReleaseInfo> releases, int groupId)
     {
         lock (state) if (state.ActiveSessions.Count > 0) return Task.CompletedTask;
         var agent = state.Agent;
-        var pick = Rollout.Pick(releases, state.Id, state.LastHeartbeat?.AgentVersion);
+        var pick = Rollout.Pick(releases, groupId, state.LastHeartbeat?.AgentVersion);
         if (agent is null || pick is null) return Task.CompletedTask;
         return agent.TrySendAsync(Channel.Control, MsgType.UpdateAvailable, new UpdateAvailable
         {
@@ -85,14 +75,21 @@ public sealed class AgentPush(
         });
     }
 
-    /// <summary>First heartbeat of a connection, or the device's last session ended (offer deferred by it).</summary>
-    public async Task OfferLatestAsync(DeviceState state) => await OfferAsync(state, await LoadReleasesAsync());
+    /// <summary>First heartbeat of a connection, the device's last session ended (offer deferred by it), or it is in another group now.</summary>
+    public async Task OfferLatestAsync(DeviceState state)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var device = await db.Devices.Where(d => d.Id == state.Id).Select(d => new { GroupId = d.CustomerId ?? Rbac.NoGroup }).FirstOrDefaultAsync();
+        if (device is not null) await OfferAsync(state, await LoadReleasesAsync(), device.GroupId);
+    }
 
     /// <summary>Offers to every online agent at once. ponytail: fine for 50 PCs and a 1.4 MB package; spread the offers if either grows a lot.</summary>
     public async Task OfferToAllAsync()
     {
         var releases = await LoadReleasesAsync();
-        await Task.WhenAll(presence.All.Where(s => s.Online).Select(s => OfferAsync(s, releases)));
+        await using var db = await dbFactory.CreateDbContextAsync();
+        var groups = await db.Devices.Select(d => new { d.Id, GroupId = d.CustomerId ?? Rbac.NoGroup }).ToDictionaryAsync(d => d.Id, d => d.GroupId);
+        await Task.WhenAll(presence.All.Where(s => s.Online && groups.ContainsKey(s.Id)).Select(s => OfferAsync(s, releases, groups[s.Id])));
     }
 }
 

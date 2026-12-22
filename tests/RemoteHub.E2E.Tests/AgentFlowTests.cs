@@ -313,7 +313,7 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         form.Add(new StringContent(version), "version");
         form.Add(new ByteArrayContent(pkg), "package", "a.msi");
         form.Add(new StringContent(E2EServer.SignRelease(version, pkg)), "signature");
-        form.Add(new StringContent("100"), "rolloutPercent");
+        form.Add(new StringContent("true"), "allGroups");
         var rel = await _session.Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
         rel.Version.Should().Be(version);
 
@@ -323,7 +323,7 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
         var bytes = await _agent.DownloadAsync(upd.DownloadPath);
         bytes.Should().Equal(pkg);
         string.Equals(upd.Sha256Hex, FakeAgent.Sha256Upper(pkg), StringComparison.OrdinalIgnoreCase).Should().BeTrue();
-        await _session.Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + rel.Id, new { rolloutPercent = 0 });
+        await _session.Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + rel.Id, new { allGroups = false, groupIds = Array.Empty<int>() });
 
         await _session.Api.SendAsync(HttpMethod.Put, "api/admin/settings", new { agentProtectionPassword = "agent-protect-1" });
         AgentConfig cfg;

@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 
 namespace RemoteHub.Console.Views;
@@ -167,6 +168,53 @@ public sealed class ConflictDialog : Window
         else d.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         d.ShowDialog();
         return (d._choice, d._forAll.IsChecked == true);
+    }
+}
+
+/// <summary>Checkboxes for 전체 and every group. 전체 covers the groups, so they cannot be picked next to it.</summary>
+[ExcludeFromCodeCoverage]
+public sealed class ReleaseTargetDialog : Window
+{
+    private readonly CheckBox _all;
+    private readonly List<CheckBox> _groups;
+
+    internal ReleaseTargetDialog(IReadOnlyList<NamedItem> groups, ReleaseTarget current)
+    {
+        DialogChrome.Apply(this, "배포 대상");
+        _all = new CheckBox { Content = ReleaseTarget.EveryoneName, IsChecked = current.AllGroups };
+        // TextBlock: a string would turn "_" in a group name into an access key.
+        _groups = groups.Select(g => new CheckBox { Content = new TextBlock { Text = g.Name }, Tag = g.Id, IsChecked = current.GroupIds.Contains(g.Id) }).ToList();
+        var list = new StackPanel { Margin = new Thickness(20, 0, 0, 0), IsEnabled = !current.AllGroups };
+        foreach (var g in _groups) list.Children.Add(g);
+        _all.Click += (_, _) => list.IsEnabled = _all.IsChecked != true;
+
+        var body = new StackPanel { Margin = new Thickness(24, 12, 24, 20) };
+        body.Children.Add(_all);
+        body.Children.Add(new ScrollViewer { Content = list, MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        body.Children.Add(new TextBlock
+        {
+            Text = "아무것도 선택하지 않으면 배포하지 않습니다. 이미 업데이트된 PC는 대상에서 빼도 이전 버전으로 돌아가지 않습니다.",
+            Foreground = Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0),
+        });
+        var ok = DialogChrome.Button("확인", accent: true);
+        ok.IsDefault = true;
+        ok.Click += (_, _) => DialogResult = true;
+        var cancel = DialogChrome.Button("취소", accent: false);
+        cancel.IsCancel = true;
+        Content = DialogChrome.Layout(body, ok, cancel);
+        Loaded += (_, _) => _all.Focus();
+    }
+
+    private ReleaseTarget Value => _all.IsChecked == true
+        ? ReleaseTarget.Everyone
+        : new(false, _groups.Where(g => g.IsChecked == true).Select(g => (int)g.Tag).ToList());
+
+    public static ReleaseTarget? Ask(Window? owner, IReadOnlyList<NamedItem> groups, ReleaseTarget current)
+    {
+        var d = new ReleaseTargetDialog(groups, current);
+        if (owner is { IsLoaded: true }) d.Owner = owner;
+        else d.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        return d.ShowDialog() == true ? d.Value : null;
     }
 }
 

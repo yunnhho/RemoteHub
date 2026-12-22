@@ -54,7 +54,7 @@ public static class AuditActions
         new("admin.user.reset_password", "계정 비밀번호 초기화"),
         new("admin.user.unlock", "계정 잠금 해제"),
         new("admin.release.create", "릴리스 업로드"),
-        new("admin.release.update", "릴리스 배포 비율 변경"),
+        new("admin.release.update", "릴리스 배포 대상 변경"),
         new("admin.settings.update", "설정 변경"),
     ];
 

@@ -73,15 +73,19 @@ namespace RemoteHub.Server.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<bool>("AllGroups")
+                        .HasColumnType("bit");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.PrimitiveCollection<string>("GroupIds")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<byte[]>("Package")
                         .IsRequired()
                         .HasColumnType("varbinary(max)");
-
-                    b.Property<int>("RolloutPercent")
-                        .HasColumnType("int");
 
                     b.Property<string>("Sha256")
                         .IsRequired()

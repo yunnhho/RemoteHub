@@ -101,14 +101,31 @@ public sealed class EnrollCodeDto
     public string? Code { get; set; }
 }
 
+/// <summary>The PCs that get a release: all, or those of the groups (0 = the PCs without one). No group = nobody.</summary>
+public sealed record ReleaseTarget(bool AllGroups, IReadOnlyList<int> GroupIds)
+{
+    public const string EveryoneName = "전체";
+    public static readonly ReleaseTarget Everyone = new(true, []);
+
+    /// <summary>A deleted group is left out: its PCs are without a group now.</summary>
+    public string Describe(IEnumerable<NamedItem> groups)
+    {
+        if (AllGroups) return EveryoneName;
+        var names = groups.Where(g => GroupIds.Contains(g.Id)).Select(g => g.Name).ToList();
+        return names.Count == 0 ? "대상 없음" : string.Join(", ", names);
+    }
+}
+
 public sealed class ReleaseDto
 {
     public int Id { get; set; }
     public string Version { get; set; } = "";
-    public int RolloutPercent { get; set; }
-    /// <summary>For the list's dropdown; keeps a value set before the steps of 10 selectable.</summary>
-    public IEnumerable<int> RolloutChoices => ViewModels.AdminViewModel.Rollouts.Append(RolloutPercent).Distinct().Order();
-    /// <summary>Only the newest upload can be changed; older ones keep the value they were rolled out with.</summary>
+    public bool AllGroups { get; set; }
+    public List<int> GroupIds { get; set; } = [];
+    [JsonIgnore] public ReleaseTarget Target => new(AllGroups, GroupIds);
+    /// <summary>Names of the target groups, set when the list is loaded.</summary>
+    [JsonIgnore] public string TargetText { get; set; } = "";
+    /// <summary>Only the newest upload can be changed; older ones keep the target they were rolled out with.</summary>
     [JsonIgnore] public bool IsLatest { get; set; }
     public DateTimeOffset? CreatedAt { get; set; }
 }

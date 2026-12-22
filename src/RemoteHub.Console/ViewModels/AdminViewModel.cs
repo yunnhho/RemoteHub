@@ -108,16 +108,19 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         Replace(GroupChoices, groups.Prepend(NamedItem.NoGroup));
         CodeCustomer = GroupChoices.FirstOrDefault(g => g.Id == code) ?? NamedItem.NoGroup;
         PermTarget = GroupChoices.FirstOrDefault(g => g.Id == target);
+        // Without a deleted group; a renamed one shows its new name.
+        ReleaseTarget = ReleaseTarget with { GroupIds = ReleaseTarget.GroupIds.Where(id => GroupChoices.Any(g => g.Id == id)).ToList() };
         ShowDevices(Devices.ToList());
         Replace(Permissions, Permissions.Where(p => GroupChoices.Any(g => g.Id == p.ScopeId)).ToList());
     }
 
-    /// <summary>After a rename or delete: the names are shown in the device and code lists too.</summary>
+    /// <summary>After a rename or delete: the names are shown in the device, code and release lists too.</summary>
     private async Task ReloadGroupsAsync()
     {
         await LoadCustomersAsync();
         await LoadDevicesAsync();
         await LoadCodesAsync();
+        await LoadReleasesAsync();
     }
 
     private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> items)

@@ -199,9 +199,11 @@
                             <TextBlock Style="{StaticResource FormLabel}" Grid.Row="2" Text="서명 파일(txt)"/>
                             <TextBox Style="{StaticResource FormText}" Grid.Row="2" Grid.Column="1" Text="{Binding ReleaseSignaturePath, Mode=OneWay}" IsReadOnly="True"/>
                             <Button Style="{StaticResource FormButton}" Grid.Row="2" Grid.Column="2" Content="찾아보기..." Margin="0,4" Command="{Binding PickSignatureCommand}"/>
-                            <TextBlock Style="{StaticResource FormLabel}" Grid.Row="3" Text="배포 비율(%)"/>
+                            <TextBlock Style="{StaticResource FormLabel}" Grid.Row="3" Text="배포 대상"/>
                             <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
-                                <ComboBox Style="{StaticResource FormCombo}" Width="100" ItemsSource="{x:Static vm:AdminViewModel.Rollouts}" SelectedItem="{Binding ReleaseRollout}" ItemStringFormat="{}{0}%"/>
+                                <Button Style="{StaticResource FormButton}" Width="300" HorizontalContentAlignment="Left" Command="{Binding PickUploadTargetCommand}" ToolTip="{Binding ReleaseTargetText}" AutomationProperties.Name="배포 대상 선택">
+                                    <TextBlock Text="{Binding ReleaseTargetText}" TextTrimming="CharacterEllipsis"/>
+                                </Button>
                                 <Button Style="{StaticResource FormButton}" Content="업로드" Command="{Binding UploadReleaseCommand}"/>
                             </StackPanel>
                         </Grid>
@@ -209,12 +211,16 @@
                     <DataGrid Margin="0,4" ItemsSource="{Binding Releases}" SelectedItem="{Binding SelectedRelease}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="버전" Binding="{Binding Version}" Width="140"/>
-                            <DataGridTemplateColumn Header="배포 비율(%)" Width="120">
+                            <DataGridTemplateColumn Header="배포 대상" Width="300">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <Grid>
-                                            <ComboBox x:Name="Pick" ItemsSource="{Binding RolloutChoices, Mode=OneTime}" SelectedItem="{Binding RolloutPercent, Mode=OneTime}" ItemStringFormat="{}{0}%" Style="{StaticResource CellCombo}" SelectionChanged="OnRolloutPicked"/>
-                                            <TextBlock x:Name="Fixed" Text="{Binding RolloutPercent, StringFormat={}{0}%}" VerticalAlignment="Center" Margin="12,0" Visibility="Collapsed" ToolTip="가장 최근 버전만 바꿀 수 있습니다."/>
+                                            <Button x:Name="Pick" Style="{StaticResource FormButton}" Height="28" Margin="0,0,8,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                    Command="{Binding DataContext.ChangeTargetCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}"
+                                                    ToolTip="{Binding TargetText}" AutomationProperties.Name="배포 대상 변경">
+                                                <TextBlock Text="{Binding TargetText}" TextTrimming="CharacterEllipsis"/>
+                                            </Button>
+                                            <TextBlock x:Name="Fixed" Text="{Binding TargetText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="12,0" Visibility="Collapsed" ToolTip="가장 최근 버전만 바꿀 수 있습니다."/>
                                         </Grid>
                                         <DataTemplate.Triggers>
                                             <DataTrigger Binding="{Binding IsLatest}" Value="False">

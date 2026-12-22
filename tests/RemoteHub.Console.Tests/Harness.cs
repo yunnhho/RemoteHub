@@ -35,6 +35,9 @@ internal sealed class FakeDialogs : IDialogService
         }
         return null;
     }
+    /// <summary>Null = cancelled.</summary>
+    public ReleaseTarget? Target;
+    public ReleaseTarget? PickReleaseTarget(IReadOnlyList<NamedItem> groups, ReleaseTarget current) => Target;
     public string[]? PickFiles(string filter) => Files;
     public string? PickFolder() => Folder;
     public void CopyText(string text) => Copied.Add(text);

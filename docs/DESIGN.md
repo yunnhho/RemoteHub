@@ -84,8 +84,8 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | DELETE | `/api/admin/enroll-codes/{id}` |
 | GET | `/api/admin/audit?from&to&deviceId&deviceName&actor&action&skip&take` (take ≤ 500, `deviceName`은 이름의 일부, `action` 끝의 `*`는 앞부분 일치) |
 | GET | `/api/admin/audit/count?`(같은 필터) → `{total}` |
-| GET/POST | `/api/admin/releases` POST multipart `version, package(msi), signature(b64), rolloutPercent` |
-| PUT | `/api/admin/releases/{id}` `{rolloutPercent}` (가장 최근에 올린 릴리스만, 이전 것은 409 `not_latest`) |
+| GET/POST | `/api/admin/releases` POST multipart `version, package(msi), signature(b64), allGroups, groupIds` |
+| PUT | `/api/admin/releases/{id}` `{allGroups, groupIds}` (가장 최근에 올린 릴리스만, 이전 것은 409 `not_latest`) |
 | GET/PUT | `/api/admin/settings` `{agentProtectionPassword?}` (설정 시 PBKDF2 해시로 저장, 모든 Agent에 AgentConfig push) |
 
 역할: `Admin`(전체 + 관리 메뉴), `User`(Permission 범위 내). 보기 전용 관리자 = Permission level이 전부 `view`인 `User`. Admin은 모든 장비 control.
@@ -100,7 +100,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 - `GET /api/admin/users` → `[{id,login,role,disabled,locked,lockedUntil,createdAt}]`, POST(201) → `{id,login,role}`, PUT → `{id,login,role,disabled}`, reset-password/unlock → 204
 - `GET/PUT /api/admin/users/{id}/permissions` → `[{scope,scopeId,level}]`
 - `GET /api/admin/audit` → `[{id,at,actor,deviceId,deviceName,action,detail}]` (`detail`은 JSON 문자열, `deviceName`은 현재 장비 이름이며 삭제된 장비는 null → Console은 deviceId를 표시). `from` 포함, `to` 미포함(`at < to`) — Console은 종료일 다음날 0시(로컬)를 `to`로 보내 종료일을 포함시킴. `action`이 `*`로 끝나면 접두사 검색.
-- `GET /api/admin/releases` → `[{id,version,size,sha256,rolloutPercent,createdAt}]` (sha256 소문자 hex), POST multipart 필드 `version`, `package`(파일), `signature`(base64), `rolloutPercent` → 201 같은 형태, PUT → 204
+- `GET /api/admin/releases` → `[{id,version,size,sha256,allGroups,groupIds,createdAt}]` (sha256 소문자 hex), POST multipart 필드 `version`, `package`(파일), `signature`(base64), `allGroups`(`true`/`false`), `groupIds`(쉼표로 구분, 예 `0,3`) → 201 같은 형태, PUT `{allGroups,groupIds:[0,3]}` → 204. `groupIds`의 0 = 그룹 없는 장비, 빈 목록 = 아무에게도 배포하지 않음. 둘 다 없으면 400 `invalid_rollout`, 없는 그룹이면 400 `invalid_customer`
 - `GET /api/admin/settings` → `{agentProtectionPasswordSet}`, PUT `{agentProtectionPassword}`: `""` = 해제, `null`/생략 = 변경 없음, 그 외 10자 이상 → 204
 - Agent: `POST /api/agent/thumbnails` 성공 204, 토큰은 1회용(재사용 401). Agent가 보내는 `CommandResult`는 서버가 무시(콘솔의 CommandResult는 서버가 전달 직후 생성).
 
@@ -192,7 +192,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 ### 자동 업데이트 (AG-06)
 릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고, 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
 
-Console의 배포 비율은 10~100%를 10% 단위로 고르고 기본값은 10%(업로드할 때마다 10%로 돌아감). 올린 뒤에는 릴리스 목록의 드롭다운에서 바꾸며, 가장 최근 버전만 바꿀 수 있다. 서명은 `sign-package.ps1` 출력을 저장한 `signature.txt`를 골라 읽으며 버전도 함께 채운다. 서버는 최신 Release 중 `hash(deviceId) % 100 < rolloutPercent` 이고 장비 버전보다 높은 것을 Agent 연결 시·릴리스 변경 시 `UpdateAvailable`로 보냄. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로). msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
+배포 대상은 전체 또는 그룹 여러 개(그룹 없음 포함)이고 기본값은 전체(업로드할 때마다 전체로 돌아감). 아무것도 고르지 않으면 배포하지 않는다. 올린 뒤에는 릴리스 목록의 배포 대상 버튼에서 바꾸며, 가장 최근 버전만 바꿀 수 있다. 서명은 `sign-package.ps1` 출력을 저장한 `signature.txt`를 골라 읽으며 버전도 함께 채운다. 서버는 장비의 현재 그룹이 대상에 든 Release 중 장비 버전보다 높은 가장 최신 것을 Agent 연결 시·릴리스 변경 시·장비의 그룹이 바뀔 때 `UpdateAvailable`로 보냄. 그룹을 삭제하면 그 PC들은 그룹 없음으로 취급. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로). msiexec 상세 로그 `logs\update-<version>.msi.txt`는 7일 지나면(수정 시각 기준) 일일 로그와 함께 삭제. 서비스 시작 시 마커와 `updates\`를 정리.
 
 설치는 서비스를 재시작해 진행 중인 세션(Helper·파일)을 끊으므로: 서버는 활성 세션(STREAM·FILE)이 있는 장비에는 `UpdateAvailable`을 보내지 않고, 그 장비의 마지막 세션이 끝날 때(`SessionEnd`를 Agent에 보낸 뒤) 다시 보냄. Agent도 msiexec 직전에 실행 중인 Helper·파일 세션이 있으면 패키지를 버리고 설치를 미룸(다운로드 중 시작된 세션 대비). 미룬 제공은 그 세션이 끝날 때 서버가 다시 보내고, Agent도 1시간 뒤 스스로 재시도(실패 횟수에 넣지 않음).
 

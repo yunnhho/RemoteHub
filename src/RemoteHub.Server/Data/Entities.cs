@@ -94,7 +94,10 @@ public class AgentRelease
     public long Size { get; set; }
     public string Sha256 { get; set; } = "";
     public string Signature { get; set; } = "";
-    public int RolloutPercent { get; set; }
+    /// <summary>Offered to every device; <see cref="GroupIds"/> is empty then.</summary>
+    public bool AllGroups { get; set; }
+    /// <summary>Offered to the devices of these groups (0 = the devices without one). Empty = to nobody. The id of a deleted group stays: ids are never reused.</summary>
+    public List<int> GroupIds { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
 }
 

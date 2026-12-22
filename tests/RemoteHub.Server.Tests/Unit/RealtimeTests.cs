@@ -30,45 +30,23 @@ public class ReleaseSignatureTests
 
 public class RolloutTests
 {
-    private static readonly Guid Device = Guid.Parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
-
     [Fact]
-    public void Bucket_IsStableAndInRange()
+    public void Pick_ChoosesHighestNewerReleaseForTheGroup()
     {
-        Rollout.Bucket(Device).Should().Be(Rollout.Bucket(Device)).And.BeInRange(0, 99);
-        // Pinned value: changing the hash would silently reshuffle every staged rollout.
-        Rollout.Bucket(Device).Should().Be(ExpectedBucket(Device));
-    }
-
-    private static int ExpectedBucket(Guid id)
-    {
-        var h = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id.ToString("D")));
-        return (int)(((uint)h[0] << 24 | (uint)h[1] << 16 | (uint)h[2] << 8 | h[3]) % 100);
-    }
-
-    [Fact]
-    public void Bucket_SpreadsDevices()
-    {
-        var buckets = Enumerable.Range(0, 2000).Select(_ => Rollout.Bucket(Guid.NewGuid())).ToList();
-        buckets.Count(b => b < 50).Should().BeInRange(800, 1200);
-    }
-
-    [Fact]
-    public void Pick_ChoosesHighestNewerReleaseIncludingDevice()
-    {
-        var bucket = Rollout.Bucket(Device);
         var releases = new[]
         {
-            new ReleaseInfo("1.1.0", "a", "s", 100),
-            new ReleaseInfo("1.10.0", "b", "s", 100),
-            new ReleaseInfo("2.0.0", "c", "s", bucket), // excludes this device (bucket < percent is false)
-            new ReleaseInfo("garbage", "d", "s", 100),
+            new ReleaseInfo("1.1.0", "a", "s", true, []),
+            new ReleaseInfo("1.10.0", "b", "s", true, []),
+            new ReleaseInfo("2.0.0", "c", "s", false, [0, 3]),
+            new ReleaseInfo("3.0.0", "c", "s", false, []), // to nobody
+            new ReleaseInfo("garbage", "d", "s", true, []),
         };
-        Rollout.Pick(releases, Device, "1.0.0")!.Version.Should().Be("1.10.0");
-        Rollout.Pick(releases, Device, "1.10.0").Should().BeNull();
-        Rollout.Pick(releases, Device, "").Should().BeNull();
-        Rollout.Pick([new ReleaseInfo("2.0.0", "c", "s", bucket + 1)], Device, "1.0.0")!.Version.Should().Be("2.0.0");
-        Rollout.Pick([new ReleaseInfo("2.0.0", "c", "s", 0)], Device, "1.0.0").Should().BeNull();
+        Rollout.Pick(releases, 4, "1.0.0")!.Version.Should().Be("1.10.0");
+        Rollout.Pick(releases, 4, "1.10.0").Should().BeNull();
+        Rollout.Pick(releases, 3, "1.10.0")!.Version.Should().Be("2.0.0");
+        Rollout.Pick(releases, 0, "1.0.0")!.Version.Should().Be("2.0.0", "0 = no group");
+        Rollout.Pick(releases, 3, "2.0.0").Should().BeNull();
+        Rollout.Pick(releases, 3, "").Should().BeNull();
     }
 }
 

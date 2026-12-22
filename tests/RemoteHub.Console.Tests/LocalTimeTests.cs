@@ -47,16 +47,16 @@ public class LocalTimeTests
         BoundPath((TextBlock)main.FindName("WarningDetail")).Should().Be("WarningText");
     });
 
-    /// <summary>The group dropdown of a row starts at the PC's group, and a pick reaches the view model; only the newest release has a rollout dropdown.</summary>
+    /// <summary>The group dropdown of a row starts at the PC's group, and a pick reaches the view model; only the newest release has a target button.</summary>
     [Fact]
-    public void AdminLists_GroupAndRolloutDropdowns() => RunSta(() =>
+    public void AdminLists_GroupDropdownsAndReleaseTargets() => RunSta(() =>
     {
         using var h = new Harness();
         h.Http.Respond = r => r.RequestUri!.AbsolutePath switch
         {
             "/api/admin/customers" => FakeHandler.Json("""[{"id":1,"name":"ACME"},{"id":2,"name":"Beta"}]"""),
             "/api/devices" => FakeHandler.Json("""[{"id":"d1","name":"PC-1","customerId":2,"customerName":"Beta","online":true},{"id":"d2","name":"PC-2","customerId":0}]"""),
-            "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.1","rolloutPercent":10},{"id":1,"version":"1.0.0","rolloutPercent":100}]"""),
+            "/api/admin/releases" => FakeHandler.Json("""[{"id":2,"version":"1.0.1","allGroups":false,"groupIds":[0,2]},{"id":1,"version":"1.0.0","allGroups":true,"groupIds":[]}]"""),
             "/api/admin/audit/count" => FakeHandler.Json("""{"total":1234}"""),
             "/api/admin/audit" => FakeHandler.Json("""[{"id":1,"at":"2026-01-01T00:00:00Z","actor":"admin","action":"file.job_end"}]"""),
             _ => FakeHandler.Json("[]"),
@@ -84,7 +84,18 @@ public class LocalTimeTests
         vm.RefreshDevicesCommand.ExecuteAsync(null).GetAwaiter().GetResult();
         Combos("원격PC").Select(c => ((NamedItem)c.SelectedItem).Name).Should().Equal("Beta", "ACME");
 
-        Combos("릴리스").Select(c => c.Visibility).Should().Equal(System.Windows.Visibility.Visible, System.Windows.Visibility.Collapsed);
+        Combos("릴리스");
+        var targets = Visuals(root).OfType<DataGrid>().SelectMany(Visuals).OfType<Button>().Where(b => b.Name == "Pick").ToList();
+        targets.Select(b => (((TextBlock)b.Content).Text, b.Visibility)).Should()
+            .Equal(("그룹 없음, Beta", System.Windows.Visibility.Visible), ("전체", System.Windows.Visibility.Collapsed));
+        targets[0].Command.Should().BeSameAs(vm.ChangeTargetCommand);
+        targets[0].CommandParameter.Should().BeSameAs(vm.Releases[0]);
+        var dialog = (System.Windows.FrameworkElement)new ReleaseTargetDialog(vm.GroupChoices.ToList(), vm.Releases[0].Target).Content;
+        dialog.Measure(new System.Windows.Size(440, 500));
+        dialog.Arrange(new System.Windows.Rect(0, 0, 440, dialog.DesiredSize.Height));
+        dialog.UpdateLayout();
+        Snapshot(dialog, "배포 대상");
+        Visuals(dialog).OfType<CheckBox>().Select(c => c.IsChecked).Should().Equal(false, true, false, true);
         Combos("감사 로그");
         Combos("계정");
         Combos("등록 코드");

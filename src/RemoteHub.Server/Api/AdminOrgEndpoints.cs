@@ -70,7 +70,7 @@ public static class AdminOrgEndpoints
 
     /// <summary>Its devices and unused enroll codes stay, without a group.</summary>
     private static async Task<IResult> DeleteCustomerAsync(
-        int id, CurrentAdmin me, AppDb db, Audit audit, Notifier notifier, SessionManager sessions)
+        int id, CurrentAdmin me, AppDb db, Audit audit, Notifier notifier, SessionManager sessions, AgentPush push)
     {
         var c = await db.Customers.FindAsync(id);
         if (c is null) return Api.NotFound();
@@ -80,26 +80,30 @@ public static class AdminOrgEndpoints
             () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync());
         await sessions.ReauthorizeAsync();
         foreach (var d in devices) notifier.DeviceMoved(d, Rbac.NoGroup);
+        await push.OfferToAllAsync(); // a release may target the PCs without a group
         return Results.NoContent();
     }
 
-    private static IResult UnknownGroup => Api.BadRequest("invalid_customer", "그룹을 찾을 수 없습니다. 목록을 새로고침하세요.");
+    internal static IResult UnknownGroup => Api.BadRequest("invalid_customer", "그룹을 찾을 수 없습니다. 목록을 새로고침하세요.");
     private static async Task<bool> GroupExistsAsync(AppDb db, int id) => id == Rbac.NoGroup || await db.Customers.AnyAsync(c => c.Id == id);
     private static int? ToColumn(int groupId) => groupId == Rbac.NoGroup ? null : groupId;
 
     private static async Task<IResult> UpdateDeviceAsync(
-        Guid id, DeviceUpdateRequest req, CurrentAdmin me, AppDb db, Audit audit, Notifier notifier, SessionManager sessions)
+        Guid id, DeviceUpdateRequest req, CurrentAdmin me, AppDb db, Audit audit, Notifier notifier, SessionManager sessions,
+        Presence presence, AgentPush push)
     {
         if (!Api.IsValidName(req.Name)) return Api.BadRequest("invalid_name");
         var d = await db.Devices.FindAsync(id);
         if (d is null) return Api.NotFound();
         if (!await GroupExistsAsync(db, req.CustomerId)) return UnknownGroup;
         d.Name = req.Name!.Trim();
+        var moved = d.CustomerId != ToColumn(req.CustomerId);
         d.CustomerId = ToColumn(req.CustomerId);
         if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.device.update", id, () => new { d.Name, d.CustomerId }) is { } err)
             return await GroupExistsAsync(db, req.CustomerId) ? err : UnknownGroup; // the group may have been deleted just now
         await sessions.ReauthorizeAsync();
         notifier.DeviceMoved(id, req.CustomerId);
+        if (moved && presence.Get(id) is { } state) await push.OfferLatestAsync(state); // a release may target the new group
         return Results.Ok(new { d.Id, d.Name, req.CustomerId });
     }
 

@@ -211,18 +211,18 @@ public class AgentTests(ServerFixture f)
         var version = $"9.{Random.Shared.Next(1000, 9999)}.0";
         var package = RandomNumberGenerator.GetBytes(4096);
         var http = f.Client(admin.Token);
-        (await http.PostAsync("/api/admin/releases", Form(version, package, "!!", "100"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await http.PostAsync("/api/admin/releases", Form("not-a-version", package, "c2ln", "100"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await http.PostAsync("/api/admin/releases", Form(version, package, "c2ln", "101"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await http.PostAsync("/api/admin/releases", Form(version, [], "c2ln", "100"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await http.PostAsync("/api/admin/releases", Form(version, package, "!!"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await http.PostAsync("/api/admin/releases", Form("not-a-version", package, "c2ln"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await http.PostAsync("/api/admin/releases", Form(version, package, "c2ln", "maybe"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await http.PostAsync("/api/admin/releases", Form(version, [], "c2ln"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await http.PostAsJsonAsync("/api/admin/releases", new { version })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var signature = ServerFixture.SignRelease(version, package);
-        var relabelled = await http.PostAsync("/api/admin/releases", Form(version, package, ServerFixture.SignRelease("1.0.0", package), "100"));
+        var relabelled = await http.PostAsync("/api/admin/releases", Form(version, package, ServerFixture.SignRelease("1.0.0", package)));
         relabelled.StatusCode.Should().Be(HttpStatusCode.BadRequest, "a package signed as 1.0.0 cannot be released under another version");
         (await relabelled.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("invalid_signature");
-        var created = await http.PostAsync("/api/admin/releases", Form(version, package, signature, "100"));
+        var created = await http.PostAsync("/api/admin/releases", Form(version, package, signature));
         created.StatusCode.Should().Be(HttpStatusCode.Created);
-        (await http.PostAsync("/api/admin/releases", Form(version, package, signature, "100"))).StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await http.PostAsync("/api/admin/releases", Form(version, package, signature))).StatusCode.Should().Be(HttpStatusCode.Conflict);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
 
         var update = (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser);
@@ -240,9 +240,42 @@ public class AgentTests(ServerFixture f)
         (await f.Client().GetAsync(update.DownloadPath)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
         (await http.GetFromJsonAsync<List<JsonElement>>("/api/admin/releases"))!.Should().Contain(r => r.GetProperty("version").GetString() == version);
-        (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 0 })).StatusCode.Should().Be(HttpStatusCode.NoContent);
-        (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = -1 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await http.PutAsJsonAsync("/api/admin/releases/999999", new { rolloutPercent = 5 })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = Array.Empty<int>() })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 50 })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await http.PutAsJsonAsync("/api/admin/releases/999999", new { allGroups = true })).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task ReleaseForAGroup_IsOffered_OnceThePcIsInIt()
+    {
+        var admin = await f.CreateUserAsync(Roles.Admin);
+        var http = f.Client(admin.Token);
+        var (own, target) = (await f.CreateCustomerAsync(), await f.CreateCustomerAsync());
+        var (deviceId, token) = await f.EnrollDeviceAsync(admin.Token, own);
+        await using var agent = await f.ConnectAsync("/ws/agent", "Device " + token);
+        await agent.ExpectAsync(MsgType.AgentConfig);
+        var version = $"8.{Random.Shared.Next(1000, 9999)}.0";
+        (await http.PostAsync("/api/admin/releases", Form(version, [1], ServerFixture.SignRelease(version, [1]), "false", "999999"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await http.PostAsync("/api/admin/releases", Form(version, [1], ServerFixture.SignRelease(version, [1]), "false", "x"))).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var created = await http.PostAsync("/api/admin/releases", Form(version, [1], ServerFixture.SignRelease(version, [1]), "false", $"{target}"));
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        // Just below the release, so that no release of another test is offered instead.
+        await agent.SendAsync(MsgType.Heartbeat, Beat(version[..^2]));
+        for (var i = 0; i < 100 && f.Get<Presence>().Get(deviceId)?.LastHeartbeat is null; i++) await Task.Delay(20);
+        await f.Get<AgentPush>().OfferToAllAsync();
+        await f.Get<AgentPush>().PushConfigToAllAsync();
+        (await agent.ReceiveAsync())!.Type.Should().Be(MsgType.AgentConfig, "the release is for another group");
+
+        var name = ServerFixture.UniqueName("Moved");
+        (await http.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId = target })).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
+
+        // A PC of a deleted group counts as one without a group.
+        (await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = new[] { 0 } })).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await http.DeleteAsync($"/api/admin/customers/{target}")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
+        await http.PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = Array.Empty<int>() });
     }
 
     [Fact]
@@ -264,7 +297,7 @@ public class AgentTests(ServerFixture f)
         var start = (await agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
 
         var version = $"7.{Random.Shared.Next(1000, 9999)}.0";
-        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], ServerFixture.SignRelease(version, [1, 2, 3]), "100"));
+        var created = await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(version, [1, 2, 3], ServerFixture.SignRelease(version, [1, 2, 3])));
         created.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
         await f.Get<AgentPush>().PushConfigToAllAsync();
@@ -272,12 +305,12 @@ public class AgentTests(ServerFixture f)
 
         await agent.SendAsync(MsgType.SessionEnd, new SessionEnd { SessionId = start.SessionId, Reason = "helper_failed" });
         (await agent.ExpectAsync(MsgType.UpdateAvailable)).Unpack(UpdateAvailable.Parser).Version.Should().Be(version);
-        await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 0 });
+        await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = false, groupIds = Array.Empty<int>() });
 
         // Only the newest upload can still be changed.
         var newer = version[..^1] + "1";
-        (await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(newer, [1], ServerFixture.SignRelease(newer, [1]), "0"))).StatusCode.Should().Be(HttpStatusCode.Created);
-        (await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { rolloutPercent = 50 })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await f.Client(admin.Token).PostAsync("/api/admin/releases", Form(newer, [1], ServerFixture.SignRelease(newer, [1]), "false"))).StatusCode.Should().Be(HttpStatusCode.Created);
+        (await f.Client(admin.Token).PutAsJsonAsync($"/api/admin/releases/{id}", new { allGroups = true })).StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
 
     [Fact]
@@ -363,13 +396,14 @@ public class AgentTests(ServerFixture f)
         f.Get<Presence>().Get(deviceId)!.Online.Should().BeTrue();
     }
 
-    private static MultipartFormDataContent Form(string version, byte[] package, string signature, string percent)
+    private static MultipartFormDataContent Form(string version, byte[] package, string signature, string allGroups = "true", string groupIds = "")
     {
         var form = new MultipartFormDataContent
         {
             { new StringContent(version), "version" },
             { new StringContent(signature), "signature" },
-            { new StringContent(percent), "rolloutPercent" },
+            { new StringContent(allGroups), "allGroups" },
+            { new StringContent(groupIds), "groupIds" },
         };
         if (package.Length > 0) form.Add(new ByteArrayContent(package), "package", "agent.msi");
         return form;

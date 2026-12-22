@@ -20,12 +20,6 @@ public partial class AdminWindow : Window
     }
 
     private void OnNewUserPasswordChanged(object sender, RoutedEventArgs e) => _vm.NewUserPassword = NewUserPasswordBox.Password;
-    /// <summary>Deferred: the question must not open while the dropdown still holds the mouse.</summary>
-    private void OnRolloutPicked(object sender, SelectionChangedEventArgs e)
-    {
-        if (sender is ComboBox { DataContext: ReleaseDto r, SelectedItem: int percent } && percent != r.RolloutPercent)
-            Dispatcher.InvokeAsync(() => _vm.SetRolloutAsync(r, percent));
-    }
 
     private void OnGroupPicked(object sender, SelectionChangedEventArgs e)
     {
