@@ -246,6 +246,18 @@ public sealed partial class AdminViewModel
         StatusText = "배포 대상을 변경했습니다.";
     });
 
+    /// <summary>An older release still goes to every target PC the newest one does not cover, e.g. while a fix is on a pilot group.</summary>
+    [RelayCommand]
+    private Task StopReleaseAsync(ReleaseDto r) => Run(async () =>
+    {
+        if (!_dialogs.Confirm(r.Version + " 버전의 배포를 중지하시겠습니까?\n\n현재 대상: " + r.TargetText
+                + "\n아직 업데이트되지 않은 PC는 이 버전을 받지 않습니다. 이미 설치된 PC는 그대로 둡니다.\n이전 버전이라 중지하면 되돌릴 수 없습니다.",
+                "배포 중지", defaultNo: true)) return false;
+        await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { allGroups = false, groupIds = Array.Empty<int>() });
+        await LoadReleasesAsync();
+        return true;
+    }, "이전 버전의 배포를 중지했습니다.");
+
     // ---- settings ----
     [RelayCommand]
     private Task SaveSettingsAsync() => Run(async () =>

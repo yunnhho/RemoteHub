@@ -405,6 +405,27 @@ public class AdminViewModelTests
     }
 
     [Fact]
+    public async Task OlderRelease_CanBeStopped_AfterAQuestion()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.Releases.Select(r => r.CanStop).Should().Equal(true, false);
+        h.Dialogs.ConfirmResult = false;
+        await vm.StopReleaseCommand.ExecuteAsync(vm.Releases[0]);
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+        vm.StatusText.Should().BeEmpty();
+
+        h.Dialogs.ConfirmResult = true;
+        await vm.StopReleaseCommand.ExecuteAsync(vm.Releases[0]);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Requests[put].RequestUri!.AbsolutePath.Should().Be("/api/admin/releases/1");
+        h.Http.Bodies[put].Should().Be("""{"allGroups":false,"groupIds":[]}""");
+        h.Dialogs.DefaultNo.Last().Should().Contain("0.9.0").And.Contain("전체").And.Contain("되돌릴 수 없습니다");
+        vm.StatusText.Should().Be("이전 버전의 배포를 중지했습니다.");
+        new ReleaseDto { GroupIds = [] }.CanStop.Should().BeFalse("nobody gets it");
+    }
+
+    [Fact]
     public async Task Rollout_CountsTargets_AndSaysWhyAPcIsNotUpdated()
     {
         var (vm, h) = Make(); using var _ = h;

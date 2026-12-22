@@ -139,8 +139,9 @@ public sealed partial class ReleaseDto : ObservableObject
     [JsonIgnore] public ReleaseTarget Target => new(AllGroups, GroupIds);
     /// <summary>Names of the target groups, set when the list is loaded.</summary>
     [JsonIgnore] public string TargetText { get; set; } = "";
-    /// <summary>Only the newest upload can be changed; older ones keep the target they were rolled out with.</summary>
+    /// <summary>Only the newest upload can get another target; older ones can only be stopped.</summary>
     [JsonIgnore] public bool IsLatest { get; set; }
+    [JsonIgnore] public bool CanStop => !IsLatest && (AllGroups || GroupIds.Count > 0);
     /// <summary>Follows the device list.</summary>
     [ObservableProperty] [property: JsonIgnore] private RolloutStatus? _rollout;
     public DateTimeOffset? CreatedAt { get; set; }

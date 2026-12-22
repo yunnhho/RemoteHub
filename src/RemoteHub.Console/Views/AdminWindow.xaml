@@ -227,11 +227,16 @@
                                             <Button x:Name="Pick" DockPanel.Dock="Right" Style="{StaticResource FormButton}" Height="26" Margin="8,0" Content="변경..."
                                                     Command="{Binding DataContext.ChangeTargetCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}"
                                                     AutomationProperties.Name="배포 대상 변경"/>
+                                            <Button x:Name="Stop" DockPanel.Dock="Right" Style="{StaticResource FormButton}" Height="26" Margin="8,0" Content="배포 중지..." Visibility="Collapsed"
+                                                    Command="{Binding DataContext.StopReleaseCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}"/>
                                             <TextBlock Text="{Binding TargetText}" ToolTip="{Binding TargetText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                         </DockPanel>
                                         <DataTemplate.Triggers>
                                             <DataTrigger Binding="{Binding IsLatest}" Value="False">
                                                 <Setter TargetName="Pick" Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding CanStop}" Value="True">
+                                                <Setter TargetName="Stop" Property="Visibility" Value="Visible"/>
                                             </DataTrigger>
                                         </DataTemplate.Triggers>
                                     </DataTemplate>
