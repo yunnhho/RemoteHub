@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -269,6 +270,94 @@ namespace RemoteHub.Agent.Service.Tests
                 await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() =>
                     updater.DownloadAndVerifyAsync(u, new AgentSettings { ServerUrl = server.Url }, "t", CancellationToken.None));
             }
+        }
+    }
+
+    /// <summary>Which of several offers is tried again after a failed update.</summary>
+    public class UpdateRetryTests : IDisposable
+    {
+        private static readonly TimeSpan Delay = TimeSpan.FromMilliseconds(700);
+        private readonly TempDir _dir = new TempDir();
+        private readonly ConcurrentQueue<string> _requests = new ConcurrentQueue<string>();
+        private readonly TaskCompletionSource<bool> _failFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TestHttpServer _server;
+        private readonly AgentRuntime _runtime;
+
+        /// <summary>Every download fails; the first one only once <see cref="_failFirst"/> is set.</summary>
+        public UpdateRetryTests()
+        {
+            _server = new TestHttpServer(async ctx =>
+            {
+                _requests.Enqueue(ctx.Request.Url.AbsolutePath);
+                await _failFirst.Task;
+                await TestHttpServer.WriteAsync(ctx, 500, new byte[0]);
+            });
+            _runtime = new AgentRuntime(new AgentPaths(_dir.Path), retryDelay: Delay);
+            _runtime.SetIdentity(new AgentSettings { ServerUrl = _server.Url }, new DeviceCredentials("d", "t"));
+        }
+
+        public void Dispose()
+        {
+            _runtime.Update(new UpdateAvailable()); // no retry after the test
+            _server.Dispose();
+            _dir.Dispose();
+        }
+
+        private void Offer(string version, string path) { _runtime.Update(new UpdateAvailable { Version = version, DownloadPath = path }); }
+
+        private static async Task Until(Func<bool> condition)
+        {
+            for (int i = 0; !condition(); i++)
+            {
+                Assert.True(i < 500, "the condition must become true");
+                await Task.Delay(20);
+            }
+        }
+
+        [Fact]
+        public async Task OfferDuringAnotherUpdate_IsTriedLater_AndOnlyTheNewestOne()
+        {
+            Offer("99.0.0", "a");
+            await Until(() => _requests.Count == 1);
+            Offer("99.1.0", "b1");
+            Offer("99.1.0", "b2");
+            await Task.Delay(Delay); // both have found the first one in progress
+            _failFirst.SetResult(true);
+            await Until(() => _requests.Contains("/b2"));
+            Assert.Equal(new[] { "/a", "/b2" }, _requests);
+        }
+
+        [Fact]
+        public async Task OfferDuringAnotherUpdate_ThatIsNotNewer_IsNotTriedLater()
+        {
+            Offer("99.0.0", "a");
+            await Until(() => _requests.Count == 1);
+            Offer("0.0.1", "old");
+            await Task.Delay(Delay);
+            _failFirst.SetResult(true);
+            await Until(() => _runtime.UpdateFailure != null);
+            await Task.Delay(Delay + Delay);
+            Assert.Equal(new[] { "/a" }, _requests);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task EmptyOffer_DropsThePendingRetry_WithoutADownloadOrAFailure(bool withdrawn)
+        {
+            _failFirst.SetResult(true);
+            Offer("99.0.0", "a");
+            await Until(() => _runtime.UpdateFailure != null);
+            if (!withdrawn)
+            {
+                await Until(() => _requests.Count > 1); // the retry this test is about
+                return;
+            }
+            Offer("", "");
+            await Task.Delay(Delay + Delay);
+            Assert.Equal(new[] { "/a" }, _requests);
+            Assert.Equal(1, _runtime.UpdateFailure.Attempts);
+            Assert.Equal("99.0.0", _runtime.UpdateFailure.Version);
         }
     }
 
