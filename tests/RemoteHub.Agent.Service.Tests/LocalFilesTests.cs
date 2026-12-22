@@ -344,6 +344,67 @@ namespace RemoteHub.Agent.Service.Tests
             }
         }
 
+        private static readonly SecurityIdentifier Me = WindowsIdentity.GetCurrent().User;
+        private static readonly SecurityIdentifier Admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        /// <summary>A dir as the previous owner left it. Its owner is this account, which stands in for a trusted or a foreign one.</summary>
+        private static string Existing(TempDir t)
+        {
+            var dir = t.Combine("RemoteHub");
+            Directory.CreateDirectory(dir);
+            var owned = new DirectorySecurity();
+            owned.SetOwner(Me); // an elevated run creates as Administrators
+            Directory.SetAccessControl(dir, owned);
+            File.WriteAllText(Path.Combine(dir, "device.dat"), "registration");
+            return dir;
+        }
+
+        [Fact]
+        public void EnsureSecure_ForeignOwner_FreshInstall_MovesAsideAndStartsEmpty()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, new[] { Admins }, out error), error);
+                Assert.True(DataDir.IsLocked(dir));
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+                var aside = Assert.Single(Directory.GetDirectories(t.Path, "RemoteHub.untrusted-*"));
+                Assert.Equal("registration", File.ReadAllText(Path.Combine(aside, "device.dat")));
+            }
+        }
+
+        [Fact]
+        public void EnsureSecure_ForeignOwner_CannotBeMoved_Fails_AlsoWhenTriedAgain()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                using (File.Open(Path.Combine(dir, "device.dat"), FileMode.Open)) // an open file inside keeps the dir from being renamed
+                    for (int i = 0; i < 2; i++)
+                    {
+                        string error;
+                        Assert.False(DataDir.EnsureSecure(dir, new[] { Admins }, out error));
+                        Assert.NotNull(error);
+                        Assert.False(DataDir.IsLocked(dir));
+                    }
+            }
+        }
+
+        [Fact]
+        public void EnsureSecure_TrustedOwner_OrUpgrade_KeepsTheContents()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, new[] { Admins, Me }, out error), error); // reinstall
+                Assert.True(DataDir.EnsureSecure(dir, out error), error);                        // upgrade, service start
+                Assert.Equal("registration", File.ReadAllText(Path.Combine(dir, "device.dat")));
+                Assert.Empty(Directory.GetDirectories(t.Path, "*untrusted*"));
+            }
+        }
+
         [Fact]
         public void IsLocked_FalseForDefaultInheritedDir()
         {

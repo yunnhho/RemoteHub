@@ -111,9 +111,14 @@
          by SID) and resets every child to inherit only from it. Must run before WriteAgentConfig writes into the dir. -->
     <CustomAction Id="LockDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--secure-data-dir" />
+    <!-- Fresh install: a dir owned by somebody else (they may still hold a handle that can undo the lock) is moved aside and a new one is
+         created; the install fails when it cannot be moved. Never on upgrade or repair, where the dir holds this PC's registration. -->
+    <CustomAction Id="LockNewDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--secure-new-data-dir" />
 
     <InstallExecuteSequence>
-      <Custom Action="LockDataDir" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="LockNewDataDir" After="InstallFiles" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE" />
+      <Custom Action="LockDataDir" After="LockNewDataDir" Condition="(Installed OR WIX_UPGRADE_DETECTED) AND NOT REMOVE" />
       <Custom Action="WriteAgentConfig" After="LockDataDir" Condition="NOT Installed AND NOT REMOVE" />
       <Custom Action="VerifyUninstallPassword" Before="InstallValidate" Condition="REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>

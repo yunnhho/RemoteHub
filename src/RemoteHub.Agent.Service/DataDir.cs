@@ -24,7 +24,18 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>True when <paramref name="dir"/> exists, is not a reparse point, is owned by a trusted SID and has a protected DACL granting only trusted SIDs.</summary>
-        public static bool EnsureSecure(string dir, out string error)
+        public static bool EnsureSecure(string dir, out string error) { return EnsureSecure(dir, null, out error); }
+
+        /// <summary>
+        /// Fresh install only (<c>--secure-new-data-dir</c>). A dir somebody else owns may still be open in their process with the right to
+        /// change its DACL, and a handle outlives any lock put on afterwards: it is moved aside and a new dir is created locked.
+        /// Fails when it cannot be moved; it must not be locked first, or the next attempt would take it for ours.
+        /// Not for updates and service starts: there a foreign owner means an administrator took ownership, and device.dat must survive.
+        /// </summary>
+        public static bool EnsureSecureNew(string dir, out string error) { return EnsureSecure(dir, new[] { SystemSid, AdminsSid }, out error); }
+
+        /// <param name="owners">move the dir aside unless one of these owns it; null = keep it</param>
+        internal static bool EnsureSecure(string dir, SecurityIdentifier[] owners, out string error)
         {
             error = null;
             try
@@ -32,7 +43,11 @@ namespace RemoteHub.Agent.Service
                 // Not held (non-SYSTEM) is reported as success by AdjustTokenPrivileges: fine as long as we can already write the owner.
                 SystemControl.EnablePrivilege("SeTakeOwnershipPrivilege");
                 RemoveIfReparsePoint(new DirectoryInfo(dir));
-                Directory.CreateDirectory(dir);
+                if (owners != null && Directory.Exists(dir) && !IsOwnedBy(dir, owners))
+                    Directory.Move(dir, dir + ".untrusted-" + Guid.NewGuid().ToString("N"));
+                var isNew = !Directory.Exists(dir);
+                Directory.CreateDirectory(dir, LockedSecurity());
+                if (owners != null && isNew && !IsLocked(dir)) throw new IOException("somebody else created it first");
                 var owner = WindowsIdentity.GetCurrent().User;
                 // Owner first (WRITE_OWNER via SeTakeOwnership), then DACL (owner has WRITE_DAC): one combined call fails when the DACL denies us.
                 SetOwner(dir, owner, true);
@@ -70,6 +85,12 @@ namespace RemoteHub.Agent.Service
             if (!sec.AreAccessRulesProtected) return false;
             return sec.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
                 .All(r => r.AccessControlType == AccessControlType.Deny || trusted.Contains(r.IdentityReference));
+        }
+
+        private static bool IsOwnedBy(string dir, SecurityIdentifier[] owners)
+        {
+            try { return owners.Contains(Directory.GetAccessControl(dir, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier))); }
+            catch (UnauthorizedAccessException) { return false; } // ours never denies SYSTEM
         }
 
         private static void ResetChildren(DirectoryInfo dir, SecurityIdentifier owner)
