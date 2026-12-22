@@ -190,22 +190,19 @@
                     <GroupBox DockPanel.Dock="Top" Header="새 릴리스 업로드">
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
                             <TextBlock Style="{StaticResource FormLabel}" Text="버전"/>
                             <TextBox Style="{StaticResource FormText}" Grid.Column="1" Text="{Binding ReleaseVersion}"/>
                             <TextBlock Style="{StaticResource FormLabel}" Grid.Row="1" Text="MSI 파일"/>
                             <TextBox Style="{StaticResource FormText}" Grid.Row="1" Grid.Column="1" Text="{Binding ReleasePackagePath}"/>
-                            <Button Style="{StaticResource FormButton}" Grid.Row="1" Grid.Column="2" Content="찾아보기..." Margin="0,4" Command="{Binding PickPackageCommand}"/>
+                            <Button Style="{StaticResource FormButton}" Grid.Row="1" Grid.Column="2" Content="찾아보기..." Margin="0,4" HorizontalAlignment="Stretch" Command="{Binding PickPackageCommand}"/>
                             <TextBlock Style="{StaticResource FormLabel}" Grid.Row="2" Text="서명 파일(txt)"/>
                             <TextBox Style="{StaticResource FormText}" Grid.Row="2" Grid.Column="1" Text="{Binding ReleaseSignaturePath, Mode=OneWay}" IsReadOnly="True"/>
-                            <Button Style="{StaticResource FormButton}" Grid.Row="2" Grid.Column="2" Content="찾아보기..." Margin="0,4" Command="{Binding PickSignatureCommand}"/>
+                            <Button Style="{StaticResource FormButton}" Grid.Row="2" Grid.Column="2" Content="찾아보기..." Margin="0,4" HorizontalAlignment="Stretch" Command="{Binding PickSignatureCommand}"/>
                             <TextBlock Style="{StaticResource FormLabel}" Grid.Row="3" Text="배포 대상"/>
-                            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal">
-                                <Button Style="{StaticResource FormButton}" Width="300" HorizontalContentAlignment="Left" Command="{Binding PickUploadTargetCommand}" ToolTip="{Binding ReleaseTargetText}" AutomationProperties.Name="배포 대상 선택">
-                                    <TextBlock Text="{Binding ReleaseTargetText}" TextTrimming="CharacterEllipsis"/>
-                                </Button>
-                                <Button Style="{StaticResource FormButton}" Content="업로드" Command="{Binding UploadReleaseCommand}"/>
-                            </StackPanel>
+                            <TextBox Style="{StaticResource FormText}" Grid.Row="3" Grid.Column="1" Text="{Binding ReleaseTargetText, Mode=OneWay}" IsReadOnly="True"/>
+                            <Button Style="{StaticResource FormButton}" Grid.Row="3" Grid.Column="2" Content="대상 선택..." Margin="0,4" HorizontalAlignment="Stretch" Command="{Binding PickUploadTargetCommand}"/>
+                            <Button Style="{StaticResource FormButton}" Grid.Row="4" Grid.Column="1" HorizontalAlignment="Left" Content="업로드" Command="{Binding UploadReleaseCommand}"/>
                         </Grid>
                     </GroupBox>
                     <DataGrid Margin="0,4" ItemsSource="{Binding Releases}" SelectedItem="{Binding SelectedRelease}" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
@@ -214,18 +211,15 @@
                             <DataGridTemplateColumn Header="배포 대상" Width="300">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <Grid>
-                                            <Button x:Name="Pick" Style="{StaticResource FormButton}" Height="28" Margin="0,0,8,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                        <DockPanel>
+                                            <Button x:Name="Pick" DockPanel.Dock="Right" Style="{StaticResource FormButton}" Height="26" Margin="8,0" Content="변경..."
                                                     Command="{Binding DataContext.ChangeTargetCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}"
-                                                    ToolTip="{Binding TargetText}" AutomationProperties.Name="배포 대상 변경">
-                                                <TextBlock Text="{Binding TargetText}" TextTrimming="CharacterEllipsis"/>
-                                            </Button>
-                                            <TextBlock x:Name="Fixed" Text="{Binding TargetText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="12,0" Visibility="Collapsed" ToolTip="가장 최근 버전만 바꿀 수 있습니다."/>
-                                        </Grid>
+                                                    AutomationProperties.Name="배포 대상 변경"/>
+                                            <TextBlock Text="{Binding TargetText}" ToolTip="{Binding TargetText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        </DockPanel>
                                         <DataTemplate.Triggers>
                                             <DataTrigger Binding="{Binding IsLatest}" Value="False">
                                                 <Setter TargetName="Pick" Property="Visibility" Value="Collapsed"/>
-                                                <Setter TargetName="Fixed" Property="Visibility" Value="Visible"/>
                                             </DataTrigger>
                                         </DataTemplate.Triggers>
                                     </DataTemplate>

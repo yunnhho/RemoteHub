@@ -86,7 +86,7 @@ public class LocalTimeTests
 
         Combos("릴리스");
         var targets = Visuals(root).OfType<DataGrid>().SelectMany(Visuals).OfType<Button>().Where(b => b.Name == "Pick").ToList();
-        targets.Select(b => (((TextBlock)b.Content).Text, b.Visibility)).Should()
+        targets.Select(b => (((DockPanel)b.Parent).Children.OfType<TextBlock>().Single().Text, b.Visibility)).Should()
             .Equal(("그룹 없음, Beta", System.Windows.Visibility.Visible), ("전체", System.Windows.Visibility.Collapsed));
         targets[0].Command.Should().BeSameAs(vm.ChangeTargetCommand);
         targets[0].CommandParameter.Should().BeSameAs(vm.Releases[0]);
