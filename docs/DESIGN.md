@@ -249,7 +249,7 @@ Console은 코드 대신 한국어 이름을 보여 주고 같은 이름의 드�
 - 파일 쓰기는 같은 폴더의 예측 불가 임시 이름(`<name>.<guid>.tmp`, CreateNew) → `File.Replace`/`Move`.
 - `serverUrl`은 https만 허용(MSI `SERVER_URL`가 http면 설치 실패, Helper도 `--server` https만). 프록시 URL은 http 가능(TLS는 CONNECT 터널 안).
 - MSI public property 중 `CERT_PIN`, `ENROLL_CODE`, `UNINSTALL_PASSWORD`는 Hidden(로그에 값 미기록).
-- `%ProgramData%\RemoteHub\agent.json`: `{serverUrl, certPin, enrollCode?}`
+- `%ProgramData%\RemoteHub\agent.json`: `{serverUrl, certPin, enrollCode?}`. MSI는 신규 설치와 업그레이드 때만 쓰고(`NOT Installed`) 복구 때는 쓰지 않음: 2024년 9월 이후 업데이트가 없는 Windows에서는 일반 사용자가 속성을 바꿔 복구를 실행할 수 있기 때문. 설치된 PC의 설정은 Agent setup(`--write-config`)으로 바꿈
 - `%ProgramData%\RemoteHub\device.dat`: DPAPI(LocalMachine) 암호화 `{deviceId, deviceToken}`
 - `%ProgramData%\RemoteHub\status.json`: 마지막 연결 결과 `{state, error, at}` (토큰·코드 없음). 클라이언트 setup이 설치 성공 여부를 판단할 때 읽음
 - `%ProgramData%\RemoteHub\protect.dat`: 보호 비밀번호 해시 또는 `none`(보호 없음)
