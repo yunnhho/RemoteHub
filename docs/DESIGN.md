@@ -206,6 +206,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
   - 비밀번호는 마지막 인자이고 exe가 argv가 아닌 원본 명령줄에서 마지막 따옴표까지 그대로 읽음 → 따옴표·끝 역슬래시 포함 비밀번호도 안전.
   - `UPGRADINGPRODUCTCODE`는 public property라 `msiexec /x {PC} UPGRADINGPRODUCTCODE=…`로 누구나 넣을 수 있음 → 비밀번호 면제는 "GUID 형식 + 서비스가 직접 시작한 업데이트(`upgrade.pending`, 30분 이내)"일 때만. 관리자가 수동으로 새 MSI를 `msiexec /i` 하는 업그레이드는 보호된 장비에서 실패하므로, 먼저 `msiexec /x … UNINSTALL_PASSWORD=<pw>`로 제거 후 새로 설치(`%ProgramData%\RemoteHub`는 남으므로 재등록 불필요).
   - `protect.dat`은 AgentConfig를 받을 때마다 항상 기록(해시 또는 보호 없음 표식 `none`). device.dat(등록됨)이 있는데 protect.dat이 없으면 변조로 보고 제거 거부(fail-closed). 미등록 장비는 제거 허용.
+  - 검사는 제거를 실행한 사용자의 토큰으로 돌기 때문에, 관리자 권한 없이 연 창에서는 데이터 폴더를 읽을 수 없음. 이때 파일이 없는 것으로 보고 통과시키지 않도록 폴더를 먼저 읽어 보고, 읽지 못하면 비밀번호가 맞아도 거부. 폴더가 실제로 없을 때만 미등록으로 봄. 자동 업데이트는 SYSTEM으로 실행되므로 영향 없음. 관리자가 새 MSI를 직접 실행하는 업그레이드는 보호가 없는 장비에서도 관리자 창에서 실행해야 함.
   - 한계: 이 보호는 **로컬 관리자에 대해서는 best-effort**. 관리자는 데이터 폴더를 직접 고치거나(마커·protect.dat 위조), 같은 UpgradeCode의 MSI를 만들거나, 소유권을 가져와 서비스를 지울 수 있음. 목적은 실수·일반 사용자에 의한 제거 방지.
 
 ### 보안 (SV-01, SV-02)
