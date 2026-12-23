@@ -361,6 +361,50 @@ namespace RemoteHub.Agent.Service.Tests
         }
     }
 
+    public class UpdateWithdrawnTests
+    {
+        /// <summary>The package is not an MSI: if msiexec is started after all, it refuses it (1620) and a failure is recorded.</summary>
+        [Fact]
+        public async Task ReleaseWithdrawnDuringTheDownload_IsNotInstalled()
+        {
+            using (var dir = new TempDir())
+            using (var key = new RSACryptoServiceProvider(2048) { PersistKeyInCsp = false })
+            {
+                var package = Encoding.ASCII.GetBytes("not an msi");
+                string sha;
+                using (var h = SHA256.Create()) sha = BitConverter.ToString(h.ComputeHash(package)).Replace("-", "").ToLowerInvariant();
+                var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    requested.TrySetResult(true);
+                    await answer.Task;
+                    await TestHttpServer.WriteAsync(ctx, 200, package);
+                }))
+                {
+                    var paths = new AgentPaths(dir.Path);
+                    var runtime = new AgentRuntime(paths, updateKeyXml: key.ToXmlString(false));
+                    runtime.SetIdentity(new AgentSettings { ServerUrl = server.Url }, new DeviceCredentials("d", "t"));
+                    runtime.Update(new UpdateAvailable
+                    {
+                        Version = "99.0.0", DownloadPath = "p", Sha256Hex = sha,
+                        SignatureB64 = Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes("99.0.0|" + sha), "SHA256")),
+                    });
+                    Assert.Same(requested.Task, await Task.WhenAny(requested.Task, Task.Delay(10000)));
+
+                    runtime.Update(new UpdateAvailable());
+                    answer.SetResult(true);
+
+                    var updates = Path.Combine(dir.Path, "updates");
+                    await Task.Delay(500);
+                    for (int i = 0; Directory.GetFileSystemEntries(updates).Length > 0 && i < 200; i++) await Task.Delay(50);
+                    Assert.Empty(Directory.GetFileSystemEntries(updates));
+                    Assert.Null(runtime.UpdateFailure);
+                }
+            }
+        }
+    }
+
     /// <summary>The server goes silent in the middle of the package (network cut, power loss).</summary>
     public class UpdateDownloadTimeoutTests : IDisposable
     {

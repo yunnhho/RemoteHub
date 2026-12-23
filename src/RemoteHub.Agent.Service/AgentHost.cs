@@ -223,12 +223,13 @@ namespace RemoteHub.Agent.Service
         /// <param name="interruptedUpdate">See <see cref="Program.InterruptedUpdate"/>.</param>
         /// <param name="retryDelay">See <see cref="UpdateFailures"/>.</param>
         /// <param name="downloadTimeout">See <see cref="Updater"/>.</param>
-        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null, TimeSpan? retryDelay = null, TimeSpan? downloadTimeout = null)
+        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null, TimeSpan? retryDelay = null, TimeSpan? downloadTimeout = null,
+            string updateKeyXml = Updater.PublicKeyXml)
         {
             _paths = paths;
             _updateFailures = new UpdateFailures(paths.UpdateFailureJson, HeartbeatCollector.AgentVersion, retryDelay);
             if (interruptedUpdate != null) RecordInterruptedUpdate(interruptedUpdate);
-            _updater = new Updater(paths, downloadTimeout: downloadTimeout);
+            _updater = new Updater(paths, updateKeyXml, downloadTimeout);
             _parts = new PartRegistry(paths.PartsList);
         }
 
@@ -379,6 +380,12 @@ namespace RemoteHub.Agent.Service
                     {
                         // Newer but not downloaded: another offer is in progress. If that one fails, only the last offer is tried again.
                         if (Updater.IsNewer(update.Version, HeartbeatCollector.AgentVersion)) RetryLater(update, _updateFailures.Delay);
+                        return;
+                    }
+                    if (_lastOffer.Version.Length == 0) // this PC is no longer a target
+                    {
+                        Log.Info("update " + update.Version + " dropped: withdrawn during the download");
+                        package.Dispose();
                         return;
                     }
                     // msiexec restarts this service, which kills helpers and file sessions. The server holds offers
