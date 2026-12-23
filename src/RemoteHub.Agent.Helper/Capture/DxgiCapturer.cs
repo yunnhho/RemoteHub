@@ -12,8 +12,9 @@ namespace RemoteHub.Agent.Helper
     /// <summary>
     /// DXGI Desktop Duplication (Win8+) via SharpDX 4.2. Frame is copied into a DIB so the cursor can be drawn with GDI.
     /// Access lost (mode change, desktop switch, fullscreen app) throws; the pump re-creates the capturer.
-    /// ponytail: rotated outputs are not handled (image arrives unrotated) and DXGI dirty rects are ignored (block diff
-    /// does the work); add both if field PCs need them.
+    /// Rotated outputs are refused, so the factory uses GDI: DXGI delivers the unrotated image, and at 90/270 degrees its size
+    /// differs from the desktop's, so that CopyResource copies nothing and reports no error (a black screen).
+    /// ponytail: DXGI dirty rects are ignored (block diff does the work); add them if field PCs need them.
     /// </summary>
     [ExcludeFromCodeCoverage] // GPU interop; verified by --bench on real hardware
     internal sealed class DxgiCapturer : IScreenCapturer
@@ -55,6 +56,9 @@ namespace RemoteHub.Agent.Helper
 
         private void Open(Adapter1 adapter, Output output)
         {
+            var rotation = output.Description.Rotation; // checked before anything is opened
+            if (rotation != DisplayModeRotation.Identity && rotation != DisplayModeRotation.Unspecified)
+                throw new InvalidOperationException(_monitor.Name + " is rotated (" + rotation + ")");
             var b = output.Description.DesktopBounds;
             _width = b.Right - b.Left;
             _height = b.Bottom - b.Top;
