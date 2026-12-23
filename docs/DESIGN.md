@@ -143,7 +143,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 3. Agent 서비스: kind=STREAM이면 활성 콘솔 세션에 Helper 실행 (`WTSGetActiveConsoleSessionId` → SYSTEM 토큰 복제 + `TokenSessionId` 설정 → `CreateProcessAsUser`, desktop `winsta0\default`). 인자: `--relay --server <url> --pin <hex> --session <id> --monitor <n> --mode control|view --admin <login> --proxy <url|"">` (agent.json의 proxy, 빈 값 = 직접 연결). 일회용 토큰은 명령줄이 아닌 환경변수 `REMOTEHUB_TOKEN`으로 전달(프로세스 생성 감사·EDR 로그에 남지 않도록, 썸네일 Helper도 동일). 로그인한 사용자가 없어도 실행(SYSTEM 권한으로 Winlogon 데스크톱을 따라가므로 로그인 화면을 보고 비밀번호를 입력할 수 있음). 콘솔 세션 자체가 없으면(세션 전환 중 등) `SessionEnd{reason:"no_user_session"}`.
 4. Helper와 Console이 각각 `/ws/relay?session_id=` 연결 (Console은 세션을 요청한 것과 같은 Bearer 토큰이어야 함). 토큰이 무효면 401(Console은 로그아웃), 토큰은 유효하나 세션이 이미 끝났거나 자기 것이 아니면 404(Console은 `SessionEnd` 사유 표시). 서버가 양쪽을 짝지어 binary 그대로 전달. 상대가 60초 안에 안 오면 `timeout`. Console 쪽 relay 메시지는 그 토큰의 idle 타이머를 연장함.
 5. Relay는 Envelope만 파싱: view 모드면 Console→Agent `IsInput` 타입과 파일(3xx) 메시지 폐기, `StreamSettings`는 monitor 값이 바뀌면 감사 `session.monitor_switch`.
-6. 한쪽이 끊기면 다른 쪽도 닫고 Session.ended_at 기록, 감사 `session.end`, Control로 `SessionEnd` 통지.
+6. 한쪽이 끊기면 다른 쪽도 닫고 Session.ended_at 기록, 감사 `session.end`, Control로 `SessionEnd` 통지. Helper는 연결이 닫히면 눌린 키와 마우스 버튼을 풀고 스스로 끝나며, Agent는 `SessionEnd` 뒤 1초를 기다려도 남아 있을 때만 강제 종료.
    - 장비 오프라인: Agent 제어 연결이 끊긴 채 30초(heartbeat timeout)가 지나면 그 장비의 모든 세션을 `agent_offline`으로 종료(짧은 재연결은 세션 유지).
    - 감사 실패: `session.start`를 못 쓰면 세션을 열지 않고 `audit_unavailable`.
 7. Helper: 시작 시 `MonitorList`, 이후 `Frame`. 커서는 프레임에 그려 넣음(별도 메시지 없음). 첫 프레임과 `request_key_frame`/모니터 전환 시 key frame.
