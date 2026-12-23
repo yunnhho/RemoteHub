@@ -38,14 +38,16 @@ public sealed class MessageDialog : Window
         body.Children.Add(icon);
         body.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
 
-        var primary = DialogChrome.Button(kind == DialogKind.Question ? "예" : "확인", accent: true);
+        defaultNo &= kind == DialogKind.Question;
+        // the coloured button is the one Enter presses
+        var primary = DialogChrome.Button(kind == DialogKind.Question ? "예" : "확인", accent: !defaultNo);
         primary.Click += (_, _) =>
         {
             if (modal) DialogResult = true;
             else Close();
         };
         Button? secondary = null;
-        if (kind == DialogKind.Question) { secondary = DialogChrome.Button("아니요", accent: false); secondary.IsCancel = true; }
+        if (kind == DialogKind.Question) { secondary = DialogChrome.Button("아니요", accent: defaultNo); secondary.IsCancel = true; }
         else primary.IsCancel = true; // Esc closes a notice too
         var initial = defaultNo && secondary != null ? secondary : primary;
         initial.IsDefault = true;
