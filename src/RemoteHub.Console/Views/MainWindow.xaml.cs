@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     public MainWindow(MainViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         Loaded += async (_, _) => await _vm.LoadAsync();
     }

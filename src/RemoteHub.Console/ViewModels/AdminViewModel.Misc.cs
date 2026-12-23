@@ -47,8 +47,8 @@ public sealed partial class AdminViewModel
     public string ReleaseTargetText => ReleaseTarget.Describe(GroupChoices);
     [ObservableProperty] private ReleaseDto? _selectedRelease;
 
-    /// <summary>Set from the PasswordBox code-behind.</summary>
-    public string ProtectionPassword { get; set; } = "";
+    /// <summary>Kept equal to its PasswordBox by the code-behind.</summary>
+    [ObservableProperty] private string _protectionPassword = "";
 
     // ---- enroll codes ----
     private async Task LoadCodesAsync()
@@ -70,6 +70,7 @@ public sealed partial class AdminViewModel
         IssuedCode = r.Code ?? "";
         IssuedCodeNote = "지금 한 번만 표시됩니다. 복사해서 안전한 곳에 전달하세요. 만료: " + r.ExpiresAt?.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
         await LoadCodesAsync();
+        return true;
     }, "등록 코드를 발급했습니다.");
 
     [RelayCommand]
@@ -84,9 +85,10 @@ public sealed partial class AdminViewModel
     private Task DeleteCodeAsync() => Run(async () =>
     {
         var c = SelectedCode ?? throw new ApiException(0, "invalid", "삭제할 코드를 선택하세요.");
-        if (!_dialogs.Confirm("선택한 등록 코드를 삭제하시겠습니까?", "삭제")) return;
+        if (!_dialogs.Confirm("선택한 등록 코드를 삭제하시겠습니까?", "삭제")) return false;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/enroll-codes/" + c.Id, null);
         await LoadCodesAsync();
+        return true;
     }, "등록 코드를 삭제했습니다.");
 
     // ---- audit ----
@@ -199,6 +201,10 @@ public sealed partial class AdminViewModel
         if (string.IsNullOrWhiteSpace(ReleaseVersion)) throw new ApiException(0, "invalid", "버전을 입력하세요.");
         if (!File.Exists(ReleasePackagePath)) throw new ApiException(0, "invalid", "MSI 패키지 파일을 선택하세요.");
         if (string.IsNullOrWhiteSpace(ReleaseSignature)) throw new ApiException(0, "invalid", "서명 파일을 선택하세요.");
+        var nobody = ReleaseTarget is { AllGroups: false, GroupIds.Count: 0 };
+        if (!_dialogs.Confirm(ReleaseVersion.Trim() + (nobody ? " 버전을 업로드하시겠습니까? 대상이 없어 아직 배포하지 않습니다." : " 버전을 업로드하고 바로 배포하시겠습니까?")
+                + "\n\n배포 대상: " + (ReleaseTarget.AllGroups ? "전체 PC" : ReleaseTargetText)
+                + (nobody ? "" : "\n\n대상 PC는 바로 업데이트를 시작합니다. 업데이트된 PC는 이전 버전으로 돌아가지 않습니다."), "릴리스 업로드", defaultNo: true)) return false;
 
         await using var file = File.OpenRead(ReleasePackagePath);
         using var form = new MultipartFormDataContent();
@@ -212,6 +218,7 @@ public sealed partial class AdminViewModel
         await Api.SendMultipartAsync<ReleaseDto>("api/admin/releases", form);
         ReleaseVersion = ""; ReleasePackagePath = ""; ReleaseSignature = ReleaseSignaturePath = ""; ReleaseTarget = ReleaseTarget.Everyone;
         await LoadReleasesAsync();
+        return true;
     }, "릴리스를 업로드했습니다.");
 
     [RelayCommand]
@@ -244,8 +251,9 @@ public sealed partial class AdminViewModel
     private Task SaveSettingsAsync() => Run(async () =>
     {
         if (string.IsNullOrEmpty(ProtectionPassword) &&
-            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호")) return;
+            !_dialogs.Confirm("비밀번호가 비어 있습니다. Agent 제거 보호를 해제합니다. 계속하시겠습니까?", "Agent 보호 비밀번호", defaultNo: true)) return false;
         await Api.SendAsync(HttpMethod.Put, "api/admin/settings", new { agentProtectionPassword = ProtectionPassword });
         ProtectionPassword = "";
+        return true;
     }, "Agent 보호 비밀번호를 저장했습니다. 모든 Agent에 전달됩니다.");
 }

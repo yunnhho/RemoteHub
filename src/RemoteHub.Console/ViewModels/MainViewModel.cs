@@ -28,10 +28,13 @@ public sealed partial class MonitorTile : ObservableObject
     [ObservableProperty] private byte[]? _jpeg;
     [ObservableProperty] private string _resolution = "";
 
+    /// <summary>The Agent counts from 0, people from 1.</summary>
+    public static string NameOf(int index, bool primary) => "모니터 " + (index + 1) + (primary ? " (주)" : "");
+
     public MonitorTile(MonitorDto m, bool canControl)
     {
         Index = m.Index;
-        Title = "모니터 " + (m.Index + 1) + (m.Primary ? " (주)" : "");
+        Title = NameOf(m.Index, m.Primary);
         _resolution = m.Width > 0 ? m.Width + "x" + m.Height : "";
         CanControl = canControl;
     }

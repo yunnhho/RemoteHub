@@ -11,7 +11,7 @@ public sealed class FakeDialogs : IDialogService
     public List<string> Errors { get; } = new();
 
     public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) => (ConflictChoice.Overwrite, true);
-    public bool Confirm(string message, string title) => true;
+    public bool Confirm(string message, string title, bool defaultNo = false) => true;
     public void Info(string message, string title = "RemoteHub") { }
     public void Error(string message, string title = "오류") => Errors.Add(title + ": " + message);
     public string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false) =>

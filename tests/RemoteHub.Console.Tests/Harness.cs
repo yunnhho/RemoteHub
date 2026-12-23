@@ -21,7 +21,17 @@ internal sealed class FakeDialogs : IDialogService
     public Queue<(ConflictChoice, bool)> ConflictAnswers = new();
     public List<(string Path, bool Several)> Conflicts = new();
     public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) { Conflicts.Add((path, several)); return ConflictAnswers.Dequeue(); }
-    public bool Confirm(string message, string title) { Confirms.Add(message); return ConfirmResult; }
+    /// <summary>The questions whose default button is 아니요.</summary>
+    public List<string> DefaultNo = new();
+    /// <summary>What happens while a question is open.</summary>
+    public Action? OnConfirm;
+    public bool Confirm(string message, string title, bool defaultNo = false)
+    {
+        Confirms.Add(message);
+        if (defaultNo) DefaultNo.Add(message);
+        OnConfirm?.Invoke();
+        return ConfirmResult;
+    }
     public void Info(string message, string title = "RemoteHub") => Infos.Add(message);
     public void Error(string message, string title = "오류") => Errors.Add(message);
     public string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false) =>

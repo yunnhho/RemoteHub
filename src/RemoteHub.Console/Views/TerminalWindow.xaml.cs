@@ -14,6 +14,7 @@ public partial class TerminalWindow : Window
     public TerminalWindow(TerminalViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         Loaded += async (_, _) =>
         {
