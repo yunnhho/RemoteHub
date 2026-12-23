@@ -382,9 +382,9 @@ namespace RemoteHub.Agent.Service
                         if (Updater.IsNewer(update.Version, HeartbeatCollector.AgentVersion)) RetryLater(update, _updateFailures.Delay);
                         return;
                     }
-                    if (_lastOffer.Version.Length == 0) // this PC is no longer a target
+                    if (_lastOffer.Version != update.Version) // withdrawn, or another release took its place (that one has its own retry)
                     {
-                        Log.Info("update " + update.Version + " dropped: withdrawn during the download");
+                        Log.Info("update " + update.Version + " dropped: withdrawn or replaced during the download");
                         package.Dispose();
                         return;
                     }

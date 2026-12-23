@@ -364,8 +364,10 @@ namespace RemoteHub.Agent.Service.Tests
     public class UpdateWithdrawnTests
     {
         /// <summary>The package is not an MSI: if msiexec is started after all, it refuses it (1620) and a failure is recorded.</summary>
-        [Fact]
-        public async Task ReleaseWithdrawnDuringTheDownload_IsNotInstalled()
+        [Theory]
+        [InlineData("")]
+        [InlineData("0.0.1")] // an older release still has this PC as a target
+        public async Task ReleaseWithdrawnDuringTheDownload_IsNotInstalled(string offeredInstead)
         {
             using (var dir = new TempDir())
             using (var key = new RSACryptoServiceProvider(2048) { PersistKeyInCsp = false })
@@ -392,7 +394,7 @@ namespace RemoteHub.Agent.Service.Tests
                     });
                     Assert.Same(requested.Task, await Task.WhenAny(requested.Task, Task.Delay(10000)));
 
-                    runtime.Update(new UpdateAvailable());
+                    runtime.Update(new UpdateAvailable { Version = offeredInstead });
                     answer.SetResult(true);
 
                     var updates = Path.Combine(dir.Path, "updates");
