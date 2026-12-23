@@ -103,6 +103,81 @@ namespace RemoteHub.Agent.Service.Tests
         }
 
         [Fact]
+        public async Task Upload_HashRecordIsAHardLink_IsRefused()
+        {
+            var dest = Path.Combine(_dir, "x.bin");
+            var kept = Victim("keep");
+            Links.Hard(dest + FileSessionHandler.PartShaSuffix, kept);
+            await Begin(dest, Data);
+            AssertHardLinkRefused(Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error);
+            Assert.Equal("keep", File.ReadAllText(kept));
+        }
+
+        [Fact]
+        public async Task Chunk_PartIsAHardLink_IsNotWritten()
+        {
+            var dest = Path.Combine(_dir, "x.bin");
+            var kept = Victim("");
+            await Begin(dest, Data);
+            Assert.Null(Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error);
+            Links.Hard(dest + FileSessionHandler.PartSuffix, kept);
+            await Chunk();
+            AssertHardLinkRefused(Expect(MsgType.FileError, FileError.Parser).Error);
+            Assert.Equal("", File.ReadAllText(kept));
+        }
+
+        /// <summary>Same content as the upload: replacing would give the other file the access rights of the target.</summary>
+        [Fact]
+        public async Task Finish_CompletePartIsAHardLink_IsRefused()
+        {
+            var dest = Path.Combine(_dir, "x.bin");
+            File.WriteAllText(dest, "old");
+            Links.Hard(dest + FileSessionHandler.PartSuffix, Victim(Encoding.ASCII.GetString(Data)));
+            File.WriteAllText(dest + FileSessionHandler.PartShaSuffix, Sha(Data));
+            await Begin(dest, Data);
+            Assert.Null(Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error);
+            var done = Expect(MsgType.FileComplete, FileComplete.Parser);
+            Assert.False(done.Ok);
+            AssertHardLinkRefused(done.Error);
+            Assert.Equal("old", File.ReadAllText(dest));
+        }
+
+        [Fact]
+        public async Task HardLinkedTarget_CanBeOverwrittenAndDeleted_TheOtherNameKeepsItsContent()
+        {
+            var dest = Path.Combine(_dir, "x.bin");
+            var kept = Victim("keep");
+            Links.Hard(dest, kept);
+            await Begin(dest, Data);
+            Assert.Null(Expect(MsgType.FileUploadReady, FileUploadReady.Parser).Error);
+            await Chunk();
+            Expect(MsgType.FileChunkAck, FileChunkAck.Parser);
+            Assert.True(Expect(MsgType.FileComplete, FileComplete.Parser).Ok);
+            Assert.Equal(Data, File.ReadAllBytes(dest));
+            Assert.Equal("keep", File.ReadAllText(kept));
+
+            var second = Path.Combine(_dir, "y.bin");
+            Links.Hard(second, kept);
+            await Send(MsgType.FileOp, new FileOp { Kind = FileOpKind.Delete, Path = second });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.False(File.Exists(second));
+            Assert.Equal("keep", File.ReadAllText(kept));
+        }
+
+        private string Victim(string content)
+        {
+            var file = Path.Combine(_victim, "kept.txt");
+            File.WriteAllText(file, content);
+            return file;
+        }
+
+        private static void AssertHardLinkRefused(Error error)
+        {
+            Assert.Equal("linked_path", error.Code);
+            Assert.Contains("하드 링크", error.Message);
+        }
+
+        [Fact]
         public async Task Ops_BehindALink_AreRefused()
         {
             var sub = Path.Combine(_victim, "sub");

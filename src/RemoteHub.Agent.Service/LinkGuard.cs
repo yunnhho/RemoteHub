@@ -6,11 +6,14 @@ using Microsoft.Win32.SafeHandles;
 
 namespace RemoteHub.Agent.Service
 {
-    /// <summary>The path leads through a junction or symlink. The message (Korean, shown to the user) names the real folder.</summary>
+    /// <summary>The path leads through a junction or symlink, or the file is a hard link. The message (Korean, shown to the user) says what to do.</summary>
     public sealed class LinkedPathException : IOException
     {
         public LinkedPathException(string path, string realDir)
             : base("링크된 폴더입니다. " + (realDir == null ? "링크가 없는 경로에서 작업하세요: " + path : "실제 위치 " + realDir + "에서 작업하세요.")) { }
+
+        public LinkedPathException(string hardLink)
+            : base("다른 파일과 연결된 하드 링크라 쓰지 않았습니다. 이 파일을 지운 뒤 다시 전송하세요: " + hardLink) { }
     }
 
     /// <summary>
@@ -45,7 +48,7 @@ namespace RemoteHub.Agent.Service
         }
 
         /// <summary>Opens for writing without truncating (that would come before the check). Creates only in a checked folder.</summary>
-        /// <exception cref="LinkedPathException">the file is reached through a link</exception>
+        /// <exception cref="LinkedPathException">the file is reached through a link, or has another name (writing would change that file too)</exception>
         public static FileStream Open(string path, FileMode mode)
         {
             CheckFolder(path);
@@ -55,6 +58,7 @@ namespace RemoteHub.Agent.Service
             {
                 if (h.IsInvalid) throw Failure(error, path);
                 Verify(h, path);
+                RefuseHardLink(h, path);
                 return new FileStream(h, FileAccess.Write);
             }
             catch
@@ -62,6 +66,28 @@ namespace RemoteHub.Agent.Service
                 h.Dispose();
                 throw;
             }
+        }
+
+        /// <summary>
+        /// For a part about to replace its target, which gives the part's file the access rights of the target. Not for the target itself, nor for
+        /// deleting: those act on the name, and the file keeps its content under its other names.
+        /// </summary>
+        /// <exception cref="LinkedPathException">the file has another name</exception>
+        public static void CheckNoHardLink(string path)
+        {
+            int error;
+            using (var h = Handle(path, NativeMethods.FILE_READ_ATTRIBUTES, FileMode.Open, FileShare.ReadWrite | FileShare.Delete, false, out error))
+            {
+                if (h.IsInvalid) throw Failure(error, path);
+                RefuseHardLink(h, path);
+            }
+        }
+
+        /// <summary>A volume that cannot tell has no hard links, or is a file server that writes with its own rights.</summary>
+        private static void RefuseHardLink(SafeFileHandle h, string path)
+        {
+            NativeMethods.BY_HANDLE_FILE_INFORMATION info;
+            if (NativeMethods.GetFileInformationByHandle(h, out info) && info.NumberOfLinks > 1) throw new LinkedPathException(path);
         }
 
         /// <summary>
