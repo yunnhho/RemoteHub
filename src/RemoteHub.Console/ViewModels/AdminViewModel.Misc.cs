@@ -161,6 +161,7 @@ public sealed partial class AdminViewModel
     {
         var files = _dialogs.PickFiles("MSI 패키지 (*.msi)|*.msi");
         if (files is { Length: > 0 }) ReleasePackagePath = files[0];
+        StatusText = ""; // the result of an earlier action would read as this one's
     }
 
     private const int MaxSignatureFileBytes = 64 * 1024;
@@ -169,7 +170,7 @@ public sealed partial class AdminViewModel
     [RelayCommand]
     private Task PickSignatureAsync() => Run(async () =>
     {
-        if (_dialogs.PickFiles("서명 파일 (*.txt)|*.txt") is not { Length: > 0 } files) return;
+        if (_dialogs.PickFiles("서명 파일 (*.txt)|*.txt") is not { Length: > 0 } files) return false;
         ReleaseSignature = ReleaseSignaturePath = "";
         string text;
         try
@@ -183,7 +184,8 @@ public sealed partial class AdminViewModel
         ReleaseSignature = signature;
         ReleaseSignaturePath = files[0];
         if (version != null) ReleaseVersion = version;
-    });
+        return false; // the picked file shows; nothing was done yet
+    }, "");
 
     /// <summary>"VERSION : …" and "SIGNATURE : …" lines, or a file with nothing but the signature.</summary>
     internal static (string? Version, string? Signature) ParseSignature(string text)
@@ -226,7 +228,8 @@ public sealed partial class AdminViewModel
     {
         await LoadCustomersAsync(); // another admin may have added or deleted a group
         ReleaseTarget = _dialogs.PickReleaseTarget(GroupChoices.ToList(), ReleaseTarget) ?? ReleaseTarget;
-    });
+        return false;
+    }, "");
 
     /// <summary>From the button in the list. PCs start updating at once, so it asks first.</summary>
     [RelayCommand]
@@ -236,15 +239,15 @@ public sealed partial class AdminViewModel
         await LoadCustomersAsync();
         await LoadReleasesAsync();
         var r = Releases.FirstOrDefault(x => x.Id == picked.Id) ?? picked;
-        if (_dialogs.PickReleaseTarget(GroupChoices.ToList(), r.Target) is not { } target) return;
+        if (_dialogs.PickReleaseTarget(GroupChoices.ToList(), r.Target) is not { } target) return false;
         var current = r.GroupIds.Where(id => GroupChoices.Any(g => g.Id == id)); // without deleted groups
-        if (target.AllGroups == r.AllGroups && target.GroupIds.ToHashSet().SetEquals(current)) return;
+        if (target.AllGroups == r.AllGroups && target.GroupIds.ToHashSet().SetEquals(current)) return false;
         var text = target.Describe(GroupChoices);
-        if (!_dialogs.Confirm(r.Version + " 버전의 배포 대상을 바꾸시겠습니까?\n\n현재: " + r.TargetText + "\n변경: " + text, "배포 대상 변경")) return;
+        if (!_dialogs.Confirm(r.Version + " 버전의 배포 대상을 바꾸시겠습니까?\n\n현재: " + r.TargetText + "\n변경: " + text, "배포 대상 변경")) return false;
         await Api.SendAsync(HttpMethod.Put, "api/admin/releases/" + r.Id, new { allGroups = target.AllGroups, groupIds = target.GroupIds });
         await LoadReleasesAsync();
-        StatusText = "배포 대상을 변경했습니다.";
-    });
+        return true;
+    }, "배포 대상을 변경했습니다.");
 
     /// <summary>An older release still goes to every target PC the newest one does not cover, e.g. while a fix is on a pilot group.</summary>
     [RelayCommand]

@@ -89,7 +89,7 @@ public sealed class FileTransferService : IDisposable
     /// <summary>Closes the sessions only parallel transfers needed; one stays for browsing.</summary>
     public void TrimIdle() => CloseIdle(keep: 1);
 
-    private void CloseIdle(int keep)
+    public void CloseIdle(int keep = 0)
     {
         List<FileSession> extra;
         lock (_idle)

@@ -14,6 +14,8 @@ internal sealed class FakeFileAgent
     public readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> Partials;
     /// <summary>Awaited before an upload or download is answered.</summary>
     public Func<Task> Hold = () => Task.CompletedTask;
+    /// <summary>Awaited before a folder list is answered.</summary>
+    public Func<Task> HoldList = () => Task.CompletedTask;
     public Action<int>? OnUploaded; // number of files uploaded through this agent
     private int _uploaded;
     private readonly List<string> _begins = new();
@@ -23,7 +25,10 @@ internal sealed class FakeFileAgent
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
     public readonly List<string> ListSkipped = new();
+    /// <summary>The folders asked for, in order.</summary>
+    public readonly List<string> Listed = new();
     public bool CloseOnDelete;
+    public Func<Task> OnDelete = () => Task.CompletedTask;
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
     /// <summary>Downloads answer with empty chunks, like an agent up to 1.0.9 whose file was emptied meanwhile.</summary>
     public bool EmptyChunks;
@@ -125,6 +130,8 @@ internal sealed class FakeFileAgent
                         break;
                     case MsgType.FileListRequest:
                         var l = env.Unpack(FileListRequest.Parser);
+                        await HoldList().WaitAsync(ct);
+                        lock (Listed) Listed.Add(l.Path);
                         var resp = new FileListResponse { RequestId = l.RequestId, Path = l.Path };
                         if (l.Path == "C:\\denied") resp.Error = new Error { Code = "forbidden" };
                         else resp.Entries.AddRange(ListEntries);
@@ -137,6 +144,7 @@ internal sealed class FakeFileAgent
                         if (o.Kind == FileOpKind.Zip) { Zips.Add(o); await Hold().WaitAsync(ct); }
                         if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
                         if (o.Kind == FileOpKind.Delete && CloseOnDelete) { await Conn.CloseAsync(ct); return; }
+                        if (o.Kind == FileOpKind.Delete) await OnDelete();
                         if (o.Kind == FileOpKind.Delete && ok) Deleted.Add(o.Path);
                         await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);
                         break;

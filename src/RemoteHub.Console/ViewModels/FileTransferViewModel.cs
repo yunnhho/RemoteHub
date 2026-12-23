@@ -75,6 +75,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         _dialogs = dialogs;
         _service = service ?? new FileTransferService(OpenSessionAsync);
         _localPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        session.Control.SessionEnded += OnSessionEnded;
     }
 
     private async Task<FileSession> OpenSessionAsync(CancellationToken ct)
@@ -85,20 +87,60 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             var message = ErrorText.ToKorean(resp.Error);
             throw resp.Error?.Code == "offline" ? new DeviceOfflineException(message) : new FileTransferException(message);
         }
+        ct.ThrowIfCancellationRequested();
+        _openedSessions[resp.SessionId] = true;
         var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.File, ct);
-        var fs = new FileSession(conn) { OnTakenOver = () => _session.Post(StopAll) };
+        var fs = new FileSession(conn) { OnTakenOver = () => _session.Post(() => OnTakenOver(resp.SessionId)) };
         fs.Start(_cts.Token);
         return fs;
     }
 
     private static readonly string TakenOverText = ErrorText.SessionEndReason(FileSessionClosedException.TakenOverReason);
 
-    /// <summary>An admin took control over: a waiting file would open a new session, so everything stops, not only what was being copied.</summary>
-    private void StopAll()
+    /// <summary>Ids of the sessions this window opened since the last takeover, dropped ones included: word of their end may come late.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _openedSessions = new();
+    /// <summary>Cancelled by a takeover (then replaced, so that the user can go on) and when the window closes.</summary>
+    private CancellationTokenSource _stop;
+
+    /// <summary>
+    /// The relay close reason says it too, but a relay that is busy sending breaks before the reason is out. This message
+    /// comes after the server wrote to its database, possibly when a retry has already opened a new session.
+    /// </summary>
+    private void OnSessionEnded(SessionEnd end)
     {
-        foreach (var t in Transfers.Where(t => !t.IsFinished).ToList()) t.Stop(TakenOverText);
-        StatusText = TakenOverText;
+        if (end.Reason == FileSessionClosedException.TakenOverReason) _session.Post(() => OnTakenOver(end.SessionId));
     }
+
+    /// <summary>An admin took control over: a waiting file would open a new session, so everything stops, not only what was being copied.</summary>
+    private void OnTakenOver(string sessionId)
+    {
+        // A takeover ends every session of this user on the PC: the first word of it counts, a later one must not stop what was resumed.
+        if (!_openedSessions.ContainsKey(sessionId)) return;
+        _openedSessions.Clear();
+        foreach (var t in Transfers.Where(t => !t.IsFinished).ToList()) t.Stop(TakenOverText);
+        _service.CloseIdle();
+        StatusText = TakenOverText;
+        var stop = _stop;
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        stop.Cancel(); // last: a delete that ends here may show its message box at once
+    }
+
+    /// <summary>A takeover that cancels <paramref name="stop"/> is reported as such, not as a closed window.</summary>
+    private async Task<T> UntilTakenOverAsync<T>(CancellationToken stop, Func<Task<T>> work)
+    {
+        try
+        {
+            stop.ThrowIfCancellationRequested();
+            return await work();
+        }
+        catch (Exception) when (stop.IsCancellationRequested && !_cts.IsCancellationRequested) // the dropped session may be named instead
+        {
+            throw new FileSessionClosedException(takenOver: true);
+        }
+    }
+
+    private Task OpAsync(FileOpKind kind, string path, string newPath, bool recursive, CancellationToken stop) =>
+        UntilTakenOverAsync(stop, async () => { await _service.OpAsync(kind, path, newPath, recursive, stop); return 0; });
 
     public async Task InitAsync()
     {
@@ -266,20 +308,32 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private int _remoteRequests;
     /// <summary>The folder whose list is on screen; null until the first one arrived.</summary>
     private string? _shownRemoteDir;
+    /// <summary>The folder of the latest request: the one on screen, or the one being opened.</summary>
+    private string? _requestedRemoteDir;
+
+    /// <summary>Uploads and new folders go to the folder on screen, not to a path typed but not opened yet.</summary>
+    private string RemoteTarget => _shownRemoteDir ?? RemoteDir;
+
+    /// <summary>Opens what the path box says.</summary>
+    [RelayCommand]
+    public Task RefreshRemoteAsync() => LoadRemoteAsync(RemoteDir);
+
+    /// <summary>After a transfer or a file operation: whatever the user is typing in the path box stays.</summary>
+    private Task ReloadRemoteAsync() => LoadRemoteAsync(_requestedRemoteDir ?? RemoteDir);
 
     /// <summary>
     /// The latest request wins: several can be under way on different sessions, and answers may arrive in any order.
-    /// When it fails, the path goes back to the folder on screen: uploads and new folders go where the path says.
+    /// When it fails, the path goes back to the folder on screen.
     /// </summary>
-    [RelayCommand]
-    public async Task RefreshRemoteAsync()
+    private async Task LoadRemoteAsync(string dir)
     {
         var request = ++_remoteRequests;
-        var dir = RemoteDir;
+        _requestedRemoteDir = dir;
         try
         {
             StatusText = "원격 목록을 가져오는 중…";
-            var entries = await _service.ListAsync(dir, false, _cts.Token);
+            var stop = _stop.Token;
+            var entries = await UntilTakenOverAsync(stop, () => _service.ListAsync(dir, false, stop));
             if (request != _remoteRequests) return;
             Replace(RemoteItems, entries.OrderByDescending(x => x.IsDirectory).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(e => new FileItem
@@ -294,6 +348,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         {
             if (request != _remoteRequests) return;
             StatusText = ex.Message;
+            _requestedRemoteDir = _shownRemoteDir;
             if (_shownRemoteDir == null || _shownRemoteDir == dir) return;
             StatusText = "'" + (dir.Length == 0 ? "드라이브 목록" : dir) + "' 폴더를 열지 못했습니다: " + ex.Message;
             if (RemoteDir == dir) RemoteDir = _shownRemoteDir; // else the user is already typing another one
@@ -320,8 +375,9 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [RelayCommand]
     private async Task RemoteMkdirAsync()
     {
-        if (RemoteDir.Length == 0) { _dialogs.Error(NoFolderInDrives); return; }
-        if (PromptName("새 폴더", "폴더 이름") is { } name) await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(RemoteDir, name), "");
+        var remote = RemoteTarget;
+        if (remote.Length == 0) { _dialogs.Error(NoFolderInDrives); return; }
+        if (PromptName("새 폴더", "폴더 이름") is { } name) await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(remote, name), "");
     }
 
     [RelayCommand(CanExecute = nameof(CanDownload))]
@@ -339,12 +395,13 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "원격 장비에서 영구 삭제하시겠습니까?")
                 + "\n\n폴더: " + RemotePath.Parent(items[0].FullPath) + "\n휴지통으로 이동하지 않으므로 되돌릴 수 없습니다.", "삭제", defaultNo: true)) return;
         var errors = new List<string>();
+        var stop = _stop.Token; // of the whole loop: a takeover between two items ends it too
         foreach (var item in items)
         {
             try
             {
                 StatusText = "삭제하는 중: " + item.Name;
-                await _service.OpAsync(FileOpKind.Delete, item.FullPath, "", item.IsDirectory, _cts.Token);
+                await OpAsync(FileOpKind.Delete, item.FullPath, "", item.IsDirectory, stop);
             }
             catch (OperationCanceledException) { return; } // window closed
             catch (FileSessionClosedException ex) when (ex.TakenOver) // the rest, and the refresh, would open a new session
@@ -354,7 +411,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             }
             catch (Exception ex) { errors.Add(items.Count == 1 ? ex.Message : item.Name + " - " + ex.Message); }
         }
-        await RefreshRemoteAsync();
+        if (!stop.IsCancellationRequested) await ReloadRemoteAsync();
         if (errors.Count > 0) _dialogs.Error(Lines(errors), "파일 작업 실패");
     }
 
@@ -373,10 +430,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     private async Task RunOpAsync(FileOpKind kind, string path, string newPath, bool recursive = false)
     {
+        var stop = _stop.Token;
         try
         {
-            await _service.OpAsync(kind, path, newPath, recursive, _cts.Token);
-            await RefreshRemoteAsync();
+            await OpAsync(kind, path, newPath, recursive, stop);
+            if (!stop.IsCancellationRequested) await ReloadRemoteAsync();
         }
         catch (Exception ex) when (IsReportable(ex)) { _dialogs.Error(ex.Message, "파일 작업 실패"); }
     }
@@ -389,8 +447,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private async Task UploadAsync(IList? selected)
     {
         var items = SelectedItems(selected, SelectedLocal);
-        if (RemoteDir.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
-        var remote = RemoteDir;
+        var remote = RemoteTarget;
+        if (remote.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
         var batch = NewBatch(UploadText, items, i => RemotePath.Combine(remote, i.Name), i => RemotePath.Combine(remote, i.Name), (item, onExists) => (p, state, ct) => item.IsDirectory
             ? _service.UploadFolderAsync(item.FullPath, remote, onExists, p, ct, state)
             : _service.UploadAsync(item.FullPath, RemotePath.Combine(remote, item.Name), onExists, p, ct, state));
@@ -481,6 +539,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         _groups++;
         foreach (var t in items) t.Group = items;
         IsTransferring = true;
+        var stop = _stop.Token;
         var jobs = new TransferJobs(_session.Api, _device.Id);
         var registered = jobs.StartAsync(items);
         var results = await Task.WhenAll(items.Select(t => RunTransferAsync(t, registered)).ToList());
@@ -493,8 +552,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (_cts.IsCancellationRequested) return; // window closed
         if (NoticeFor(heading, results) is { } notice) Finished?.Invoke(notice);
         RefreshLocal();
-        if (results.Any(r => r.Stopped)) return; // the refresh would open a new session and clear the reason
-        await RefreshRemoteAsync();
+        if (results.Any(r => r.Stopped) || stop.IsCancellationRequested) return; // the refresh would open a new session and clear the reason
+        await ReloadRemoteAsync();
     }
 
     private sealed record TransferResult(string Name, TransferPhase Phase, string Status, bool Stopped);
@@ -598,6 +657,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     public void Dispose()
     {
+        _session.Control.SessionEnded -= OnSessionEnded;
         _cts.Cancel();
         _service.Dispose();
     }

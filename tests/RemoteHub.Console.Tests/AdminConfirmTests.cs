@@ -28,15 +28,39 @@ public class AdminConfirmTests
     [Theory]
     [InlineData("RenameDevice")] [InlineData("RevokeDevice")] [InlineData("ResetHardware")] [InlineData("DeleteDevice")]
     [InlineData("RenameCustomer")] [InlineData("DeleteCustomer")] [InlineData("DeleteCode")] [InlineData("ResetPassword")] [InlineData("SaveSettings")]
+    [InlineData("ChangeTarget")] [InlineData("StopRelease")] [InlineData("PickPackage")] [InlineData("PickSignature")] [InlineData("PickUploadTarget")]
     public async Task Cancelled_SaysNothingWasDone(string command)
     {
         var (vm, h) = await LoadedAsync(); using var _ = h;
         h.Dialogs.ConfirmResult = false;                             // and Prompt answers null
         vm.StatusText = "장비를 삭제했습니다.";                        // left by the action before
-        await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.GetType().GetProperty(command + "Command")!.GetValue(vm)!).ExecuteAsync(null);
+        var cmd = (System.Windows.Input.ICommand)vm.GetType().GetProperty(command + "Command")!.GetValue(vm)!;
+        var release = command is "ChangeTarget" or "StopRelease" ? vm.Releases[1] : null;
+        if (cmd is CommunityToolkit.Mvvm.Input.IAsyncRelayCommand slow) await slow.ExecuteAsync(release);
+        else cmd.Execute(release);
         Changes(h).Should().Be(0);
         vm.StatusText.Should().BeEmpty();
         h.Dialogs.Errors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ChangeTarget_RefusedOrUnchanged_SaysNothingWasDone()
+    {
+        var (vm, h) = await LoadedAsync(); using var _ = h;
+        h.Dialogs.ConfirmResult = false;
+        foreach (var target in new[] { new ReleaseTarget(false, [0, 1]), new ReleaseTarget(false, [0]) }) // 아니요; the target it has
+        {
+            h.Dialogs.Target = target;
+            vm.StatusText = "배포 대상을 변경했습니다.";
+            await vm.ChangeTargetCommand.ExecuteAsync(vm.Releases[1]);
+            vm.StatusText.Should().BeEmpty();
+        }
+        Changes(h).Should().Be(0);
+
+        h.Dialogs.Target = new(false, [0, 1]);
+        h.Dialogs.ConfirmResult = true;
+        await vm.ChangeTargetCommand.ExecuteAsync(vm.Releases[1]);
+        vm.StatusText.Should().Be("배포 대상을 변경했습니다.");
     }
 
     [Fact]

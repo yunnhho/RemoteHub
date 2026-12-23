@@ -108,6 +108,19 @@ public sealed class TransferQueueTests : IDisposable
         return (vm, relays);
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _ids = new();
+
+    /// <summary>Session ids by the order they were opened in.</summary>
+    private void NumberSessions(Harness h) => h.Server.OnSession = r =>
+    {
+        var id = "S" + (_ids.Count + 1);
+        _ids.Enqueue(id);
+        return new SessionResponse { RequestId = r.RequestId, Ok = true, SessionId = id };
+    };
+
+    private static Task PushTakenOverAsync(Harness h, string id) =>
+        h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = id, Reason = "taken_over" });
+
     /// <summary>The server ends every session of the user on this PC.</summary>
     private async Task CloseSessionsAsync(List<MemoryTransport> relays, string? reason)
     {
@@ -139,6 +152,120 @@ public sealed class TransferQueueTests : IDisposable
         await vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
         vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done, "the user can go on on purpose");
         vm.StatusText.Should().BeEmpty();
+    });
+
+    /// <summary>The relay to a busy socket breaks before its close reason is out; the control connection says it a little later.</summary>
+    [Theory]
+    [InlineData(false, 0)]     // the control message alone
+    [InlineData(false, 1500)]  // after the 1 s retry: a replacement session is already copying
+    [InlineData(true, 0)]      // both
+    public void Takeover_ToldOnTheControlConnection_StopsEverythingOnce(bool closeReason, int delayMs) => RunUi(async () =>
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, relays) = await MakeRealAsync(h);
+        var texts = new List<string>();
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.StatusText) && vm.StatusText.Contains("다른 관리자")) texts.Add(vm.StatusText); };
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2"), Local("3"), Local("4") });
+        await Until(() => _agents.Count == 3 && _agents.All(a => a.UploadBegins == 1));
+
+        await CloseSessionsAsync(relays, closeReason ? "taken_over" : null);
+        await Task.Delay(delayMs);
+        var opened = _ids.Count;
+        opened.Should().Be(delayMs == 0 ? 3 : 6);
+        foreach (var id in new[] { "S1", "S2", "S3" }) await PushTakenOverAsync(h, id);
+        await all;
+        await Task.Delay(1500);
+
+        _ids.Should().HaveCount(opened, "nothing opens a session any more");
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Cancelled && t.Status.Contains("다른 관리자"));
+        _notices.Should().ContainSingle().Which.Title.Should().Be("업로드 중단");
+        texts.Should().ContainSingle();
+
+        _hold.SetResult();
+        var resumed = vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+        await PushTakenOverAsync(h, "S1"); // the last word about the old sessions
+        await resumed;
+        await Until(() => _agents.Take(opened).All(a => a.Loop.IsCompleted)); // the replacement sessions were closed too
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done, "the user can go on on purpose");
+    });
+
+    /// <summary>Stopping an item can end its group at once, before the takeover has stopped the rest: the list is not reloaded then either.</summary>
+    [Fact]
+    public async Task Takeover_AGroupThatEndsWhileBeingStopped_DoesNotReloadTheList()
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, _) = await MakeRealAsync(h);
+        h.Session.Post = a => a(); // no UI thread: whatever waited for the cancellation goes on inside it
+        await vm.RefreshRemoteAsync();
+        var server = new TaskCompletionSource();
+        h.Http.Hold = server.Task; // the upload waits for the server to note it down
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        await Task.Delay(100);
+        await PushTakenOverAsync(h, "S1");
+        await all;
+        server.SetResult();
+        _agents[0].Listed.Should().ContainSingle();
+        _ids.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public void TakeoverOfAnotherWindowsSession_OrAnotherReason_StopsNothing() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, relays) = await MakeRealAsync(h);
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2") });
+        await Until(() => _agents.Count == 2 && _agents.All(a => a.UploadBegins == 1));
+        await PushTakenOverAsync(h, "OTHER");
+        await CloseSessionsAsync(relays, null);
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = "S1", Reason = "agent_disconnected" });
+        await Task.Delay(200);
+        _hold.SetResult();
+        await all;
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done);
+        vm.StatusText.Should().BeEmpty();
+    });
+
+    /// <summary>A delete going on after the takeover would be worse than a copy.</summary>
+    [Theory]
+    [InlineData(true)]   // the relay broke while deleting: it would be tried again
+    [InlineData(false)]  // between two items
+    public void Takeover_ToldOnTheControlConnection_StopsDeletingTheRest(bool breaks) => RunUi(async () =>
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, _) = await MakeRealAsync(h);
+        _hold.SetResult();
+        await vm.RefreshRemoteAsync();
+        _agents[0].CloseOnDelete = breaks;
+        if (!breaks) _agents[0].OnDelete = async () => { await PushTakenOverAsync(h, "S1"); await Task.Delay(300); };
+        var delete = vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a", FullPath = @"C:\d\a" }, new() { Name = "b", FullPath = @"C:\d\b" } });
+        if (breaks)
+        {
+            await Until(() => _agents[0].Loop.IsCompleted);
+            await PushTakenOverAsync(h, "S1");
+        }
+        await delete;
+        await Task.Delay(1200);
+        _ids.Should().HaveCount(1);
+        _agents[0].Deleted.Should().NotContain(@"C:\d\b");
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("다른 관리자");
+        vm.StatusText.Should().Contain("다른 관리자");
+    });
+
+    /// <summary>A connection that breaks while sending is a dropped session as well, not a local disk error.</summary>
+    [Fact]
+    public void DropWhileSending_IsRetried() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        _hold.SetResult();
+        var (vm, relays) = await MakeRealAsync(h);
+        await vm.RefreshRemoteAsync();
+        await relays[0].CloseAsync(default); // the next send throws an IOException
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        vm.Transfers.Single().Phase.Should().Be(TransferPhase.Done);
     });
 
     [Fact]
