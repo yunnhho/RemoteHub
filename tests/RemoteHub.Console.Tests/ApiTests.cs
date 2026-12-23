@@ -11,8 +11,12 @@ public sealed class FakeHandler : HttpMessageHandler
     public List<string> Bodies { get; } = new();
     public Func<HttpRequestMessage, HttpResponseMessage> Respond { get; set; } = _ => new HttpResponseMessage(HttpStatusCode.OK);
 
+    /// <summary>Awaited before an answer.</summary>
+    public Task Hold = Task.CompletedTask;
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        await Hold;
         Requests.Add(request);
         Bodies.Add(request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct));
         return Respond(request);

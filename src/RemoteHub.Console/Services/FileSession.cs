@@ -166,7 +166,7 @@ public sealed class FileSession : IDisposable
     private async Task SendAsync(MsgType type, IMessage msg, CancellationToken ct)
     {
         try { await _conn.SendAsync(type, msg, ct); }
-        catch (Exception ex) when (ex is ObjectDisposedException or System.Net.Sockets.SocketException) { throw Closed(); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or System.Net.Sockets.SocketException) { throw Closed(); }
     }
 
     private static string NewId() => Guid.NewGuid().ToString("N");

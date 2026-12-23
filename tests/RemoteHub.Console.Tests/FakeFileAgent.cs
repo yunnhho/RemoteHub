@@ -28,6 +28,7 @@ internal sealed class FakeFileAgent
     /// <summary>The folders asked for, in order.</summary>
     public readonly List<string> Listed = new();
     public bool CloseOnDelete;
+    public Func<Task> OnDelete = () => Task.CompletedTask;
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
     /// <summary>Downloads answer with empty chunks, like an agent up to 1.0.9 whose file was emptied meanwhile.</summary>
     public bool EmptyChunks;
@@ -143,6 +144,7 @@ internal sealed class FakeFileAgent
                         if (o.Kind == FileOpKind.Zip) { Zips.Add(o); await Hold().WaitAsync(ct); }
                         if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
                         if (o.Kind == FileOpKind.Delete && CloseOnDelete) { await Conn.CloseAsync(ct); return; }
+                        if (o.Kind == FileOpKind.Delete) await OnDelete();
                         if (o.Kind == FileOpKind.Delete && ok) Deleted.Add(o.Path);
                         await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);
                         break;
