@@ -102,6 +102,7 @@ namespace RemoteHub.Setup.Server
         /// <summary>
         /// Copy next to the running version → stop → back up and migrate → swap folders → start. Until the new version answers, a failure
         /// leaves the previous files: they are started again and refuse a database that was already migrated (Bootstrap.UnknownMigrationAsync).
+        /// While rolling back, the previous files are the newer version: starting it migrates the restored database again (README step 4).
         /// </summary>
         public ServerResult Update(Action<string> report)
         {
@@ -109,10 +110,10 @@ namespace RemoteHub.Setup.Server
             StageFiles();
             report("서버를 멈추는 중입니다...");
             CreateService(); // repairs a deleted service
-            StopService();
             ServerResult result;
             try
             {
+                StopService(); // may still stop after its time ran out
                 report("데이터베이스를 백업하고 업데이트하는 중입니다...");
                 result = RunServerSetup(new Dictionary<string, object> { { "serviceAccount", ServiceAccount }, { "update", true } });
                 report("서버 파일을 바꾸는 중입니다...");
@@ -121,10 +122,10 @@ namespace RemoteHub.Setup.Server
             catch (Exception ex)
             {
                 _log.Write("update failed: " + ex);
-                report("업데이트하지 못해 이전 버전을 시작하는 중입니다...");
+                report("업데이트하지 못해 설치되어 있던 버전을 시작하는 중입니다...");
                 throw new SetupException(ex.Message + "\n\n" + (TryStartPreviousVersion()
-                    ? "이전 버전의 서버를 다시 시작했습니다."
-                    : "이전 버전의 서버도 시작되지 않았습니다. 데이터베이스가 이미 새 버전으로 바뀌었으면 이전 버전은 시작하지 않습니다. 이 프로그램을 다시 실행해 업데이트를 마치거나, README의 \"업데이트 되돌리기\"를 따르세요." + BackupNote));
+                    ? "설치되어 있던 버전의 서버를 다시 시작했습니다."
+                    : "설치되어 있던 버전의 서버도 시작되지 않아 서버가 꺼져 있을 수 있습니다. 데이터베이스가 이미 새 버전으로 바뀌었으면 설치되어 있던 버전은 시작하지 않습니다. 이 프로그램을 다시 실행해 업데이트를 마치거나, README의 \"업데이트 되돌리기\"를 따르세요." + BackupNote));
             }
             report("서버를 시작하는 중입니다...");
             try { StartService(); }
@@ -195,7 +196,8 @@ namespace RemoteHub.Setup.Server
             {
                 try
                 {
-                    s.Start();
+                    if (s.Status == ServiceControllerStatus.StopPending) s.WaitForStatus(ServiceControllerStatus.Stopped, ServiceTimeout);
+                    if (s.Status == ServiceControllerStatus.Stopped) s.Start(); // else it never stopped
                     s.WaitForStatus(ServiceControllerStatus.Running, ServiceTimeout);
                 }
                 catch (InvalidOperationException ex) { throw new SetupException("서버를 시작하지 못했습니다. (" + ex.Message + ")"); }
