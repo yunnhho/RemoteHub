@@ -167,7 +167,7 @@ public static partial class ServerSetup
             SecureDir(folder, (serviceAccount, FileSystemRights.Modify), (await SqlServiceAccountAsync(db), FileSystemRights.Modify));
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or SqlException or IdentityNotMappedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or SqlException)
         {
             return $"매일 백업할 폴더 {folder}를 준비하지 못해 백업이 되지 않습니다. ({ex.Message})";
         }
@@ -223,6 +223,17 @@ public static partial class ServerSetup
         && info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
         && (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
 
+    /// <summary>SQL Server reports the name its service was installed with: LocalSystem and .\name are no account names that Windows can look up.</summary>
+    /// <exception cref="InvalidOperationException">there is no such account</exception>
+    [SupportedOSPlatform("windows")]
+    internal static SecurityIdentifier AccountSid(string account)
+    {
+        if (account.Equals("LocalSystem", StringComparison.OrdinalIgnoreCase)) return new(WellKnownSidType.LocalSystemSid, null);
+        var name = account.StartsWith(@".\", StringComparison.Ordinal) ? Environment.MachineName + account[1..] : account;
+        try { return (SecurityIdentifier)new NTAccount(name).Translate(typeof(SecurityIdentifier)); }
+        catch (IdentityNotMappedException ex) { throw new InvalidOperationException($"Windows 계정 {account}을(를) 찾을 수 없습니다.", ex); }
+    }
+
     /// <summary>SYSTEM and Administrators full, <paramref name="accounts"/> as given, nobody else. A folder somebody else pre-created is refused: its content cannot be trusted.</summary>
     [SupportedOSPlatform("windows")]
     private static void SecureDir(string dir, params (string Account, FileSystemRights Rights)[] accounts)
@@ -239,7 +250,7 @@ public static partial class ServerSetup
         security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         foreach (var (account, rights) in accounts)
-            security.AddAccessRule(new FileSystemAccessRule(new NTAccount(account), rights, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(AccountSid(account), rights, inherit, PropagationFlags.None, AccessControlType.Allow));
         if (info.Exists) info.SetAccessControl(security);
         else info.Create(security);
     }
