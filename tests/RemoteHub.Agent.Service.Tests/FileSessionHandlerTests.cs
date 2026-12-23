@@ -311,6 +311,74 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Equal("not_found", Expect(MsgType.FileError, FileError.Parser).Error.Code);
         }
 
+        [Fact]
+        public async Task Download_FileThatShrinks_EndsWithFileChanged()
+        {
+            var src = _dir.Combine("rotated.log");
+            File.WriteAllBytes(src, Data);
+            await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = src });
+            Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser);
+            Expect(MsgType.FileChunk, FileChunk.Parser);
+            File.WriteAllBytes(src, Data.Take(6).ToArray()); // the next chunk is cut short
+            await Send(MsgType.FileChunkAck, new FileChunkAck { TransferId = "d", NextOffset = 4 });
+            var error = Expect(MsgType.FileError, FileError.Parser).Error;
+            Assert.Equal("file_changed", error.Code);
+            Assert.Contains("전송 중 파일이 바뀌었습니다", error.Message);
+            await Send(MsgType.FileChunkAck, new FileChunkAck { TransferId = "d", NextOffset = 4 }); // the transfer is over
+            Assert.True(_transport.NothingSent);
+        }
+
+        [Fact]
+        public async Task Download_FileThatGrows_DeliversWhatWasThereAtTheStart()
+        {
+            var src = _dir.Combine("busy.log");
+            var start = new byte[16 * 1024 * 1024];
+            new Random(1).NextBytes(start);
+            File.WriteAllBytes(src, start);
+            var handler = new FileSessionHandler(new EnvelopeConnection(_transport, Channel.File, "s1"));
+            using (var stop = new CancellationTokenSource())
+            using (var writing = new ManualResetEventSlim())
+            {
+                var writer = Task.Run(() =>
+                {
+                    using (var fs = new FileStream(src, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                        while (!stop.IsCancellationRequested)
+                        {
+                            fs.Write(Data, 0, Data.Length);
+                            fs.Flush();
+                            writing.Set();
+                        }
+                });
+                writing.Wait();
+                try
+                {
+                    Func<MsgType, IMessage, Task> send = (type, msg) => handler.HandleAsync(Envelopes.Create(Channel.File, type, msg, 1, "s1"), CancellationToken.None);
+                    await send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = src });
+                    var info = Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser);
+                    var received = new MemoryStream();
+                    while ((ulong)received.Length < info.Size)
+                    {
+                        Expect(MsgType.FileChunk, FileChunk.Parser).Data.WriteTo(received);
+                        await send(MsgType.FileChunkAck, new FileChunkAck { TransferId = "d", NextOffset = (ulong)received.Length });
+                    }
+                    Assert.Equal(info.Size, (ulong)received.Length);
+                    Assert.Equal(info.Sha256Hex, Sha(received.ToArray()));
+                    Assert.Equal(start, received.ToArray().Take(start.Length).ToArray());
+                }
+                finally { stop.Cancel(); await writer; }
+            }
+        }
+
+        [Fact]
+        public void Sha256File_StopsAtTheGivenLength_AndFailsWhenTheFileIsShorter()
+        {
+            var src = _dir.Combine("len.bin");
+            File.WriteAllBytes(src, Data);
+            Assert.Equal(Sha(Data.Take(5).ToArray()), FileSessionHandler.Sha256File(src, 5));
+            var ex = Assert.ThrowsAny<IOException>(() => FileSessionHandler.Sha256File(src, Data.Length + 1));
+            Assert.Equal("file_changed", FileSessionHandler.ToError(ex).Code);
+        }
+
         // ---- list ----
 
         [Fact]
@@ -334,6 +402,41 @@ namespace RemoteHub.Agent.Service.Tests
             var all = Expect(MsgType.FileListResponse, FileListResponse.Parser);
             Assert.Contains(all.Entries, e => e.FullPath == _dir.Combine("a", "b", "deep.txt"));
             Assert.Equal(4, all.Entries.Count);
+        }
+
+        [Fact]
+        public async Task List_Recursive_NamesTheFoldersItLeftOut()
+        {
+            Directory.CreateDirectory(_dir.Combine("ok"));
+            File.WriteAllBytes(_dir.Combine("ok", "in.txt"), Data);
+            Directory.CreateDirectory(_dir.Combine("ok", "locked"));
+            var target = _dir.Combine("ok"); // the link points back up
+            using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                "/c mklink /J \"" + _dir.Combine("ok", "link") + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+                p.WaitForExit();
+            var locked = new DirectoryInfo(_dir.Combine("ok", "locked"));
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User,
+                System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+            var acl = locked.GetAccessControl();
+            acl.AddAccessRule(deny);
+            locked.SetAccessControl(acl);
+            try
+            {
+                await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r", Path = _dir.Path, Recursive = true });
+                var all = Expect(MsgType.FileListResponse, FileListResponse.Parser);
+                Assert.Null(all.Error);
+                Assert.Equal(new[] { _dir.Combine("ok", "link"), _dir.Combine("ok", "locked") }, all.Skipped.OrderBy(p => p));
+                Assert.Contains(all.Entries, e => e.Name == "in.txt");
+
+                await Send(MsgType.FileListRequest, new FileListRequest { RequestId = "r", Path = _dir.Combine("ok") });
+                Assert.Empty(Expect(MsgType.FileListResponse, FileListResponse.Parser).Skipped); // browsing leaves nothing out
+            }
+            finally
+            {
+                acl.RemoveAccessRule(deny);
+                locked.SetAccessControl(acl);
+                Directory.Delete(_dir.Combine("ok", "link"));
+            }
         }
 
         [Fact]

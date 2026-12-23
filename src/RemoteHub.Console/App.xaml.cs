@@ -12,8 +12,11 @@ namespace RemoteHub.Console;
 public partial class App : Application, IWindowService
 {
     private readonly WpfDialogService _dialogs = new();
+    private readonly TransferCloseGuard _closeGuard;
     private AppSession? _session;
     private Window? _loginWindow;
+
+    public App() => _closeGuard = new TransferCloseGuard(_dialogs);
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -53,7 +56,8 @@ public partial class App : Application, IWindowService
         var mainVm = new MainViewModel(session, _dialogs, this);
         var main = new MainWindow(mainVm);
         mainVm.LogoutRequested += () => ReturnToLogin(null);
-        main.Closed += (_, _) => { if (_session == session) { _session = null; LogoutOnExit(session); session.Dispose(); Shutdown(); } };
+        main.Closed += (_, _) => { if (_session == session) { _session = null; LogoutOnExit(session); session.Dispose(); _closeGuard.Off = true; Shutdown(); } };
+        _closeGuard.Watch(main, () => Windows.OfType<FileTransferWindow>().Any(w => w.IsTransferring), "프로그램을 닫으시겠습니까?");
         main.Show();
         _loginWindow = null;
         loginWindow.Close();
@@ -71,7 +75,9 @@ public partial class App : Application, IWindowService
     {
         var old = _session;
         _session = null;
+        _closeGuard.Off = true;
         foreach (var w in Windows.OfType<Window>().ToList()) w.Close();
+        _closeGuard.Off = false;
         old?.Dispose();
         if (message != null) MessageDialog.Show(null, message, "RemoteHub", DialogKind.Info);
         ShowLogin();
@@ -96,7 +102,12 @@ public partial class App : Application, IWindowService
     private readonly SingleWindows _single = new();
 
     public void OpenFiles(AppSession session, DeviceRow device) =>
-        _single.Show("files:" + device.Id, () => new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs)));
+        _single.Show("files:" + device.Id, () =>
+        {
+            var window = new FileTransferWindow(new FileTransferViewModel(session, device, _dialogs));
+            _closeGuard.Watch(window, () => window.IsTransferring, "창을 닫으시겠습니까?");
+            return window;
+        });
 
     public void OpenTerminal(AppSession session, DeviceRow device) =>
         _single.Show("terminal:" + device.Id, () => new TerminalWindow(new TerminalViewModel(session, device)));

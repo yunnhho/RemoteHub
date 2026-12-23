@@ -17,6 +17,8 @@ public sealed class TransferState
     /// <summary>Destination paths this transfer may write: free when it started them, or the user chose to overwrite.</summary>
     public HashSet<string> Accepted { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int Skipped { get; set; }
+    /// <summary>Folders the agent could not read or did not follow (folder downloads): their files are missing here.</summary>
+    public int MissingFolders { get; set; }
 }
 
 /// <summary>Asked with the destination path when that file exists: true = overwrite, false = skip.</summary>
@@ -141,12 +143,10 @@ public sealed class FileTransferService : IDisposable
     private static bool IsRetryable(Exception ex, bool opening) =>
         ex is FileSessionClosedException or System.Net.Sockets.SocketException || (opening && ex is IOException);
 
-    /// <param name="waitForDevice">True for a step of a folder transfer: wait for an offline PC instead of failing.</param>
-    public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct, bool waitForDevice = false,
-        IProgress<TransferProgress>? p = null) =>
-        WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct, waitForDevice, p);
+    public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
+        WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct);
 
-    /// <inheritdoc cref="ListAsync"/>
+    /// <param name="waitForDevice">True for a step of a folder transfer: wait for an offline PC instead of failing.</param>
     public Task OpAsync(FileOpKind kind, string path, string newPath, bool recursive, CancellationToken ct, bool waitForDevice = false,
         IProgress<TransferProgress>? p = null) =>
         WithRetryAsync(async s => { await s.OpAsync(kind, path, newPath, recursive, ct); return 0; }, ct, waitForDevice, p);
@@ -242,8 +242,11 @@ public sealed class FileTransferService : IDisposable
     {
         var localRoot = SafeLocal(localParent, RemotePath.FileName(remoteDir));
         Directory.CreateDirectory(localRoot);
-        var entries = await FileSession.WithSlowNoticeAsync(ListAsync(remoteDir, true, ct, waitForDevice: true, p),
+        state ??= new TransferState();
+        var list = await FileSession.WithSlowNoticeAsync(WithRetryAsync(s => s.RequestListAsync(remoteDir, true, ct), ct, waitForDevice: true, p),
             () => p?.Report(new TransferProgress(RemotePath.FileName(remoteDir), 0, 0, TransferStage.Listing)), ct);
+        state.MissingFolders = list.Skipped.Count;
+        var entries = list.Entries;
 
         foreach (var e in entries.Where(e => e.IsDirectory))
             if (RemotePath.Relative(remoteDir, e.FullPath) is { } rel) Directory.CreateDirectory(SafeLocal(localRoot, rel));
@@ -253,7 +256,7 @@ public sealed class FileTransferService : IDisposable
         // Up front, so a large folder does not fail halfway. Files already here (skipped, replaced or resumed) are checked one by one.
         FileSession.EnsureLocalSpace(localRoot,
             files.Where(f => !File.Exists(f.Destination) && !File.Exists(f.Destination + FileSession.PartialSuffix)).Sum(f => f.Size));
-        return await CopyAllAsync(files, state ?? new TransferState(), p,
+        return await CopyAllAsync(files, state, p,
             (f, inner, st) => DownloadAsync(f.Source, f.Destination, onExists, inner, ct, st));
     }
 

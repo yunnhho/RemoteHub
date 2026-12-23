@@ -31,6 +31,9 @@ public partial class FileTransferWindow : Window
         _showProgress.Tick += (_, _) => ShowProgress();
     }
 
+    /// <summary>Anything running or waiting: closing the window would stop it.</summary>
+    public bool IsTransferring => _vm.IsTransferring;
+
     private void OnTransferringChanged()
     {
         if (_vm.IsTransferring)

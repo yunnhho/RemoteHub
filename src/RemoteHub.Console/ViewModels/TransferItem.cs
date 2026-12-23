@@ -30,6 +30,9 @@ public sealed partial class TransferItem : ObservableObject
     public string RemotePath { get; init; } = "";
     public TransferWork Work { get; init; } = (_, _, _) => Task.FromResult(0);
 
+    /// <summary>Folders of a folder download whose files are missing from it.</summary>
+    public int MissingFolders => _state.MissingFolders;
+
     /// <summary>Items started by the same click.</summary>
     public IReadOnlyList<TransferItem> Group { get; set; } = [];
 
