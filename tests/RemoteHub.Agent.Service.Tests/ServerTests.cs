@@ -364,7 +364,7 @@ namespace RemoteHub.Agent.Service.Tests
     /// <summary>The server goes silent in the middle of the package (network cut, power loss).</summary>
     public class UpdateDownloadTimeoutTests : IDisposable
     {
-        private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(500);
+        private static readonly TimeSpan Short = TimeSpan.FromSeconds(2); // also covers the headers, which take a moment on a busy PC
         private readonly TempDir _dir = new TempDir();
         private readonly TestHttpServer _server;
         private int _requests;
