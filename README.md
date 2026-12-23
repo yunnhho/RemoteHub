@@ -88,7 +88,7 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 **업데이트 되돌리기:** 서버 setup은 데이터베이스를 바꾸기 전에 `D:\RH_Backup\<날짜-시각>-before-update` 폴더에 정기 백업과 같은 형식으로 백업하고, 백업하지 못하면 업데이트하지 않습니다. 이 폴더는 자동으로 지우지 않으니 필요 없어지면 직접 지우세요. 백업 폴더가 꺼져 있거나 쓸 수 없으면 `%ProgramData%\RemoteHub Server\backups`에 만듭니다.
 
-되돌아갈 버전이 **1.0.8 이하**이면 그 setup은 새 데이터베이스를 거부하지 않고, 꺼 둔 서비스를 다시 켜지도 않습니다. 이때는 1번을 건너뛰고 2번부터 하며, 4번 전에 관리자 명령 프롬프트에서 `sc.exe config RemoteHubServer start= auto`를 실행하세요.
+보관해 둔 setup이 **2026-12-23 전에 만든 것**이면 그 setup은 새 데이터베이스를 거부하지 않고, 꺼 둔 서비스를 다시 켜지도 않습니다. 이때는 1번을 건너뛰고 2번부터 하며, 4번 전에 관리자 명령 프롬프트에서 `sc.exe config RemoteHubServer start= auto`를 실행하세요.
 
 1. 보관해 둔 이전 버전의 `RemoteHubServerSetup.exe`를 실행합니다. 완료 화면이 나오면 끝이며 잃는 데이터는 없습니다. "데이터베이스가 더 새 버전의 서버에서 쓰던 것입니다"가 나오면 업데이트가 데이터베이스 구조를 바꾼 것이므로 다음 단계로 갑니다.
 2. 되돌리려는 업데이트를 **처음** 실행했을 때의 `-before-update` 폴더를 고릅니다. 여러 번 시도했으면 뒤의 것은 이미 바뀐 데이터베이스일 수 있습니다. 시도마다 만든 폴더는 `%ProgramFiles%\RemoteHub Setup\logs\server-setup.log`의 `backup before update` 줄에 있습니다. 정기 백업은 쓰지 마세요. 업데이트한 서버는 켜지자마자 새 구조로 백업할 수 있습니다.
