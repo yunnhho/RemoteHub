@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:v="clr-namespace:RemoteHub.Console.Views"
-        Title="RemoteHub 관리 콘솔" Width="1360" Height="820" WindowStartupLocation="CenterScreen">
+        Title="RemoteHub 관리 콘솔" Width="1440" Height="820" WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Theme.xaml"/></ResourceDictionary.MergedDictionaries>
@@ -184,19 +184,19 @@
                             <DataTemplate><TextBlock Text="{Binding StatusLabel}" Style="{StaticResource StatusText}"/></DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="ID" SortMemberPath="Name" Width="140">
+                    <DataGridTemplateColumn Header="ID" SortMemberPath="Name" Width="*" MinWidth="140">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource LongName}" FontWeight="SemiBold"/>
                                     <TextBlock Text="{Binding WarningText}" Style="{StaticResource DeviceWarning}" FontSize="11"/>
                                 </StackPanel>
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="그룹" Binding="{Binding CustomerName}" Width="140"/>
+                    <DataGridTextColumn Header="그룹" Binding="{Binding CustomerName}" Width="110"/>
                     <DataGridTextColumn Header="IP" Binding="{Binding IpText}" Width="130"/>
-                    <DataGridTemplateColumn Header="CPU" SortMemberPath="CpuPercent" Width="100">
+                    <DataGridTemplateColumn Header="CPU" SortMemberPath="CpuPercent" Width="90">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <DockPanel Style="{StaticResource LiveOnly}">
@@ -206,7 +206,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="메모리" SortMemberPath="MemPercent" Width="100">
+                    <DataGridTemplateColumn Header="메모리" SortMemberPath="MemPercent" Width="90">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <DockPanel Style="{StaticResource LiveOnly}">
@@ -217,7 +217,7 @@
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
                     <DataGridTextColumn Header="버전" Binding="{Binding AgentVersion}" Width="70"/>
-                    <DataGridTemplateColumn Header="작업" Width="*" MinWidth="70">
+                    <DataGridTemplateColumn Header="작업" Width="75">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button Content="접속" Style="{StaticResource PrimaryButton}" Padding="12,2" HorizontalAlignment="Left"
@@ -253,7 +253,7 @@
                     <StackPanel>
                         <DockPanel DataContext="{Binding SelectedDevice}" Margin="0,0,0,8">
                             <TextBlock DockPanel.Dock="Right" Text="{Binding StatusLabel}" Style="{StaticResource StatusText}" VerticalAlignment="Center"/>
-                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding Name}" Style="{StaticResource LongName}" FontSize="15" FontWeight="Bold"/>
                         </DockPanel>
 
                         <TextBlock x:Name="WarningDetail" DataContext="{Binding SelectedDevice}" Text="{Binding WarningText}"

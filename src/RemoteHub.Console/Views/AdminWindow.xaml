@@ -37,7 +37,7 @@
                     <DataGrid Margin="0,4" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}" AutoGenerateColumns="False"
                               IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="ID" Binding="{Binding Name}" Width="160"/>
+                            <DataGridTextColumn Header="ID" Binding="{Binding Name}" Width="260" ElementStyle="{StaticResource LongName}"/>
                             <DataGridTemplateColumn Header="그룹" SortMemberPath="CustomerName" Width="200">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -153,9 +153,9 @@
                 <DockPanel Margin="10,6">
                     <WrapPanel DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource FormLabel}" Text="기간"/>
-                        <DatePicker Style="{StaticResource FormDate}" SelectedDate="{Binding AuditFrom}" Width="110"/>
+                        <DatePicker Style="{StaticResource FormDate}" SelectedDate="{Binding AuditFrom}" Width="140"/>
                         <TextBlock Style="{StaticResource FormLabel}" Text="~"/>
-                        <DatePicker Style="{StaticResource FormDate}" SelectedDate="{Binding AuditTo}" Width="110" Margin="0,4,14,4"/>
+                        <DatePicker Style="{StaticResource FormDate}" SelectedDate="{Binding AuditTo}" Width="140" Margin="0,4,14,4"/>
                         <TextBlock Style="{StaticResource FormLabel}" Text="장비"/>
                         <TextBox Style="{StaticResource FormText}" Width="120" Text="{Binding AuditDevice}" ToolTip="장비 이름의 일부. 삭제한 장비는 표에 나온 ID 전체를 입력하세요."/>
                         <TextBlock Style="{StaticResource FormLabel}" Text="수행자"/>
@@ -178,7 +178,7 @@
                             <DataGridTextColumn Header="시각" Binding="{Binding At.LocalDateTime, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}" Width="150"/>
                             <DataGridTextColumn Header="수행자" Binding="{Binding Actor}" Width="180"/>
                             <DataGridTextColumn Header="동작" Binding="{Binding ActionText}" Width="220"/>
-                            <DataGridTextColumn Header="장비" Binding="{Binding DeviceText}" Width="140"/>
+                            <DataGridTextColumn Header="장비" Binding="{Binding DeviceText}" Width="140" ElementStyle="{StaticResource LongName}"/>
                             <DataGridTextColumn Header="상세" Binding="{Binding Detail}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -210,7 +210,7 @@
                                    Text="{Binding SelectedRelease.Version, StringFormat={}{0} 버전으로 아직 업데이트되지 않은 PC, FallbackValue=아직 업데이트되지 않은 PC}"/>
                         <DataGrid ItemsSource="{Binding SelectedRelease.Rollout.Pending}" AutoGenerateColumns="False" IsReadOnly="True" AutomationProperties.Name="업데이트되지 않은 PC">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="PC" Binding="{Binding Name}" Width="200"/>
+                                <DataGridTextColumn Header="PC" Binding="{Binding Name}" Width="260" ElementStyle="{StaticResource LongName}"/>
                                 <DataGridTextColumn Header="그룹" Binding="{Binding Group}" Width="160"/>
                                 <DataGridTextColumn Header="현재 버전" Binding="{Binding Version}" Width="90"/>
                                 <DataGridTextColumn Header="상태" Binding="{Binding Reason}" Width="*"/>

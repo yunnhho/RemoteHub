@@ -14,6 +14,7 @@ public partial class AdminWindow : Window
     public AdminWindow(AdminViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         Loaded += async (_, _) => await _vm.LoadAllAsync();
         Closed += (_, _) => _vm.Dispose();

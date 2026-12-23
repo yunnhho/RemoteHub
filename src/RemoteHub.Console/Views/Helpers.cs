@@ -33,6 +33,15 @@ public sealed class BytesToImageConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
 
+/// <summary>MonitorInfo → "모니터 1 (주) 1920x1080", numbered like the main window.</summary>
+public sealed class MonitorNameConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is RemoteHub.Protocol.MonitorInfo m ? MonitorTile.NameOf(m.Index, m.Primary) + " " + m.Width + "x" + m.Height : "";
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+}
+
 /// <summary>[PermissionDto, AdminViewModel] → name of the group.</summary>
 [ExcludeFromCodeCoverage]
 public sealed class PermissionTargetConverter : IMultiValueConverter
