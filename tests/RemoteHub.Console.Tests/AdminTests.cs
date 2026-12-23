@@ -65,6 +65,7 @@ public class AdminViewModelTests
 
         await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", Online = false });
         await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "gone", Removed = true });
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", CustomerId = 1, Name = "PC" });
         Gets("/api/devices").Should().Be(1, "nothing the list does not show already");
 
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d2", Online = true });
@@ -79,6 +80,16 @@ public class AdminViewModelTests
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d3", Online = true });
         await Task.Delay(100);
         Gets("/api/devices").Should().Be(3, "a closed window does not reload");
+    }
+
+    [Fact]
+    public async Task DeviceStatus_WithAnotherName_ReloadsTheList()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var requests = h.Http.Requests.Count;
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", CustomerId = 1, Name = "RENAMED" });
+        h.Http.Requests.Count.Should().BeGreaterThan(requests);
     }
 
     [Fact]
@@ -455,6 +466,27 @@ public class AdminViewModelTests
         var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
         h.Http.Bodies[put].Should().Contain("\"allGroups\":false").And.Contain("\"groupIds\":[0,1]");
         h.Dialogs.Confirms.Last().Should().Contain(release.Version).And.Contain("그룹 없음, ACME");
+    }
+
+    [Fact]
+    public async Task OlderRelease_CanBeStopped_AfterAQuestion()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.Releases.Select(r => r.CanStop).Should().Equal(true, false);
+        h.Dialogs.ConfirmResult = false;
+        await vm.StopReleaseCommand.ExecuteAsync(vm.Releases[0]);
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+        vm.StatusText.Should().BeEmpty();
+
+        h.Dialogs.ConfirmResult = true;
+        await vm.StopReleaseCommand.ExecuteAsync(vm.Releases[0]);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Requests[put].RequestUri!.AbsolutePath.Should().Be("/api/admin/releases/1");
+        h.Http.Bodies[put].Should().Be("""{"allGroups":false,"groupIds":[]}""");
+        h.Dialogs.DefaultNo.Last().Should().Contain("0.9.0").And.Contain("전체").And.Contain("되돌릴 수 없습니다");
+        vm.StatusText.Should().Be("이전 버전의 배포를 중지했습니다.");
+        new ReleaseDto { GroupIds = [] }.CanStop.Should().BeFalse("nobody gets it");
     }
 
     [Fact]

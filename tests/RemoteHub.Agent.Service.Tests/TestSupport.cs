@@ -14,6 +14,7 @@ namespace RemoteHub.Agent.Service.Tests
     /// <summary>In-memory IMessageTransport: tests push incoming messages and read what the code under test sent.</summary>
     public sealed class FakeTransport : IMessageTransport
     {
+        public string CloseReason { get; set; }
         public readonly BlockingCollection<byte[]> Incoming = new BlockingCollection<byte[]>();
         public readonly BlockingCollection<byte[]> Sent = new BlockingCollection<byte[]>();
         public bool Disposed;

@@ -225,6 +225,77 @@ public class MainViewModelTests
     }
 
     [Fact]
+    public async Task DeviceStatus_WithAnotherName_LoadsThatDevice_AndKeepsTheSelection()
+    {
+        var (h, vm) = await MakeAsync();
+        using var _ = h;
+        var respond = h.Http.Respond;
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath == "/api/devices/d1"
+            ? FakeHandler.Json("""{"id":"d1","name":"PC-A(구)","customerId":1,"customerName":"ACME","online":true,"permission":"control"}""")
+            : respond!(r);
+        vm.SelectedDevice = vm.Devices.First(d => d.Id == "d1");
+        var requests = h.Http.Requests.Count;
+        foreach (var d in vm.Devices.ToList()) // the first messages of a connection
+            vm.OnDeviceStatus(new DeviceStatus { DeviceId = d.Id, Online = d.Online, CustomerId = d.CustomerId, Name = d.Name });
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Online = true });
+        h.Http.Requests.Should().HaveCount(requests, "nothing differs");
+
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d1", Online = true, CustomerId = 1, Name = "PC-A(구)" });
+        await Harness.WaitUntil(() => vm.SelectedDevice?.Name == "PC-A(구)");
+        h.Http.Requests.Should().HaveCount(requests + 1);
+        vm.FilteredDevices.Select(d => d.Name).Should().BeEquivalentTo("PC-A(구)", "PC-B", "PC-C");
+    }
+
+    /// <summary>Closes /ws/console and lets the Console connect again.</summary>
+    private static async Task ReconnectAsync(Harness h, MainViewModel vm)
+    {
+        var up = 0;
+        h.Session.Control.ConnectionChanged += x => { if (x) Interlocked.Increment(ref up); };
+        h.Reconnect = MemoryTransport.CreatePair().A;
+        await h.Server.Conn.CloseAsync(default);
+        await Harness.WaitUntil(() => up == 1 && vm.ConnectionText == "서버 연결됨");
+    }
+
+    private static int ListReads(Harness h) => h.Http.Requests.ToList().Count(r => r.RequestUri!.AbsolutePath == "/api/devices");
+
+    [Fact]
+    public async Task Reconnect_DropsDevicesDeletedMeanwhile_AndKeepsTheRest()
+    {
+        var (h, vm) = await MakeAsync();
+        using var _ = h;
+        var answer = new TaskCompletionSource<HttpResponseMessage>();
+        var respond = h.Http.Respond!;
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath == "/api/devices" ? answer.Task.GetAwaiter().GetResult() : respond(r);
+        var (selected, deleted) = (vm.Devices.First(d => d.Id == "d1"), vm.Devices.First(d => d.Id == "d2"));
+        vm.SelectedDevice = selected;
+        ListReads(h).Should().Be(1, "connecting the first time reads nothing extra");
+
+        var reconnected = ReconnectAsync(h, vm); // done once the list was answered: this handler blocks
+        await Harness.WaitUntil(() => ListReads(h) == 2);
+        vm.OnDeviceStatus(new DeviceStatus { DeviceId = "d9", Online = true }); // enrolled after the server made the list
+        await Harness.WaitUntil(() => vm.Devices.Any(d => d.Id == "d9"));
+        answer.SetResult(FakeHandler.Json("""[{"id":"d1","name":"PC-A","customerId":1},{"id":"d3","name":"PC-C","customerId":2}]"""));
+
+        await Harness.WaitUntil(() => !vm.Devices.Contains(deleted));
+        vm.Devices.Select(d => d.Id).Should().Equal("d1", "d3", "d9");
+        vm.FilteredDevices.Should().NotContain(deleted);
+        vm.SelectedDevice.Should().BeSameAs(selected);
+        await reconnected;
+    }
+
+    [Fact]
+    public async Task Reconnect_WhenTheListCannotBeRead_DropsNothing()
+    {
+        var (h, vm) = await MakeAsync();
+        using var _ = h;
+        h.Http.Respond = r => new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        await ReconnectAsync(h, vm);
+        await Harness.WaitUntil(() => ListReads(h) == 2);
+        await Task.Delay(100);
+        vm.Devices.Should().HaveCount(3);
+    }
+
+    [Fact]
     public async Task ControlStatusPush_FromServer_ReachesViewModel()
     {
         var (h, vm) = await MakeAsync();

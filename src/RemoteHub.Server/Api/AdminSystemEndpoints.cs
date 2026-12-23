@@ -143,7 +143,9 @@ public static class AdminSystemEndpoints
         var (target, targetError) = await ReadTargetAsync(db, req);
         if (targetError is not null) return targetError;
         if (!await db.AgentReleases.AnyAsync(r => r.Id == id)) return Api.NotFound();
-        if (await db.AgentReleases.AnyAsync(r => r.Id > id)) return Api.Conflict("not_latest", "가장 최근에 올린 버전의 배포 대상만 바꿀 수 있습니다.");
+        // An older release can only be stopped, e.g. a faulty one while its fix goes to a pilot group first.
+        var stops = target is { All: false, GroupIds.Count: 0 };
+        if (!stops && await db.AgentReleases.AnyAsync(r => r.Id > id)) return Api.Conflict("not_latest", "이전 버전은 배포를 중지하는 것만 할 수 있습니다. 대상은 가장 최근에 올린 버전만 바꿀 수 있습니다.");
         await audit.SaveAuditedAsync(db, me.Login, "admin.release.update", null, () => new { id, allGroups = target.All, target.GroupIds },
             () => db.AgentReleases.Where(r => r.Id == id).ExecuteUpdateAsync(u => u.SetProperty(r => r.AllGroups, target.All).SetProperty(r => r.GroupIds, target.GroupIds)));
         await push.OfferToAllAsync();

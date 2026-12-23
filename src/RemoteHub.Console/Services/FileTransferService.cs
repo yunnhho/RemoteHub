@@ -139,9 +139,9 @@ public sealed class FileTransferService : IDisposable
         }
     }
 
-    /// <summary>Opening a relay retries on network IO errors; once open, only a dropped session is retried (a local disk error is not).</summary>
+    /// <summary>Opening a relay retries on network IO errors; once open, only a dropped session is retried (a local disk error or a takeover is not).</summary>
     private static bool IsRetryable(Exception ex, bool opening) =>
-        ex is FileSessionClosedException or System.Net.Sockets.SocketException || (opening && ex is IOException);
+        ex is FileSessionClosedException { TakenOver: false } or System.Net.Sockets.SocketException || (opening && ex is IOException);
 
     public Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
         WithRetryAsync(s => s.ListAsync(path, recursive, ct), ct);

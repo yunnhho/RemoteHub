@@ -221,10 +221,11 @@ namespace RemoteHub.Agent.Service
         private readonly PartRegistry _parts;
 
         /// <param name="interruptedUpdate">See <see cref="Program.InterruptedUpdate"/>.</param>
-        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null)
+        /// <param name="retryDelay">See <see cref="UpdateFailures"/>.</param>
+        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null, TimeSpan? retryDelay = null)
         {
             _paths = paths;
-            _updateFailures = new UpdateFailures(paths.UpdateFailureJson, HeartbeatCollector.AgentVersion);
+            _updateFailures = new UpdateFailures(paths.UpdateFailureJson, HeartbeatCollector.AgentVersion, retryDelay);
             if (interruptedUpdate != null) RecordInterruptedUpdate(interruptedUpdate);
             _updater = new Updater(paths);
             _parts = new PartRegistry(paths.PartsList);
@@ -373,7 +374,12 @@ namespace RemoteHub.Agent.Service
                 try
                 {
                     var package = await _updater.DownloadAndVerifyAsync(update, settings, creds.DeviceToken, CancellationToken.None).ConfigureAwait(false);
-                    if (package == null) return;
+                    if (package == null)
+                    {
+                        // Newer but not downloaded: another offer is in progress. If that one fails, only the last offer is tried again.
+                        if (Updater.IsNewer(update.Version, HeartbeatCollector.AgentVersion)) RetryLater(update, _updateFailures.Delay);
+                        return;
+                    }
                     // msiexec restarts this service, which kills helpers and file sessions. The server holds offers
                     // while a session is active and offers again when the last one ends; this covers one starting
                     // during the download.
@@ -383,7 +389,7 @@ namespace RemoteHub.Agent.Service
                         // this connection's offers.
                         Log.Info("update " + update.Version + " deferred: a remote session is active");
                         package.Dispose();
-                        RetryLater(update, UpdateFailures.RetryDelay);
+                        RetryLater(update, _updateFailures.Delay);
                         return;
                     }
                     stage = UpdateFailures.Install;
@@ -404,7 +410,7 @@ namespace RemoteHub.Agent.Service
             _updateFailures.Record(update.Version, stage, code, DateTime.UtcNow);
             if (_updateFailures.GaveUp(update.Version))
                 Log.Error("update " + update.Version + " failed " + UpdateFailures.Limit + " times; giving up until a later connection or a newer release");
-            else RetryLater(update, UpdateFailures.RetryDelay);
+            else RetryLater(update, _updateFailures.Delay);
         }
 
         /// <summary>Retries the offer after <paramref name="delay"/> unless a newer offer arrived meanwhile.</summary>

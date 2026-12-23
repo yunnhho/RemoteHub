@@ -59,14 +59,16 @@ public sealed class AgentPush(
     /// <summary>
     /// Sends the best release, unless a remote session is active (msiexec restarts the service and kills it):
     /// <see cref="SessionManager"/> offers again via <see cref="OfferLatestAsync"/> when the last session ends.
+    /// Nothing to install = an empty version: the agent ignores it, but forgets an earlier offer it would try again
+    /// (the rollout was stopped, or the PC is in another group now).
     /// </summary>
     private static Task OfferAsync(DeviceState state, IEnumerable<ReleaseInfo> releases, int groupId)
     {
         lock (state) if (state.ActiveSessions.Count > 0) return Task.CompletedTask;
         var agent = state.Agent;
         var pick = Rollout.Pick(releases, groupId, state.LastHeartbeat?.AgentVersion);
-        if (agent is null || pick is null) return Task.CompletedTask;
-        return agent.TrySendAsync(Channel.Control, MsgType.UpdateAvailable, new UpdateAvailable
+        if (agent is null) return Task.CompletedTask;
+        return agent.TrySendAsync(Channel.Control, MsgType.UpdateAvailable, pick is null ? new UpdateAvailable() : new UpdateAvailable
         {
             Version = pick.Version,
             DownloadPath = $"/api/agent/releases/{Uri.EscapeDataString(pick.Version)}/package",

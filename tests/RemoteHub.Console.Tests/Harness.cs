@@ -143,10 +143,13 @@ internal sealed class Harness : IDisposable
     public Queue<MemoryTransport> RelayPeers { get; } = new();
     public List<EnvelopeConnection> Agents { get; } = new();
 
+    /// <summary>The next /ws/console connection, after the test closed the first one.</summary>
+    public MemoryTransport? Reconnect;
+
     public Harness(string role = "Admin")
     {
         var (a, b) = MemoryTransport.CreatePair();
-        var control = new ControlConnection(_ => Task.FromResult<IMessageTransport>(a), _ => TimeSpan.FromMilliseconds(5), TimeSpan.FromSeconds(10));
+        var control = new ControlConnection(_ => Task.FromResult<IMessageTransport>(Reconnect ?? a), _ => TimeSpan.FromMilliseconds(5), TimeSpan.FromSeconds(10));
         var api = new ApiClient(Http, new Uri("https://srv/")) { Token = "tok" };
         Session = new AppSession(new ConsoleSettings(), api, "admin", role, control);
         Server = new FakeServer(new EnvelopeConnection(b, Channel.Control));

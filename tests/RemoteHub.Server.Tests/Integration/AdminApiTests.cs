@@ -159,11 +159,15 @@ public class AdminApiTests(ServerFixture f)
             .Single(c => c.GetProperty("deviceName").GetString() == name).GetProperty("customerName").GetString().Should().BeEmpty();
 
         await using var console = await f.ConnectAsync("/ws/console", "Bearer " + adminUser.Token);
-        await AgentTests.ExpectStatusAsync(console, deviceId, s => s is { HasCustomerId: true, CustomerId: 0 });
+        await AgentTests.ExpectStatusAsync(console, deviceId, s => s is { HasCustomerId: true, CustomerId: 0 } && s.Name == name);
         var customerId = await f.CreateCustomerAsync();
         (await admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId })).StatusCode.Should().Be(HttpStatusCode.OK);
         await AgentTests.ExpectStatusAsync(console, deviceId, s => s.CustomerId == customerId);
         (await Get()).GetProperty("customerId").GetInt32().Should().Be(customerId);
+
+        name = ServerFixture.UniqueName("renamed");
+        (await admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId })).StatusCode.Should().Be(HttpStatusCode.OK);
+        await AgentTests.ExpectStatusAsync(console, deviceId, s => s.Name == name);
 
         (await admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}", new { name, customerId = 0 })).StatusCode.Should().Be(HttpStatusCode.OK);
         (await Get()).GetProperty("customerName").GetString().Should().BeEmpty();
