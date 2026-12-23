@@ -244,7 +244,7 @@ message AgentConfig {
 // A control session went idle (15 min without input) and was switched to view, or control was given back/refused.
 message SessionModeChanged {
   SessionMode mode = 1;
-  string reason = 2;        // "idle" (demoted), "regained", "busy" (regain refused: someone else controls), "forbidden"
+  string reason = 2;        // "idle" (demoted), "regained", "busy" (regain refused: someone else controls), "forbidden", "audit_unavailable"
   string holder = 3;        // reason "busy": login of the current control holder
 }
 

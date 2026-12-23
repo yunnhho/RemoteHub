@@ -79,6 +79,24 @@ public class ViewerViewModelTests
     }
 
     [Fact]
+    public async Task Regain_RefusedWithoutAudit_SaysWhy_AndCanBeTriedAgain()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        var agent = h.Agents[0];
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.View, Reason = "idle" }, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.CanRegainControl);
+        await vm.RegainControlCommand.ExecuteAsync(null);
+
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.View, Reason = "audit_unavailable" }, h.Cts.Token);
+
+        await Harness.WaitUntil(() => vm.StatusText.Contains("감사 기록을 남길 수 없어"));
+        (vm.IsControl, vm.CanRegainControl).Should().Be((false, true));
+        vm.Dispose();
+    }
+
+    [Fact]
     public async Task IdleDemotion_StopsInput_AndRegainRestoresControl()
     {
         var (h, vm, _) = await MakeAsync();

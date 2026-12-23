@@ -117,6 +117,34 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.DoesNotContain(finished, left);
         }
 
+        /// <summary>SEC-2a: the service deletes as SYSTEM, so a folder swapped for a link must not redirect it.</summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Sweep_FolderSwappedForJunction_LeavesTheTargetAlone(bool partExists)
+        {
+            var registry = new PartRegistry(_dir.Combine("parts.txt"));
+            var dir = _dir.Combine("up");
+            var victim = _dir.Combine("victim");
+            Directory.CreateDirectory(Path.Combine(dir, "sub"));
+            Directory.CreateDirectory(Path.Combine(victim, "sub"));
+            registry.Add(Path.Combine(dir, "sub", "x.bin"));
+            var part = Path.Combine(victim, "sub", "x.bin" + FileSessionHandler.PartSuffix);
+            var sha = Path.Combine(victim, "sub", "x.bin" + FileSessionHandler.PartShaSuffix);
+            if (partExists)
+            {
+                File.WriteAllText(part, "x");
+                File.SetLastWriteTimeUtc(part, DateTime.UtcNow - PartRegistry.MaxAge - TimeSpan.FromHours(1));
+            }
+            File.WriteAllText(sha, "AB");
+            Links.Swap(dir, victim); // a parent, not the folder itself
+
+            Assert.Equal(0, registry.Sweep(DateTime.UtcNow));
+
+            Assert.Equal(partExists, File.Exists(part));
+            Assert.True(File.Exists(sha));
+        }
+
         [Fact]
         public void Sweep_WithoutListFile_IsNoop()
         {

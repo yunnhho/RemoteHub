@@ -50,3 +50,22 @@
 
 배포 후 주의할 점은 `README.md` "운영 주의"를 본다.
 
+### 계정 잠금 대비
+
+로그인 비밀번호를 5번 틀리면 그 계정이 15분 잠긴다. 아이디는 원격 접속 중 현장 PC의 배너에 나오므로, 아이디를 아는 사람이 일부러 계속 잠글 수도 있다. 이미 로그인한 Console은 영향이 없다.
+
+- **배포할 때:** 원격 접속에 쓰지 않는 **예비 Admin 계정**을 하나 만든다. 배너에 아이디가 나오지 않으므로 잠기지 않고, 이 계정으로 다른 계정의 잠금을 푼다(Console 관리 > 계정 > [잠금 해제]). 아이디는 추측하기 어렵게 정하고 비밀번호와 함께 따로 보관한다.
+- **되풀이해 잠기면:** Console 관리의 감사 로그에서 로그인 실패 기록의 IP를 찾아 서버 PC의 방화벽에서 막는다.
+- **Admin이 모두 잠겼으면:** 로그인해 있는 Admin이 있으면 그 Console에서 푼다. 없으면 공격하는 IP를 막고 15분을 기다린다. 서버를 다시 시작해도 풀리지 않고, 로그인해 있던 사람까지 로그아웃되므로 다시 시작하지 않는다.
+- **급하면:** 서버 PC의 관리자 PowerShell에서 잠금을 지운다. SQL Server에 관리자 권한이 있는 Windows 계정(서버를 설치한 계정)이어야 한다. `admin`을 풀 계정의 아이디로 바꾼다.
+
+  ```powershell
+  $sql = New-Object System.Data.SqlClient.SqlConnection 'Server=.\SQLEXPRESS;Database=RemoteHub;Integrated Security=True'
+  $sql.Open()
+  $command = $sql.CreateCommand()
+  $command.CommandText = 'UPDATE AdminUsers SET LockedUntil = NULL, FailedCount = 0 WHERE Login = @login'
+  [void]$command.Parameters.AddWithValue('@login', 'admin')
+  $command.ExecuteNonQuery()   # 1이면 풀렸다. 0이면 아이디가 틀렸다
+  $sql.Close()
+  ```
+
