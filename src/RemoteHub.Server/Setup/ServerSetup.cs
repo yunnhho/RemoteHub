@@ -183,14 +183,17 @@ public static partial class ServerSetup
     private static async Task<string> BackupAsync(AppDb db, JsonObject config, string configPath, string? serviceAccount)
     {
         var folder = (string?)config["Backup"]?["Folder"];
-        var secure = OperatingSystem.IsWindows() && serviceAccount is not null;
-        var usable = !string.IsNullOrEmpty(folder) && Directory.Exists(Path.GetPathRoot(folder))
-            && (!secure || await PrepareBackupDirAsync(db, folder, serviceAccount!) is null);
-        if (!usable)
+        var usable = !string.IsNullOrEmpty(folder) && Directory.Exists(Path.GetPathRoot(folder));
+        var fallback = Path.Combine(Path.GetDirectoryName(configPath)!, "backups");
+        if (OperatingSystem.IsWindows() && serviceAccount is not null)
         {
-            folder = Path.Combine(Path.GetDirectoryName(configPath)!, "backups");
-            if (secure) SecureDir(folder, (await SqlServiceAccountAsync(db), FileSystemRights.Modify));
+            if (!usable || await PrepareBackupDirAsync(db, folder, serviceAccount) is not null)
+            {
+                folder = fallback;
+                SecureDir(folder, (await SqlServiceAccountAsync(db), FileSystemRights.Modify));
+            }
         }
+        else if (!usable) folder = fallback;
         Directory.CreateDirectory(folder!);
         return await Backups.BeforeUpdateAsync(db, folder!, File.Exists(configPath) ? configPath : null,
             (string?)config["Kestrel"]?["Certificates"]?["Default"]?["Path"]);
