@@ -4,8 +4,11 @@ using FluentAssertions;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using RemoteHub.Server.Data;
+using RemoteHub.Server.Realtime;
 
 namespace RemoteHub.Server.Tests.Integration;
 
@@ -151,6 +154,78 @@ public sealed class BackupTests(ServerFixture f) : IDisposable
         (await f.Client().GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.OK);
         await using var db = f.Db();
         (await db.Settings.AnyAsync(s => s.Key == "write-test")).Should().BeFalse();
+    }
+
+    /// <summary>Reads still work, and tables that own free pages still take small rows: the test must need more than those.</summary>
+    [Fact]
+    public async Task Health_FailsWhileTheDatabaseFileIsFull_AndRecoversWithRoom()
+    {
+        await using var own = new ServerFixture(); // its own database
+        await own.InitializeAsync();
+        try
+        {
+            var probe = own.Get<WriteProbe>();
+            await using var db = own.Db();
+            db.Database.SetCommandTimeout(120);
+            await db.Database.ExecuteSqlRawAsync("""
+                DECLARE @sql nvarchar(max) = (SELECT N'ALTER DATABASE CURRENT MODIFY FILE (NAME = [' + name + N'], FILEGROWTH = 0)' FROM sys.database_files WHERE type = 0);
+                EXEC (@sql);
+                ALTER DATABASE CURRENT SET QUERY_STORE = OFF; -- it cannot write while the file is full, and then the file cannot be enlarged
+                -- Settings owns half-empty pages, as after changing a long value.
+                INSERT INTO Settings ([Key], Value) SELECT N'a' + CAST(value AS nvarchar(9)), REPLICATE(N'x', 3500) FROM (VALUES (1), (2), (3), (4), (5), (6), (7), (8)) v (value);
+                INSERT INTO Settings ([Key], Value) VALUES (N'z', REPLICATE(N'x', 3500));
+                UPDATE Settings SET Value = N'' WHERE [Key] LIKE N'a_' OR [Key] = N'z';
+                """);
+            await probe.RunAsync(default);
+            (await own.Client().GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var full = await FluentActions.Awaiting(() => db.Database.ExecuteSqlRawAsync("""
+                SET NOCOUNT ON;
+                WHILE 1 = 1 INSERT INTO AuditLogs (At, Actor, Action, Detail) VALUES (SYSDATETIMEOFFSET(), 'test', 'fill', REPLICATE(N'x', 3000));
+                """)).Should().ThrowAsync<SqlException>();
+            full.Which.Number.Should().BeOneOf(1101, 1105);
+            await probe.RunAsync(default);
+            (await own.Client().GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+
+            await db.Database.ExecuteSqlRawAsync("""
+                DECLARE @sql nvarchar(max) = (SELECT N'ALTER DATABASE CURRENT MODIFY FILE (NAME = [' + name + N'], SIZE = ' + CAST(size / 128 + 8 AS nvarchar(20)) + N'MB)' FROM sys.database_files WHERE type = 0);
+                EXEC (@sql);
+                """);
+            await probe.RunAsync(default);
+            (await own.Client().GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+        finally { await ((IAsyncLifetime)own).DisposeAsync(); }
+    }
+
+    [Fact]
+    public async Task Housekeeping_TestsWritingAtTheStartAndEveryMinute()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var db = new CountingDb();
+        using var housekeeping = ActivatorUtilities.CreateInstance<Housekeeping>(f.Services, clock, new Presence(clock),
+            ActivatorUtilities.CreateInstance<FileJobs>(f.Services), new WriteProbe(db, clock, NullLogger<WriteProbe>.Instance));
+
+        await housekeeping.StartAsync(default);
+
+        for (var i = 0; i < 100 && db.Runs < 1; i++) await Task.Delay(20);
+        db.Runs.Should().Be(1, "no minute has passed yet");
+        for (var i = 0; i < 100 && db.Runs < 3; i++)
+        {
+            clock.Advance(TimeSpan.FromMinutes(1));
+            await Task.Delay(20);
+        }
+        db.Runs.Should().BeGreaterThanOrEqualTo(3);
+        await housekeeping.StopAsync(default);
+    }
+
+    private sealed class CountingDb : IDbContextFactory<AppDb>
+    {
+        public int Runs;
+        public AppDb CreateDbContext()
+        {
+            Interlocked.Increment(ref Runs);
+            throw new InvalidOperationException("db down");
+        }
     }
 
     [Fact]

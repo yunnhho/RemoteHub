@@ -239,7 +239,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 
 ## 백업과 상태 확인
 - `BackupService`가 1분마다 확인해, 마지막 `Backup:Time` 이후 백업이 없으면 실행(꺼져 있던 시각의 백업은 시작할 때). `<yyyyMMdd-HHmmss>.partial`에 `BACKUP DATABASE … WITH CHECKSUM`, 설정, 인증서를 모은 뒤 이름을 바꿔 완료 표시, 그다음에만 `KeepDays` 지난 백업을 삭제하되 최신 `KeepDays`개는 날짜와 무관하게 남김(새 서버가 잃은 서버의 옛 백업을 복구 전에 지우지 않도록). 폴더가 setup이 만든 보호 폴더(관리자 소유, 상속 없음)가 아니면 백업하지 않음. 미래 날짜의 백업은 없는 것으로 봄. 실패는 이벤트 로그에 남기고 1시간 뒤 재시도.
-- `GET /health`(로그인 없음, IP당 분당 30회): DB 조회(5초 제한)와 쓰기 시험, 마지막 백업 나이(26시간)를 `{database: ok|failed, backup: ok|failed|off}`로 응답, 하나라도 failed면 503. 다른 PC의 `tools/monitor-server.ps1`이 읽음. 쓰기 시험(`WriteProbe`)은 서버가 시작할 때와 1분마다 `Settings`에 약 8KB 행을 넣었다 롤백하며, 마지막 결과가 실패이거나 3분보다 오래됐으면 `database: failed`(디스크가 가득 차면 읽기는 되고 감사 기록만 막히므로). 요청은 결과만 읽고 직접 쓰지 않음.
+- `GET /health`(로그인 없음, IP당 분당 30회): DB 조회(5초 제한)와 쓰기 시험, 마지막 백업 나이(26시간)를 `{database: ok|failed, backup: ok|failed|off}`로 응답, 하나라도 failed면 503. 다른 PC의 `tools/monitor-server.ps1`이 읽음. 쓰기 시험(`WriteProbe`)은 서버가 시작할 때와 1분마다 `Settings`에 약 80KB 행을 넣었다 롤백하며, 마지막 결과가 실패이거나 3분보다 오래됐으면 `database: failed`(디스크가 가득 차면 읽기는 되고 감사 기록만 막히므로). 요청은 결과만 읽고 직접 쓰지 않음.
 - 복구는 `tools/restore-server.ps1`, 절차는 `README.md` "백업과 복구".
 
 ## 서버 재시작 (운영)
