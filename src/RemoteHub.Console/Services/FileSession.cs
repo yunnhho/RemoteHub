@@ -17,7 +17,13 @@ public class FileTransferException : Exception
 /// <summary>The relay connection dropped; transfers can resume on a new session.</summary>
 public sealed class FileSessionClosedException : IOException
 {
-    public FileSessionClosedException() : base("파일 전송 연결이 끊어졌습니다.") { }
+    /// <summary>An admin took control of the PC over: not retried, that admin must be able to rely on the transfers having stopped.</summary>
+    public bool TakenOver { get; }
+
+    public FileSessionClosedException(bool takenOver = false)
+        : base(takenOver ? ErrorText.SessionEndReason(TakenOverReason) : "파일 전송 연결이 끊어졌습니다.") => TakenOver = takenOver;
+
+    internal const string TakenOverReason = "taken_over"; // close reason from the server
 }
 
 /// <summary>What a transfer is doing; everything but Transferring is reported only when it takes a while.</summary>
@@ -45,6 +51,10 @@ public sealed class FileSession : IDisposable
     private readonly ConcurrentDictionary<string, Channel<Envelope>> _transfers = new();
     private Task? _pump;
     private int _closed;
+
+    /// <summary>Called before the waiting requests fail when an admin took control over. Not on the UI thread.</summary>
+    public Action? OnTakenOver { get; set; }
+    private volatile bool _takenOver;
 
     public bool IsClosed => Volatile.Read(ref _closed) == 1;
 
@@ -89,7 +99,7 @@ public sealed class FileSession : IDisposable
         {
             Interlocked.Exchange(ref _closed, 1);
             _conn.Dispose();
-            throw new FileSessionClosedException();
+            throw Closed();
         }
     }
 
@@ -107,11 +117,15 @@ public sealed class FileSession : IDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidProtocolBufferException or ObjectDisposedException or OperationCanceledException) { }
+        _takenOver = _conn.Transport.CloseReason == FileSessionClosedException.TakenOverReason;
         Interlocked.Exchange(ref _closed, 1);
-        var closed = new FileSessionClosedException();
+        if (_takenOver) OnTakenOver?.Invoke();
+        var closed = Closed();
         foreach (var t in _transfers.Values) t.Writer.TryComplete(closed);
         foreach (var r in _requests.Values) r.TrySetException(closed);
     }
+
+    private FileSessionClosedException Closed() => new(_takenOver);
 
     private void Route(Envelope env)
     {
@@ -138,7 +152,7 @@ public sealed class FileSession : IDisposable
 
     private async Task<Envelope> RequestAsync(MsgType type, IMessage msg, string requestId, TimeSpan timeout, CancellationToken ct)
     {
-        if (IsClosed) throw new FileSessionClosedException();
+        if (IsClosed) throw Closed();
         var tcs = new TaskCompletionSource<Envelope>(TaskCreationOptions.RunContinuationsAsynchronously);
         _requests[requestId] = tcs;
         try
@@ -152,20 +166,25 @@ public sealed class FileSession : IDisposable
     private async Task SendAsync(MsgType type, IMessage msg, CancellationToken ct)
     {
         try { await _conn.SendAsync(type, msg, ct); }
-        catch (Exception ex) when (ex is ObjectDisposedException or System.Net.Sockets.SocketException) { throw new FileSessionClosedException(); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or System.Net.Sockets.SocketException) { throw Closed(); }
     }
 
     private static string NewId() => Guid.NewGuid().ToString("N");
+    private const string FileChanged = "전송 중 파일이 바뀌었습니다. 다시 시도하세요.";
 
     // ---- list / ops ----
-    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct)
+    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
+        (await RequestListAsync(path, recursive, ct)).Entries;
+
+    /// <summary>The whole answer: also names the folders a recursive listing had to leave out.</summary>
+    public async Task<FileListResponse> RequestListAsync(string path, bool recursive, CancellationToken ct)
     {
         var id = NewId();
         var env = await RequestAsync(MsgType.FileListRequest, new FileListRequest { RequestId = id, Path = path, Recursive = recursive }, id,
             recursive ? _checkTimeout : _timeout, ct);
         var resp = env.Unpack(FileListResponse.Parser);
         if (resp.Error != null && resp.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(resp.Error));
-        return resp.Entries;
+        return resp;
     }
 
     public async Task OpAsync(FileOpKind kind, string path, string newPath = "", bool recursive = false, CancellationToken ct = default,
@@ -187,7 +206,7 @@ public sealed class FileSession : IDisposable
     {
         Envelope env;
         try { env = await ReplyAsync(q.Reader.ReadAsync(ct).AsTask(), timeout, ct); }
-        catch (ChannelClosedException) { throw new FileSessionClosedException(); }
+        catch (ChannelClosedException) { throw Closed(); }
         if (env.Type == MsgType.FileError) throw new FileTransferException(ErrorText.ToKorean(env.Unpack(FileError.Parser).Error));
         if (env.Type != expected) throw new FileTransferException("예상하지 못한 응답을 받았습니다: " + env.Type);
         return env;
@@ -195,7 +214,7 @@ public sealed class FileSession : IDisposable
 
     private Channel<Envelope> Open(string transferId)
     {
-        if (IsClosed) throw new FileSessionClosedException();
+        if (IsClosed) throw Closed();
         var q = System.Threading.Channels.Channel.CreateUnbounded<Envelope>();
         _transfers[transferId] = q;
         return q;
@@ -214,7 +233,9 @@ public sealed class FileSession : IDisposable
         Func<Task<bool>>? onExists = null, Action? onAccepted = null)
     {
         var name = Path.GetFileName(localPath);
-        long size = new FileInfo(localPath).Length;
+        long size;
+        using (var source = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            size = source.Length; // not FileInfo.Length: that is 0 for a symbolic link
         var sha = await WithSlowNoticeAsync(Sha256HexAsync(localPath, ct),
             () => progress?.Report(new TransferProgress(name, 0, size, TransferStage.CheckingLocal)), ct);
         var id = NewId();
@@ -240,7 +261,8 @@ public sealed class FileSession : IDisposable
             // Empty file or already-complete .rhpart: the agent sends FileComplete right after Ready, no chunks.
             while (offset < size)
             {
-                int n = await ReadFullAsync(fs, buf, ct);
+                int n = (int)Math.Min(buf.Length, size - offset); // what was appended since the start is left out
+                if (await ReadFullAsync(fs, buf.AsMemory(0, n), ct) < n) throw new FileTransferException(FileChanged);
                 await SendAsync(MsgType.FileChunk,
                     new FileChunk { TransferId = id, Offset = (ulong)offset, Data = ByteString.CopyFrom(buf, 0, n) }, ct);
                 var ack = (await NextAsync(q, MsgType.FileChunkAck, ct)).Unpack(FileChunkAck.Parser);
@@ -267,12 +289,12 @@ public sealed class FileSession : IDisposable
         }
     }
 
-    private static async Task<int> ReadFullAsync(Stream s, byte[] buf, CancellationToken ct)
+    private static async Task<int> ReadFullAsync(Stream s, Memory<byte> buf, CancellationToken ct)
     {
         int total = 0;
         while (total < buf.Length)
         {
-            int n = await s.ReadAsync(buf.AsMemory(total), ct);
+            int n = await s.ReadAsync(buf[total..], ct);
             if (n == 0) break;
             total += n;
         }
@@ -335,6 +357,7 @@ public sealed class FileSession : IDisposable
                 {
                     var chunk = (await NextAsync(q, MsgType.FileChunk, ct)).Unpack(FileChunk.Parser);
                     if ((long)chunk.Offset != offset) throw new FileTransferException("수신 오프셋이 일치하지 않습니다.");
+                    if (chunk.Data.Length == 0) throw new FileTransferException(FileChanged); // from an older agent; it would go on forever
                     await fs.WriteAsync(chunk.Data.Memory, ct);
                     offset += chunk.Data.Length;
                     await SendAsync(MsgType.FileChunkAck, new FileChunkAck { TransferId = id, NextOffset = (ulong)offset }, ct);

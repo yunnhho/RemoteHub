@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -269,6 +270,194 @@ namespace RemoteHub.Agent.Service.Tests
                 await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() =>
                     updater.DownloadAndVerifyAsync(u, new AgentSettings { ServerUrl = server.Url }, "t", CancellationToken.None));
             }
+        }
+    }
+
+    /// <summary>Which of several offers is tried again after a failed update.</summary>
+    public class UpdateRetryTests : IDisposable
+    {
+        private static readonly TimeSpan Delay = TimeSpan.FromMilliseconds(700);
+        private readonly TempDir _dir = new TempDir();
+        private readonly ConcurrentQueue<string> _requests = new ConcurrentQueue<string>();
+        private readonly TaskCompletionSource<bool> _failFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TestHttpServer _server;
+        private readonly AgentRuntime _runtime;
+
+        /// <summary>Every download fails; the first one only once <see cref="_failFirst"/> is set.</summary>
+        public UpdateRetryTests()
+        {
+            _server = new TestHttpServer(async ctx =>
+            {
+                _requests.Enqueue(ctx.Request.Url.AbsolutePath);
+                await _failFirst.Task;
+                await TestHttpServer.WriteAsync(ctx, 500, new byte[0]);
+            });
+            _runtime = new AgentRuntime(new AgentPaths(_dir.Path), retryDelay: Delay);
+            _runtime.SetIdentity(new AgentSettings { ServerUrl = _server.Url }, new DeviceCredentials("d", "t"));
+        }
+
+        public void Dispose()
+        {
+            _runtime.Update(new UpdateAvailable()); // no retry after the test
+            _server.Dispose();
+            _dir.Dispose();
+        }
+
+        private void Offer(string version, string path) { _runtime.Update(new UpdateAvailable { Version = version, DownloadPath = path }); }
+
+        private static async Task Until(Func<bool> condition)
+        {
+            for (int i = 0; !condition(); i++)
+            {
+                Assert.True(i < 500, "the condition must become true");
+                await Task.Delay(20);
+            }
+        }
+
+        [Fact]
+        public async Task OfferDuringAnotherUpdate_IsTriedLater_AndOnlyTheNewestOne()
+        {
+            Offer("99.0.0", "a");
+            await Until(() => _requests.Count == 1);
+            Offer("99.1.0", "b1");
+            Offer("99.1.0", "b2");
+            await Task.Delay(Delay); // both have found the first one in progress
+            _failFirst.SetResult(true);
+            await Until(() => _requests.Contains("/b2"));
+            Assert.Equal(new[] { "/a", "/b2" }, _requests);
+        }
+
+        [Fact]
+        public async Task OfferDuringAnotherUpdate_ThatIsNotNewer_IsNotTriedLater()
+        {
+            Offer("99.0.0", "a");
+            await Until(() => _requests.Count == 1);
+            Offer("0.0.1", "old");
+            await Task.Delay(Delay);
+            _failFirst.SetResult(true);
+            await Until(() => _runtime.UpdateFailure != null);
+            await Task.Delay(Delay + Delay);
+            Assert.Equal(new[] { "/a" }, _requests);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task EmptyOffer_DropsThePendingRetry_WithoutADownloadOrAFailure(bool withdrawn)
+        {
+            _failFirst.SetResult(true);
+            Offer("99.0.0", "a");
+            await Until(() => _runtime.UpdateFailure != null);
+            if (!withdrawn)
+            {
+                await Until(() => _requests.Count > 1); // the retry this test is about
+                return;
+            }
+            Offer("", "");
+            await Task.Delay(Delay + Delay);
+            Assert.Equal(new[] { "/a" }, _requests);
+            Assert.Equal(1, _runtime.UpdateFailure.Attempts);
+            Assert.Equal("99.0.0", _runtime.UpdateFailure.Version);
+        }
+    }
+
+    public class UpdateWithdrawnTests
+    {
+        /// <summary>The package is not an MSI: if msiexec is started after all, it refuses it (1620) and a failure is recorded.</summary>
+        [Theory]
+        [InlineData("")]
+        [InlineData("0.0.1")] // an older release still has this PC as a target
+        public async Task ReleaseWithdrawnDuringTheDownload_IsNotInstalled(string offeredInstead)
+        {
+            using (var dir = new TempDir())
+            using (var key = new RSACryptoServiceProvider(2048) { PersistKeyInCsp = false })
+            {
+                var package = Encoding.ASCII.GetBytes("not an msi");
+                string sha;
+                using (var h = SHA256.Create()) sha = BitConverter.ToString(h.ComputeHash(package)).Replace("-", "").ToLowerInvariant();
+                var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (var server = new TestHttpServer(async ctx =>
+                {
+                    requested.TrySetResult(true);
+                    await answer.Task;
+                    await TestHttpServer.WriteAsync(ctx, 200, package);
+                }))
+                {
+                    var paths = new AgentPaths(dir.Path);
+                    var runtime = new AgentRuntime(paths, updateKeyXml: key.ToXmlString(false));
+                    runtime.SetIdentity(new AgentSettings { ServerUrl = server.Url }, new DeviceCredentials("d", "t"));
+                    runtime.Update(new UpdateAvailable
+                    {
+                        Version = "99.0.0", DownloadPath = "p", Sha256Hex = sha,
+                        SignatureB64 = Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes("99.0.0|" + sha), "SHA256")),
+                    });
+                    Assert.Same(requested.Task, await Task.WhenAny(requested.Task, Task.Delay(10000)));
+
+                    runtime.Update(new UpdateAvailable { Version = offeredInstead });
+                    answer.SetResult(true);
+
+                    var updates = Path.Combine(dir.Path, "updates");
+                    await Task.Delay(500);
+                    for (int i = 0; Directory.GetFileSystemEntries(updates).Length > 0 && i < 200; i++) await Task.Delay(50);
+                    Assert.Empty(Directory.GetFileSystemEntries(updates));
+                    Assert.Null(runtime.UpdateFailure);
+                }
+            }
+        }
+    }
+
+    /// <summary>The server goes silent in the middle of the package (network cut, power loss).</summary>
+    public class UpdateDownloadTimeoutTests : IDisposable
+    {
+        private static readonly TimeSpan Short = TimeSpan.FromSeconds(2); // also covers the headers, which take a moment on a busy PC
+        private readonly TempDir _dir = new TempDir();
+        private readonly TestHttpServer _server;
+        private int _requests;
+
+        public UpdateDownloadTimeoutTests()
+        {
+            _server = new TestHttpServer(async ctx =>
+            {
+                Interlocked.Increment(ref _requests);
+                ctx.Response.ContentLength64 = 1000;
+                await ctx.Response.OutputStream.WriteAsync(new byte[10], 0, 10);
+                await ctx.Response.OutputStream.FlushAsync();
+                await Task.Delay(Timeout.Infinite);
+            });
+        }
+
+        public void Dispose()
+        {
+            _server.Dispose();
+            _dir.Dispose();
+        }
+
+        [Fact]
+        public async Task Download_ThatStopsHalfway_Fails_AndLeavesNothingBehind()
+        {
+            var updater = new Updater(new AgentPaths(_dir.Path), downloadTimeout: Short);
+            var u = new UpdateAvailable { Version = "99.0.0", DownloadPath = "p" };
+            for (int i = 1; i <= 2; i++) // the second one: not "already in progress"
+            {
+                var download = updater.DownloadAndVerifyAsync(u, new AgentSettings { ServerUrl = _server.Url }, "t", CancellationToken.None);
+                Assert.Same(download, await Task.WhenAny(download, Task.Delay(10000)));
+                await Assert.ThrowsAsync<TimeoutException>(() => download);
+                Assert.Equal(i, _requests);
+                Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(_dir.Path, "updates")));
+            }
+        }
+
+        [Fact]
+        public async Task Update_WhoseDownloadStops_IsReportedAsFailed_AndTriedAgain()
+        {
+            var runtime = new AgentRuntime(new AgentPaths(_dir.Path), retryDelay: Short, downloadTimeout: Short);
+            runtime.SetIdentity(new AgentSettings { ServerUrl = _server.Url }, new DeviceCredentials("d", "t"));
+            runtime.Update(new UpdateAvailable { Version = "99.0.0", DownloadPath = "p" });
+            for (int i = 0; Volatile.Read(ref _requests) < 2 && i < 200; i++) await Task.Delay(50);
+            Assert.Equal(UpdateFailures.Download, runtime.UpdateFailure == null ? null : runtime.UpdateFailure.Stage);
+            Assert.True(Volatile.Read(ref _requests) >= 2, "the retry must start");
+            runtime.Update(new UpdateAvailable()); // no retry after the test
         }
     }
 

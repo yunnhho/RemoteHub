@@ -30,6 +30,9 @@ public sealed partial class TransferItem : ObservableObject
     public string RemotePath { get; init; } = "";
     public TransferWork Work { get; init; } = (_, _, _) => Task.FromResult(0);
 
+    /// <summary>Folders of a folder download whose files are missing from it.</summary>
+    public int MissingFolders => _state.MissingFolders;
+
     /// <summary>Items started by the same click.</summary>
     public IReadOnlyList<TransferItem> Group { get; set; } = [];
 
@@ -51,6 +54,15 @@ public sealed partial class TransferItem : ObservableObject
     [RelayCommand]
     public void Cancel() => _cts?.Cancel();
 
+    /// <summary>Why it was cancelled when it was not the user; null again after a resume.</summary>
+    public string? StopReason { get; private set; }
+
+    public void Stop(string reason)
+    {
+        StopReason = reason;
+        Cancel();
+    }
+
     /// <summary>Back to waiting, for the first start and for a resume. The returned run number goes to <see cref="Apply"/>.</summary>
     public (int Run, CancellationToken Token) Start(CancellationToken life)
     {
@@ -58,6 +70,7 @@ public sealed partial class TransferItem : ObservableObject
         {
             _cts?.Dispose(); // of the finished run
             _cts = CancellationTokenSource.CreateLinkedTokenSource(life);
+            StopReason = null;
             _elapsed.Reset();
             CurrentName = Name;
             Status = WaitingText;

@@ -14,15 +14,21 @@ namespace RemoteHub.Agent.Service.Tests
     /// <summary>In-memory IMessageTransport: tests push incoming messages and read what the code under test sent.</summary>
     public sealed class FakeTransport : IMessageTransport
     {
+        public string CloseReason { get; set; }
         public readonly BlockingCollection<byte[]> Incoming = new BlockingCollection<byte[]>();
         public readonly BlockingCollection<byte[]> Sent = new BlockingCollection<byte[]>();
         public bool Disposed;
         public bool FailSends;
+        /// <summary>Runs right after a message went out, i.e. between two steps of the code under test.</summary>
+        public Action<MsgType> AfterSend = t => { };
+        public Action<Envelope> OnSend;
 
         public Task SendAsync(byte[] message, CancellationToken ct)
         {
             if (FailSends || Disposed) throw new IOException("send failed");
+            if (OnSend != null) OnSend(Envelope.Parser.ParseFrom(message));
             Sent.Add(message);
+            AfterSend(Envelope.Parser.ParseFrom(message).Type);
             return Task.FromResult(0);
         }
 
@@ -80,6 +86,30 @@ namespace RemoteHub.Agent.Service.Tests
         public void Dispose()
         {
             try { Directory.Delete(Path, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    public static class Links
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool CreateHardLink(string link, string target, IntPtr security);
+
+        /// <summary>Needs no admin rights.</summary>
+        public static void Hard(string link, string target) { Xunit.Assert.True(CreateHardLink(link, target, IntPtr.Zero)); }
+
+        /// <summary>Needs no admin rights.</summary>
+        public static void Junction(string link, string target)
+        {
+            var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
+            p.WaitForExit();
+            Xunit.Assert.True(p.ExitCode == 0 && Directory.Exists(link));
+        }
+
+        /// <summary>What an attacker does: the folder moves away and a link to another folder takes its place.</summary>
+        public static void Swap(string dir, string target)
+        {
+            Directory.Move(dir, dir + "-moved");
+            Junction(dir, target);
         }
     }
 

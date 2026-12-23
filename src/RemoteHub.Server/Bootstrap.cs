@@ -31,6 +31,13 @@ public static class Bootstrap
             .LogWarning("Closed {Count} session(s) left open by the previous server run.", open.Count);
     }
 
+    /// <summary>
+    /// A migration in the database that this version does not have, or null. EF ignores such a database, and queries fail later on what
+    /// the newer version changed.
+    /// </summary>
+    public static async Task<string?> UnknownMigrationAsync(AppDb db) =>
+        (await db.Database.GetAppliedMigrationsAsync()).Except(db.Database.GetMigrations()).LastOrDefault();
+
     /// <summary>Applies migrations, closes sessions orphaned by the previous run, then creates the first Admin from config when there are no users.</summary>
     public static async Task InitializeAsync(IServiceProvider services)
     {
@@ -39,6 +46,8 @@ public static class Bootstrap
         var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
         var log = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("RemoteHub.Bootstrap");
 
+        if (await UnknownMigrationAsync(db) is { } unknown)
+            throw new InvalidOperationException($"The database belongs to a newer server version (migration {unknown}). Install that version, or restore the backup made before the update (README, 되돌리기).");
         await db.Database.MigrateAsync();
         await CloseOrphanSessionsAsync(services);
         if (await db.AdminUsers.AnyAsync()) return;

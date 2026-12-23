@@ -27,13 +27,17 @@ namespace RemoteHub.Agent.Service
         private UpdateFailure _last; // never changed in place: heartbeats share it
         private int _sinceNewChance;
 
-        public UpdateFailures(string path, string currentVersion)
+        /// <param name="retryDelay">Shorter in tests; default <see cref="RetryDelay"/>.</param>
+        public UpdateFailures(string path, string currentVersion, TimeSpan? retryDelay = null)
         {
             _path = path;
+            Delay = retryDelay ?? RetryDelay;
             _last = Load();
             // Updated in the meantime. The file stays: this version may still be rolled back, and the old one has to go on counting.
             if (_last != null && !Updater.IsNewer(_last.Version, currentVersion)) _last = null;
         }
+
+        public TimeSpan Delay { get; private set; }
 
         /// <summary>For the heartbeat; null = no failure.</summary>
         public UpdateFailure Last { get { lock (_sync) return _last; } }
@@ -46,8 +50,8 @@ namespace RemoteHub.Agent.Service
             lock (_sync)
             {
                 if (!IsLast(version)) return TimeSpan.Zero;
-                var wait = RetryDelay - Age(nowUtc);
-                return wait > TimeSpan.Zero && wait <= RetryDelay ? wait : TimeSpan.Zero; // longer: the clock was set back
+                var wait = Delay - Age(nowUtc);
+                return wait > TimeSpan.Zero && wait <= Delay ? wait : TimeSpan.Zero; // longer: the clock was set back
             }
         }
 
@@ -88,7 +92,7 @@ namespace RemoteHub.Agent.Service
         {
             lock (_sync)
             {
-                if (_last == null || Age(nowUtc) < RetryDelay) return;
+                if (_last == null || Age(nowUtc) < Delay) return;
                 _sinceNewChance = 0;
                 if (!_last.GaveUp) return;
                 var next = _last.Clone();

@@ -1,4 +1,3 @@
-using System.Data;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -17,12 +16,14 @@ namespace RemoteHub.Server.Setup;
 
 /// <param name="ServiceAccount">Windows account the service runs as; null = no DB grant and no folder ACL (tests).</param>
 /// <param name="Update">Existing install: back up the database, migrate, keep everything else.</param>
+/// <param name="BackupDir">Daily backup folder for settings that name none; null = <c>D:\RH_Backup</c>.</param>
 public sealed record SetupRequest(string? ServerHost, string? AdminLogin, string? AdminPassword, string? ServiceAccount,
-    string? DataDir, string? ConnectionString, bool Update);
+    string? DataDir, string? ConnectionString, bool Update, string? BackupDir = null);
 
 /// <param name="Error">Korean message for the setup screen.</param>
 /// <param name="Warning">Installed, but something needs attention (Korean).</param>
-public sealed record SetupResult(bool Ok, string? CertPin, bool AdminCreated, string? Error, string? Warning = null);
+/// <param name="Backup">Folder of the backup made before the database was changed, also when a later step failed.</param>
+public sealed record SetupResult(bool Ok, string? CertPin, bool AdminCreated, string? Error, string? Warning = null, string? Backup = null);
 
 /// <summary>
 /// <c>RemoteHub.Server.exe --setup</c>, run elevated by the server setup program: database, first admin, certificate, settings file.
@@ -32,9 +33,8 @@ public static partial class ServerSetup
 {
     public const string ConfigFileName = "appsettings.json";
     private const string DefaultBackupFolder = @"D:\RH_Backup";
-    private const string PfxFileName = "hub.pfx";
+    internal const string PfxFileName = "hub.pfx";
     private const string DefaultConnectionString = @"Server=.\SQLEXPRESS;Database=RemoteHub;Trusted_Connection=True;TrustServerCertificate=True";
-    private const int ProcedureTimeoutSeconds = 1800; // a backup may take long
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -65,6 +65,7 @@ public static partial class ServerSetup
         var dir = request.DataDir ?? DefaultDataDir;
         var configPath = Path.Combine(dir, ConfigFileName);
         if (Validate(request, File.Exists(configPath)) is { } invalid) return Fail(invalid);
+        string? backup = null;
         try
         {
             if (OperatingSystem.IsWindows()) PrepareDataDir(dir, request.ServiceAccount);
@@ -73,7 +74,21 @@ public static partial class ServerSetup
             var connectionString = (string?)config["ConnectionStrings"]?["Db"] ?? request.ConnectionString ?? DefaultConnectionString;
 
             await using var db = new AppDb(new DbContextOptionsBuilder<AppDb>().UseSqlServer(connectionString).Options);
-            if (request.Update || (config.Count == 0 && await HasSetupProceduresAsync(db))) await BackupAsync(db);
+            if (await Bootstrap.UnknownMigrationAsync(db) is not null)
+                return Fail("데이터베이스가 더 새 버전의 서버에서 쓰던 것입니다. 이 PC에 설치된 버전이나 더 새 버전의 설치 프로그램을 사용하세요. "
+                    + "이전 버전으로 되돌리려면 README의 \"업데이트 되돌리기\" 순서대로 데이터베이스를 먼저 복구하세요.");
+            // Also a database left by an earlier install whose settings are gone.
+            var existing = (await db.Database.GetAppliedMigrationsAsync()).Any();
+            if (request.Update && !existing) return Fail("업데이트할 데이터베이스가 없습니다. SQL Server에 RemoteHub 데이터베이스가 있는지 확인하세요.");
+            config["Backup"] ??= new JsonObject { ["Folder"] = request.BackupDir ?? DefaultBackupFolder, ["Time"] = "02:00", ["KeepDays"] = 14 };
+            if (existing)
+            {
+                try { backup = await BackupAsync(db, config, configPath, request.ServiceAccount); }
+                catch (Exception ex) when (ex is SqlException or IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    return Fail("업데이트 전 백업을 하지 못해 데이터베이스를 바꾸지 않았습니다. 디스크 공간과 SQL Server를 확인하세요. (" + ex.Message + ")");
+                }
+            }
             await db.Database.MigrateAsync();
             if (request.ServiceAccount is not null) await GrantAsync(db, request.ServiceAccount);
             var adminCreated = !request.Update && await Bootstrap.CreateFirstAdminAsync(db, request.AdminLogin!, request.AdminPassword!);
@@ -81,15 +96,15 @@ public static partial class ServerSetup
             var pin = await EnsureConfigAsync(config, configPath, connectionString, request.ServerHost);
             var warning = OperatingSystem.IsWindows() && request.ServiceAccount is not null
                 ? await PrepareBackupDirAsync(db, (string?)config["Backup"]?["Folder"], request.ServiceAccount) : null;
-            return new SetupResult(true, pin, adminCreated, null, warning);
+            return new SetupResult(true, pin, adminCreated, null, warning, backup);
         }
         catch (SqlException ex)
         {
-            return Fail("데이터베이스를 준비하지 못했습니다. SQL Server가 실행 중인지, 현재 계정이 SQL Server 관리자인지 확인하세요. (" + ex.Message + ")");
+            return Fail("데이터베이스를 준비하지 못했습니다. SQL Server가 실행 중인지, 현재 계정이 SQL Server 관리자인지 확인하세요. (" + ex.Message + ")") with { Backup = backup };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException or InvalidOperationException)
         {
-            return Fail("서버 설정을 저장하지 못했습니다. (" + ex.Message + ")");
+            return Fail("서버 설정을 저장하지 못했습니다. (" + ex.Message + ")") with { Backup = backup };
         }
     }
 
@@ -111,12 +126,10 @@ public static partial class ServerSetup
     /// <summary>Keeps every existing setting; fills in only what is missing. Written last, so its presence means "installed".</summary>
     private static async Task<string> EnsureConfigAsync(JsonObject config, string configPath, string connectionString, string? host)
     {
-        var backupMissing = config["Backup"] is null;
-        if (backupMissing) config["Backup"] = new JsonObject { ["Folder"] = DefaultBackupFolder, ["Time"] = "02:00", ["KeepDays"] = 14 };
         var existing = config["Kestrel"]?["Certificates"]?["Default"];
         if (existing is not null)
         {
-            if (backupMissing) await SaveConfigAsync(config, configPath);
+            await SaveConfigAsync(config, configPath);
             return SetupCertificate.Pin((string)existing["Path"]!, (string?)existing["Password"]);
         }
 
@@ -151,39 +164,43 @@ public static partial class ServerSetup
         {
             if (new DriveInfo(folder) is not { DriveType: DriveType.Fixed, IsReady: true })
                 throw new IOException("디스크 드라이브가 아니거나 준비되지 않았습니다.");
-            var sqlAccount = await db.Database.SqlQueryRaw<string>(
-                "SELECT service_account AS Value FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server (%'").SingleAsync();
-            SecureDir(folder, (serviceAccount, FileSystemRights.Modify), (sqlAccount, FileSystemRights.Modify));
+            SecureDir(folder, (serviceAccount, FileSystemRights.Modify), (await SqlServiceAccountAsync(db), FileSystemRights.Modify));
             return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or SqlException or IdentityNotMappedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or SqlException)
         {
             return $"매일 백업할 폴더 {folder}를 준비하지 못해 백업이 되지 않습니다. ({ex.Message})";
         }
     }
 
-    /// <summary>True for a database left by an earlier install whose settings are gone: back it up before touching it.</summary>
-    private static async Task<bool> HasSetupProceduresAsync(AppDb db) =>
-        await db.Database.CanConnectAsync() && (await db.Database.GetAppliedMigrationsAsync()).Any(m => m.EndsWith("_SetupProcedures", StringComparison.Ordinal));
+    private static Task<string> SqlServiceAccountAsync(AppDb db) => db.Database.SqlQueryRaw<string>(
+        "SELECT service_account AS Value FROM sys.dm_server_services WHERE servicename LIKE N'SQL Server (%'").SingleAsync();
 
-    private static Task BackupAsync(AppDb db) =>
-        ExecuteProcedureAsync(db, "dbo.usp_BackupBeforeUpdate", "@FileName", $"RemoteHub-before-update-{DateTime.UtcNow:yyyyMMddHHmmss}.bak");
+    /// <summary>
+    /// Into the daily backup folder, or next to the settings when there is none (switched off, disk missing). A failure stops the update.
+    /// Returns the folder of the backup. Settings and certificate are missing only when an earlier install lost its settings.
+    /// </summary>
+    private static async Task<string> BackupAsync(AppDb db, JsonObject config, string configPath, string? serviceAccount)
+    {
+        var folder = (string?)config["Backup"]?["Folder"];
+        var usable = !string.IsNullOrEmpty(folder) && Directory.Exists(Path.GetPathRoot(folder));
+        var fallback = Path.Combine(Path.GetDirectoryName(configPath)!, "backups");
+        if (OperatingSystem.IsWindows() && serviceAccount is not null)
+        {
+            if (!usable || await PrepareBackupDirAsync(db, folder, serviceAccount) is not null)
+            {
+                folder = fallback;
+                SecureDir(folder, (await SqlServiceAccountAsync(db), FileSystemRights.Modify));
+            }
+        }
+        else if (!usable) folder = fallback;
+        Directory.CreateDirectory(folder!);
+        return await Backups.BeforeUpdateAsync(db, folder!, File.Exists(configPath) ? configPath : null,
+            (string?)config["Kestrel"]?["Certificates"]?["Default"]?["Path"]);
+    }
 
     /// <summary>Login + user + db_owner (the server applies migrations itself at start).</summary>
-    internal static Task GrantAsync(AppDb db, string account) =>
-        ExecuteProcedureAsync(db, "dbo.usp_GrantServiceAccount", "@Account", account);
-
-    private static async Task ExecuteProcedureAsync(AppDb db, string procedure, string parameter, string value)
-    {
-        await using var connection = new SqlConnection(db.Database.GetConnectionString());
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = procedure;
-        command.CommandType = CommandType.StoredProcedure;
-        command.CommandTimeout = ProcedureTimeoutSeconds;
-        command.Parameters.AddWithValue(parameter, value);
-        await command.ExecuteNonQueryAsync();
-    }
+    internal static Task GrantAsync(AppDb db, string account) => db.Database.ExecuteSqlAsync($"EXEC dbo.usp_GrantServiceAccount {account}");
 
     [SupportedOSPlatform("windows")]
     private static void PrepareDataDir(string dir, string? serviceAccount)
@@ -206,6 +223,17 @@ public static partial class ServerSetup
         && info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
         && (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
 
+    /// <summary>SQL Server reports the name its service was installed with: LocalSystem and .\name are no account names that Windows can look up.</summary>
+    /// <exception cref="InvalidOperationException">there is no such account</exception>
+    [SupportedOSPlatform("windows")]
+    internal static SecurityIdentifier AccountSid(string account)
+    {
+        if (account.Equals("LocalSystem", StringComparison.OrdinalIgnoreCase)) return new(WellKnownSidType.LocalSystemSid, null);
+        var name = account.StartsWith(@".\", StringComparison.Ordinal) ? Environment.MachineName + account[1..] : account;
+        try { return (SecurityIdentifier)new NTAccount(name).Translate(typeof(SecurityIdentifier)); }
+        catch (IdentityNotMappedException ex) { throw new InvalidOperationException($"Windows 계정 {account}을(를) 찾을 수 없습니다.", ex); }
+    }
+
     /// <summary>SYSTEM and Administrators full, <paramref name="accounts"/> as given, nobody else. A folder somebody else pre-created is refused: its content cannot be trusted.</summary>
     [SupportedOSPlatform("windows")]
     private static void SecureDir(string dir, params (string Account, FileSystemRights Rights)[] accounts)
@@ -222,7 +250,7 @@ public static partial class ServerSetup
         security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         foreach (var (account, rights) in accounts)
-            security.AddAccessRule(new FileSystemAccessRule(new NTAccount(account), rights, inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(AccountSid(account), rights, inherit, PropagationFlags.None, AccessControlType.Allow));
         if (info.Exists) info.SetAccessControl(security);
         else info.Create(security);
     }

@@ -9,7 +9,7 @@ namespace RemoteHub.Console.Tests;
 
 public class AdminViewModelTests
 {
-    private static (AdminViewModel vm, Harness h) Make()
+    internal static (AdminViewModel vm, Harness h) Make()
     {
         var h = new Harness();
         h.Http.Respond = r => r.Method == HttpMethod.Get
@@ -65,6 +65,7 @@ public class AdminViewModelTests
 
         await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", Online = false });
         await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "gone", Removed = true });
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", CustomerId = 1, Name = "PC" });
         Gets("/api/devices").Should().Be(1, "nothing the list does not show already");
 
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d2", Online = true });
@@ -79,6 +80,16 @@ public class AdminViewModelTests
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d3", Online = true });
         await Task.Delay(100);
         Gets("/api/devices").Should().Be(3, "a closed window does not reload");
+    }
+
+    [Fact]
+    public async Task DeviceStatus_WithAnotherName_ReloadsTheList()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var requests = h.Http.Requests.Count;
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", CustomerId = 1, Name = "RENAMED" });
+        h.Http.Requests.Count.Should().BeGreaterThan(requests);
     }
 
     [Fact]
@@ -252,6 +263,59 @@ public class AdminViewModelTests
     }
 
     [Fact]
+    public async Task Permissions_ThatDidNotLoad_CannotBeSaved()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var respond = h.Http.Respond;
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath.EndsWith("/permissions") && r.Method == HttpMethod.Get
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : respond(r);
+        vm.SelectedUser = vm.Users[0];
+        await Harness.WaitUntil(() => h.Dialogs.Errors.Count == 1);
+        vm.AddPermissionCommand.Execute(null);
+        vm.Permissions.Should().BeEmpty();
+        vm.StatusText.Should().Contain("불러오지 못해");
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+        h.Dialogs.Errors.Last().Should().Contain("다시 선택");
+
+        h.Http.Respond = respond;
+        vm.SelectedUser = null;
+        vm.SelectedUser = vm.Users[0];
+        await Harness.WaitUntil(() => vm.Permissions.Count == 1);
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        vm.StatusText.Should().Be("권한을 저장했습니다.");
+    }
+
+    [Fact]
+    public async Task Permissions_ALateAnswer_DoesNotReachAnotherAccount()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var respond = h.Http.Respond;
+        var late = new ManualResetEventSlim();
+        var kim = vm.Users[0];
+        h.Http.Respond = r =>
+        {
+            if (r.RequestUri!.AbsolutePath == "/api/admin/users/6/permissions") return FakeHandler.Json("""[{"scope":"customer","scopeId":0,"level":"control"}]""");
+            if (r.RequestUri.AbsolutePath == "/api/admin/users/5/permissions") late.Wait(5000);
+            return respond(r);
+        };
+        var first = Task.Run(() => vm.SelectedUser = kim);
+        await Harness.WaitUntil(() => h.Http.Requests.Last().RequestUri!.AbsolutePath == "/api/admin/users/5/permissions");
+        vm.SelectedUser = new UserDto { Id = 6, Login = "lee" };
+        await Harness.WaitUntil(() => vm.Permissions.Count == 1);
+        late.Set();
+        await first;
+        await Task.Delay(100);
+        vm.Permissions.Single().ScopeId.Should().Be(0, "kim's grants came after lee was picked");
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Requests[put].RequestUri!.AbsolutePath.Should().Be("/api/admin/users/6/permissions");
+        h.Http.Bodies[put].Should().Contain("\"scopeId\":0").And.NotContain("\"scopeId\":1");
+    }
+
+    [Fact]
     public async Task EnrollCodes_ShowPlaintextOnce_CopyAndDelete()
     {
         var (vm, h) = Make(); using var _ = h;
@@ -402,6 +466,27 @@ public class AdminViewModelTests
         var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
         h.Http.Bodies[put].Should().Contain("\"allGroups\":false").And.Contain("\"groupIds\":[0,1]");
         h.Dialogs.Confirms.Last().Should().Contain(release.Version).And.Contain("그룹 없음, ACME");
+    }
+
+    [Fact]
+    public async Task OlderRelease_CanBeStopped_AfterAQuestion()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        vm.Releases.Select(r => r.CanStop).Should().Equal(true, false);
+        h.Dialogs.ConfirmResult = false;
+        await vm.StopReleaseCommand.ExecuteAsync(vm.Releases[0]);
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+        vm.StatusText.Should().BeEmpty();
+
+        h.Dialogs.ConfirmResult = true;
+        await vm.StopReleaseCommand.ExecuteAsync(vm.Releases[0]);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Requests[put].RequestUri!.AbsolutePath.Should().Be("/api/admin/releases/1");
+        h.Http.Bodies[put].Should().Be("""{"allGroups":false,"groupIds":[]}""");
+        h.Dialogs.DefaultNo.Last().Should().Contain("0.9.0").And.Contain("전체").And.Contain("되돌릴 수 없습니다");
+        vm.StatusText.Should().Be("이전 버전의 배포를 중지했습니다.");
+        new ReleaseDto { GroupIds = [] }.CanStop.Should().BeFalse("nobody gets it");
     }
 
     [Fact]

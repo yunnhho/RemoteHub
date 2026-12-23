@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using RemoteHub.Protocol;
 
 namespace RemoteHub.Agent.Service
@@ -73,7 +74,15 @@ namespace RemoteHub.Agent.Service
     {
         private readonly string _exePath;
         private readonly Dictionary<string, Process> _bySession = new Dictionary<string, Process>();
+        private readonly List<Task> _stopping = new List<Task>(); // also guarded by _bySession
         private Process _thumbnails;
+
+        /// <summary>
+        /// The relay connection is closed before the session end arrives here; the Helper then releases the keys and mouse
+        /// buttons the Console held down and exits (up to about 100 ms). Killed earlier, they would stay pressed.
+        /// </summary>
+        private const int ExitGraceMs = 1000;
+        private const int KillWaitMs = 2000;
 
         public HelperLauncher(string exePath) { _exePath = exePath; }
 
@@ -119,10 +128,13 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        /// <summary>True while a stream Helper (remote session) is running.</summary>
+        /// <summary>
+        /// True while a stream Helper (remote session) is running. One that exited leaves the list by itself (<see cref="Forget"/>);
+        /// asking the process under this lock could deadlock with that.
+        /// </summary>
         public bool HasRunningStreams
         {
-            get { lock (_bySession) return _bySession.Values.Any(IsRunning); }
+            get { lock (_bySession) return _bySession.Count > 0; }
         }
 
         private static bool IsRunning(Process p)
@@ -131,6 +143,7 @@ namespace RemoteHub.Agent.Service
             catch (Exception ex) when (ex is Win32Exception || ex is InvalidOperationException) { return false; }
         }
 
+        /// <summary>Returns at once: the Helper ends (or is killed) in the background.</summary>
         public void Stop(string sessionId)
         {
             lock (_bySession)
@@ -138,11 +151,24 @@ namespace RemoteHub.Agent.Service
                 Process p;
                 if (!_bySession.TryGetValue(sessionId, out p)) return;
                 _bySession.Remove(sessionId);
-                try { if (!p.HasExited) p.Kill(); }
+                _stopping.RemoveAll(t => t.IsCompleted);
+                _stopping.Add(Task.Run(() => End(p, sessionId)));
+            }
+        }
+
+        private static void End(Process p, string sessionId)
+        {
+            using (p)
+            {
+                try
+                {
+                    if (p.WaitForExit(ExitGraceMs)) { Log.Info("helper ended for session " + sessionId); return; }
+                    p.Kill();
+                    p.WaitForExit(KillWaitMs);
+                    Log.Info("helper killed for session " + sessionId);
+                }
                 catch (Win32Exception ex) { Log.Warn("helper kill failed", ex); }
-                catch (InvalidOperationException) { }
-                p.Dispose();
-                Log.Info("helper stopped for session " + sessionId);
+                catch (InvalidOperationException) { } // exited meanwhile
             }
         }
 
@@ -158,18 +184,27 @@ namespace RemoteHub.Agent.Service
             }
         }
 
+        /// <summary>For the service stop: returns when the Helpers are gone, including those whose session just ended.</summary>
         public void StopAll()
         {
+            Task[] stopping;
             lock (_bySession)
             {
                 foreach (var id in _bySession.Keys.ToList()) Stop(id);
-                if (_thumbnails == null) return;
-                try { if (!_thumbnails.HasExited) _thumbnails.Kill(); }
-                catch (Win32Exception ex) { Log.Warn("thumbnail helper kill failed", ex); }
-                catch (InvalidOperationException) { }
-                _thumbnails.Dispose();
-                _thumbnails = null;
+                stopping = _stopping.ToArray();
+                StopThumbnails();
             }
+            Task.WaitAll(stopping, ExitGraceMs + KillWaitMs);
+        }
+
+        private void StopThumbnails()
+        {
+            if (_thumbnails == null) return;
+            try { if (!_thumbnails.HasExited) _thumbnails.Kill(); }
+            catch (Win32Exception ex) { Log.Warn("thumbnail helper kill failed", ex); }
+            catch (InvalidOperationException) { }
+            _thumbnails.Dispose();
+            _thumbnails = null;
         }
 
         /// <summary>

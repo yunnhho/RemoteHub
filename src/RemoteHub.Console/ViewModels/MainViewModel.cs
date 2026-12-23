@@ -28,10 +28,13 @@ public sealed partial class MonitorTile : ObservableObject
     [ObservableProperty] private byte[]? _jpeg;
     [ObservableProperty] private string _resolution = "";
 
+    /// <summary>The Agent counts from 0, people from 1.</summary>
+    public static string NameOf(int index, bool primary) => "모니터 " + (index + 1) + (primary ? " (주)" : "");
+
     public MonitorTile(MonitorDto m, bool canControl)
     {
         Index = m.Index;
-        Title = "모니터 " + (m.Index + 1) + (m.Primary ? " (주)" : "");
+        Title = NameOf(m.Index, m.Primary);
         _resolution = m.Width > 0 ? m.Width + "x" + m.Height : "";
         CanControl = canControl;
     }
@@ -74,8 +77,41 @@ public sealed partial class MainViewModel : ObservableObject
         _dialogs = dialogs;
         _windows = windows;
         session.Control.DeviceStatusReceived += s => session.Post(() => OnDeviceStatus(s));
-        session.Control.ConnectionChanged += up => session.Post(() =>
-            ConnectionText = up ? "서버 연결됨" : "서버 연결 끊김 - 재연결 중…");
+        session.Control.ConnectionChanged += up => session.Post(() => OnConnectionChanged(up));
+    }
+
+    private bool _wasDisconnected;
+
+    private void OnConnectionChanged(bool up)
+    {
+        ConnectionText = up ? "서버 연결됨" : "서버 연결 끊김 - 재연결 중…";
+        if (up && _wasDisconnected) _ = DropDeletedDevicesAsync();
+        _wasDisconnected = !up;
+    }
+
+    /// <summary>
+    /// After a reconnect: the server sends the status of every device again, but nothing about one deleted meanwhile. Only rows
+    /// shown before the question are dropped: a PC enrolled just now may be missing in the answer.
+    /// </summary>
+    private async Task DropDeletedDevicesAsync()
+    {
+        var shown = Devices.Select(d => d.Id).ToHashSet();
+        try
+        {
+            var existing = (await _session.Api.GetDevicesAsync()).Select(d => d.Id).ToHashSet();
+            _session.Post(() =>
+            {
+                foreach (var row in Devices.Where(d => shown.Contains(d.Id) && !existing.Contains(d.Id)).ToList()) RemoveDevice(row);
+            });
+        }
+        catch (Exception ex) when (ex is ApiException or System.Text.Json.JsonException) { /* the list stays as it is; 새로고침 reads it again */ }
+    }
+
+    private void RemoveDevice(DeviceRow row)
+    {
+        if (SelectedDevice == row) SelectedDevice = null;
+        Devices.Remove(row);
+        ApplyFilter();
     }
 
     // the three filter chips are radio buttons: one bool each
@@ -156,19 +192,16 @@ public sealed partial class MainViewModel : ObservableObject
         var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
         if (s.Removed)
         {
-            if (row == null) return;
-            if (SelectedDevice == row) SelectedDevice = null;
-            Devices.Remove(row);
-            ApplyFilter();
+            if (row != null) RemoveDevice(row);
             return;
         }
         row?.ApplyStatus(s);
         if (row != null) ApplyFilter();
         // Also for another group: its name and this account's right to control the PC change with it.
-        if (row == null || (s.HasCustomerId && s.CustomerId != row.CustomerId)) _ = LoadDeviceAsync(s.DeviceId);
+        if (row == null || (s.HasCustomerId && s.CustomerId != row.CustomerId) || (s.HasName && s.Name != row.Name)) _ = LoadDeviceAsync(s.DeviceId);
     }
 
-    /// <summary>Adds the PC, or replaces its row after a move to another group.</summary>
+    /// <summary>Adds the PC, or replaces its row after a rename or a move to another group.</summary>
     private void ShowDevice(DeviceRow row)
     {
         var groups = TreeRoots.FirstOrDefault()?.Children;

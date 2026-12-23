@@ -6,6 +6,7 @@ namespace RemoteHub.Console.Tests;
 /// <summary>In-memory IMessageTransport pair: what one side sends the other receives.</summary>
 public sealed class MemoryTransport : IMessageTransport
 {
+    public string? CloseReason { get; set; }
     private readonly ChannelWriter<byte[]> _out;
     private readonly ChannelReader<byte[]> _in;
 

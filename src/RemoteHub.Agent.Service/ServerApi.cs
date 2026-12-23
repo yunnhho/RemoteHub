@@ -56,17 +56,35 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        public static async Task DownloadAsync(AgentSettings settings, string deviceToken, string relativePath, Stream destination, CancellationToken ct)
+        public static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(30);
+
+        /// <exception cref="TimeoutException">not complete within <paramref name="timeout"/></exception>
+        public static async Task DownloadAsync(AgentSettings settings, string deviceToken, string relativePath, Stream destination,
+            TimeSpan timeout, CancellationToken ct)
         {
-            using (var http = CreateClient(settings, TimeSpan.FromMinutes(30)))
+            using (var http = CreateClient(settings, timeout))
             using (var req = new HttpRequestMessage(HttpMethod.Get, relativePath.TrimStart('/')))
             {
                 req.Headers.Authorization = new AuthenticationHeaderValue("Device", deviceToken);
                 using (var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {
                     if (!resp.IsSuccessStatusCode) throw new HttpRequestException("download failed: HTTP " + (int)resp.StatusCode);
-                    using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                        await src.CopyToAsync(destination, 81920, ct).ConfigureAwait(false);
+                    // HttpClient.Timeout ends with the headers. Cancelling the copy is not enough on .NET Framework: a body that stops
+                    // arriving is only given up when the response is closed.
+                    using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                    using (limit.Token.Register(resp.Dispose))
+                    {
+                        limit.CancelAfter(timeout);
+                        try
+                        {
+                            using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                                await src.CopyToAsync(destination, 81920, limit.Token).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+                        {
+                            throw new TimeoutException("download not complete after " + timeout, ex);
+                        }
+                    }
                 }
             }
         }
@@ -111,12 +129,15 @@ namespace RemoteHub.Agent.Service
 
         private readonly AgentPaths _paths;
         private readonly string _publicKeyXml;
+        private readonly TimeSpan _downloadTimeout;
         private int _busy;
 
-        public Updater(AgentPaths paths, string publicKeyXml = PublicKeyXml)
+        /// <param name="downloadTimeout">for the whole package; default <see cref="ServerApi.DownloadTimeout"/></param>
+        public Updater(AgentPaths paths, string publicKeyXml = PublicKeyXml, TimeSpan? downloadTimeout = null)
         {
             _paths = paths;
             _publicKeyXml = publicKeyXml;
+            _downloadTimeout = downloadTimeout ?? ServerApi.DownloadTimeout;
         }
 
         public static bool IsNewer(string offered, string current)
@@ -162,7 +183,7 @@ namespace RemoteHub.Agent.Service
                 Directory.CreateDirectory(dir, DataDir.LockedSecurity());
                 var msi = Path.Combine(dir, "RemoteHub.Agent-" + SafeName(u.Version) + ".msi");
                 using (var w = new FileStream(msi, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    await ServerApi.DownloadAsync(settings, deviceToken, u.DownloadPath, w, ct).ConfigureAwait(false);
+                    await ServerApi.DownloadAsync(settings, deviceToken, u.DownloadPath, w, _downloadTimeout, ct).ConfigureAwait(false);
                 held = new FileStream(msi, FileMode.Open, FileAccess.Read, FileShare.Read);
                 byte[] hash;
                 using (var sha = SHA256.Create()) hash = sha.ComputeHash(held);

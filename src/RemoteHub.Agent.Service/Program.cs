@@ -19,16 +19,17 @@ namespace RemoteHub.Agent.Service
         /// --console                  run in the foreground for debugging (Ctrl+C to stop)
         /// --watchdog                 run as the RemoteHubAgentWatchdog service (see <see cref="WatchdogService"/>)
         /// --secure-data-dir          MSI (deferred, SYSTEM): lock %ProgramData%\RemoteHub (see <see cref="DataDir"/>); exit 1 on failure
+        /// --secure-new-data-dir      same on a fresh install: a dir owned by somebody else or never locked is moved aside first
         /// --write-config url pin code proxy   MSI: write agent.json (empty url keeps existing; non-https url → exit 1)
         /// --verify-password "&lt;upgrading product code&gt;" "&lt;pw&gt;"   MSI uninstall CA: exit 0 if allowed (see <see cref="UninstallGuard"/>), else 1
         /// </summary>
         public static int Main(string[] args)
         {
             var paths = AgentPaths.Default;
-            if (args.Length > 0 && args[0] == "--secure-data-dir")
+            if (args.Length > 0 && (args[0] == "--secure-data-dir" || args[0] == "--secure-new-data-dir"))
             {
                 string error;
-                if (DataDir.EnsureSecure(paths.BaseDir, out error)) return 0;
+                if (args[0] == "--secure-data-dir" ? DataDir.EnsureSecure(paths.BaseDir, out error) : DataDir.EnsureSecureNew(paths.BaseDir, out error)) return 0;
                 Console.Error.WriteLine(error);
                 return 1;
             }

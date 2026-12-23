@@ -7,5 +7,9 @@ namespace RemoteHub.Console.Views;
 [ExcludeFromCodeCoverage]
 public partial class GroupWindow : Window
 {
-    public GroupWindow() => InitializeComponent();
+    public GroupWindow()
+    {
+        InitializeComponent();
+        ScreenFit.Limit(this);
+    }
 }

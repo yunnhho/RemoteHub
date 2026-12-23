@@ -11,9 +11,10 @@ public static class HealthEndpoint
 
     public static void Map(IEndpointRouteBuilder app) => app.MapGet("/health", CheckAsync).RequireRateLimiting(RateLimitPolicy);
 
-    private static async Task<IResult> CheckAsync(IDbContextFactory<AppDb> dbFactory, Backups backups, ILoggerFactory lf, CancellationToken ct)
+    private static async Task<IResult> CheckAsync(IDbContextFactory<AppDb> dbFactory, WriteProbe writeProbe, Backups backups, ILoggerFactory lf, CancellationToken ct)
     {
-        var database = await DatabaseAnswersAsync(dbFactory, lf, ct);
+        // The request itself writes nothing: anybody can call this.
+        var database = writeProbe.Healthy && await DatabaseAnswersAsync(dbFactory, lf, ct);
         var backup = backups.Healthy();
         return Results.Json(new { database = Text(database), backup = backups.Enabled ? Text(backup) : "off" },
             statusCode: database && backup ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);

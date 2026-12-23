@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace RemoteHub.Agent.Service
 {
@@ -178,6 +180,36 @@ namespace RemoteHub.Agent.Service
 
         [DllImport("sas.dll")]
         public static extern void SendSAS(bool asUser);
+
+        // ---- files (LinkGuard) ----
+        public const int ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5;
+        public const uint GENERIC_WRITE = 0x40000000, DELETE = 0x10000, FILE_READ_ATTRIBUTES = 0x80;
+        public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        public const uint VOLUME_NAME_NT = 0x2, FILE_NAME_OPENED = 0x8;
+        public const int FileDispositionInfo = 4;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BY_HANDLE_FILE_INFORMATION
+        {
+            public uint FileAttributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime, LastAccessTime, LastWriteTime;
+            public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileInformationByHandle(SafeFileHandle file, out BY_HANDLE_FILE_INFORMATION info);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileTime(SafeFileHandle file, out long created, out long accessed, out long written);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, [MarshalAs(UnmanagedType.U1)] ref bool info, uint size);
 
         // ---- service security ----
         public const uint DACL_SECURITY_INFORMATION = 0x4;

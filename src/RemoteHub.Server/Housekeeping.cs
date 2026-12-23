@@ -7,14 +7,15 @@ using RemoteHub.Server.Security;
 namespace RemoteHub.Server;
 
 /// <summary>
-/// Periodic work in two independent loops, so slow DB work never delays timeouts:
+/// Periodic work in independent loops, so slow DB work never delays timeouts or the write test:
 /// fast (every 5 s, in memory) = presence timeouts, relay pairing/idle timeouts, token sweeps;
-/// slow (every minute) = last_seen flush + metrics log, audit retention purge (daily).
+/// slow (every minute) = last_seen flush + metrics log, audit retention purge (daily);
+/// write test (at start and every minute) = <see cref="WriteProbe"/>.
 /// </summary>
 public sealed class Housekeeping(
     Presence presence, Notifier notifier, SessionManager sessions, ConsoleRegistry consoles, AdminTokenStore tokens,
     ThumbnailBroker thumbnails, UserKicker kicker, IDbContextFactory<AppDb> dbFactory,
-    Audit audit, FileJobs fileJobs, TimeProvider clock, IConfiguration config, ILogger<Housekeeping> log) : BackgroundService
+    Audit audit, FileJobs fileJobs, WriteProbe writeProbe, TimeProvider clock, IConfiguration config, ILogger<Housekeeping> log) : BackgroundService
 {
     private static readonly TimeSpan FastTick = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan SlowTick = TimeSpan.FromMinutes(1);
@@ -23,6 +24,8 @@ public sealed class Housekeeping(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.WhenAll(
+            writeProbe.RunAsync(stoppingToken),
+            LoopAsync(SlowTick, _ => writeProbe.RunAsync(stoppingToken), "write test", stoppingToken),
             LoopAsync(FastTick, _ => FastSweepAsync(), "fast", stoppingToken),
             LoopAsync(SlowTick, async tick =>
             {
@@ -35,7 +38,7 @@ public sealed class Housekeeping(
 
     private async Task LoopAsync(TimeSpan period, Func<long, Task> work, string name, CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(period);
+        using var timer = new PeriodicTimer(period, clock);
         var tick = 0L;
         try
         {

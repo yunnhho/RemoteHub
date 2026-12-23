@@ -14,6 +14,8 @@ internal sealed class FakeFileAgent
     public readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> Partials;
     /// <summary>Awaited before an upload or download is answered.</summary>
     public Func<Task> Hold = () => Task.CompletedTask;
+    /// <summary>Awaited before a folder list is answered.</summary>
+    public Func<Task> HoldList = () => Task.CompletedTask;
     public Action<int>? OnUploaded; // number of files uploaded through this agent
     private int _uploaded;
     private readonly List<string> _begins = new();
@@ -22,7 +24,14 @@ internal sealed class FakeFileAgent
     public readonly List<FileOp> Zips = new();
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
+    public readonly List<string> ListSkipped = new();
+    /// <summary>The folders asked for, in order.</summary>
+    public readonly List<string> Listed = new();
+    public bool CloseOnDelete;
+    public Func<Task> OnDelete = () => Task.CompletedTask;
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
+    /// <summary>Downloads answer with empty chunks, like an agent up to 1.0.9 whose file was emptied meanwhile.</summary>
+    public bool EmptyChunks;
     public bool CorruptHash, FailDownloadInfo, BadAckOffset, FailComplete;
     public int ChunksReceived;
     public int DownloadBegins, UploadBegins;
@@ -111,9 +120,9 @@ internal sealed class FakeFileAgent
                         }
                         await Conn.SendAsync(MsgType.FileDownloadInfo, new FileDownloadInfo
                         { TransferId = d.TransferId, RemotePath = d.RemotePath, Size = (ulong)data.Length, Sha256Hex = CorruptHash ? "bad" : Hex(data) }, ct);
-                        for (long off = (long)d.Offset; off < data.Length; off += ProtocolInfo.FileChunkSize)
+                        for (long off = (long)d.Offset; off < data.Length; off += EmptyChunks ? 0 : ProtocolInfo.FileChunkSize)
                         {
-                            int n = (int)Math.Min(ProtocolInfo.FileChunkSize, data.Length - off);
+                            int n = EmptyChunks ? 0 : (int)Math.Min(ProtocolInfo.FileChunkSize, data.Length - off);
                             await Conn.SendAsync(MsgType.FileChunk, new FileChunk { TransferId = d.TransferId, Offset = (ulong)off, Data = ByteString.CopyFrom(data, (int)off, n) }, ct);
                             var reply = await Conn.ReceiveAsync(ct); // ack (stop-and-wait)
                             if (reply?.Type != MsgType.FileChunkAck) { pending = reply; break; } // e.g. FileError cancelling this download
@@ -121,9 +130,12 @@ internal sealed class FakeFileAgent
                         break;
                     case MsgType.FileListRequest:
                         var l = env.Unpack(FileListRequest.Parser);
+                        await HoldList().WaitAsync(ct);
+                        lock (Listed) Listed.Add(l.Path);
                         var resp = new FileListResponse { RequestId = l.RequestId, Path = l.Path };
                         if (l.Path == "C:\\denied") resp.Error = new Error { Code = "forbidden" };
                         else resp.Entries.AddRange(ListEntries);
+                        if (l.Recursive) resp.Skipped.AddRange(ListSkipped);
                         await Conn.SendAsync(MsgType.FileListResponse, resp, ct);
                         break;
                     case MsgType.FileOp:
@@ -131,6 +143,8 @@ internal sealed class FakeFileAgent
                         bool ok = o.Path != "C:\\bad";
                         if (o.Kind == FileOpKind.Zip) { Zips.Add(o); await Hold().WaitAsync(ct); }
                         if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
+                        if (o.Kind == FileOpKind.Delete && CloseOnDelete) { await Conn.CloseAsync(ct); return; }
+                        if (o.Kind == FileOpKind.Delete) await OnDelete();
                         if (o.Kind == FileOpKind.Delete && ok) Deleted.Add(o.Path);
                         await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);
                         break;

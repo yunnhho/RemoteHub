@@ -15,6 +15,7 @@ $taskName = 'RemoteHub Server Monitor'
 $source = 'RemoteHubMonitor'
 $installDir = Join-Path $env:ProgramFiles 'RemoteHub Monitor'
 $checkEvery = 60            # seconds
+$startupCheck = 5           # seconds
 $failuresBeforeAlert = 3    # a restart of the server is no alarm
 $repeatAlert = [TimeSpan]::FromHours(1)
 $eventProblem, $eventRecovered = 1, 2
@@ -53,7 +54,7 @@ if ($Install) {
     $script = Join-Path $installDir 'monitor-server.ps1'
     Copy-Item -LiteralPath $PSCommandPath -Destination $script -Force
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $arguments = "`"$(Join-Path $PSHOME 'powershell.exe')`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -ServerUrl $ServerUrl"
+    $arguments = "`"$(Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -ServerUrl $ServerUrl"
     if ($pins) { $arguments += " -CertPin $($pins -join ',')" }
     # conhost: Windows 11 would otherwise put the hidden window into a Terminal on the taskbar, where it can be closed.
     $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\conhost.exe') -Argument $arguments
@@ -63,6 +64,11 @@ if ($Install) {
     Stop-Monitor
     Register-ScheduledTask $taskName -Action $action -Trigger $triggers -Settings $options -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive) -Force | Out-Null
     Start-ScheduledTask $taskName
+    # conhost ends with exit code 0 even when what it should run does not exist, so only the state tells.
+    Start-Sleep $startupCheck
+    if ((Get-ScheduledTask $taskName).State -ne 'Running') {
+        throw "감시 작업이 바로 끝났습니다. 서버를 감시하고 있지 않습니다. 작업 스케줄러에서 '$taskName'을 확인하세요."
+    }
     Write-Host "감시를 시작했습니다: $ServerUrl ($user 로그인 중에만 동작)"
     return
 }

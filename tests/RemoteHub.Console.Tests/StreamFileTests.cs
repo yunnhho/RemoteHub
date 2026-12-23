@@ -4,6 +4,7 @@ using RemoteHub.Console.Logic;
 using RemoteHub.Console.Services;
 using RemoteHub.Protocol;
 using RemoteHub.Protocol.Transport;
+using RemoteHub.Tests;
 
 namespace RemoteHub.Console.Tests;
 
@@ -237,6 +238,47 @@ public class FileTransferTests : IDisposable
         var (s, agent, cts) = NewSession();
         agent.Partials[@"C:\p"] = new byte[50];
         await Assert.ThrowsAsync<FileTransferException>(() => s.UploadAsync(WriteLocal("p.bin", Data(10)), @"C:\p", true, null, cts.Token));
+    }
+
+    /// <summary>FileInfo.Length of a file symlink is 0: the agent got an empty file with the hash of the content and refused it every time.</summary>
+    [FileLinkFact]
+    public async Task Upload_FileLink_SendsTheContentOfItsTarget()
+    {
+        using var link = FileLink.Get();
+        var (s, agent, cts) = NewSession();
+        await s.UploadAsync(link.Path, @"C:\link", true, null, cts.Token);
+        agent.Files[@"C:\link"].SequenceEqual(File.ReadAllBytes(link.Path)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Upload_SourceShrinksMeanwhile_FailsAtOnce()
+    {
+        var (s, agent, cts) = NewSession();
+        var path = WriteLocal("shrink.log", Data(ProtocolInfo.FileChunkSize + 500));
+        var ex = await Assert.ThrowsAsync<FileTransferException>(() => s.UploadAsync(path, @"C:\s", true, null, cts.Token,
+            onAccepted: () => File.WriteAllBytes(path, Data(10))));
+        ex.Message.Should().Contain("전송 중 파일이 바뀌었습니다");
+        agent.ChunksReceived.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Upload_SourceGrowsMeanwhile_SendsWhatWasThereAtTheStart()
+    {
+        var (s, agent, cts) = NewSession();
+        var data = Data(500);
+        var path = WriteLocal("grow.log", data);
+        await s.UploadAsync(path, @"C:\g", true, null, cts.Token, onAccepted: () => File.AppendAllText(path, "one more line"));
+        agent.Files[@"C:\g"].Should().Equal(data);
+    }
+
+    [Fact]
+    public async Task Download_EmptyChunk_FailsAtOnce()
+    {
+        var (s, agent, cts) = NewSession();
+        agent.Files[@"C:\x"] = Data(100);
+        agent.EmptyChunks = true;
+        var ex = await Assert.ThrowsAsync<FileTransferException>(() => s.DownloadAsync(@"C:\x", Path.Combine(_dir, "x"), null, cts.Token));
+        ex.Message.Should().Contain("전송 중 파일이 바뀌었습니다");
     }
 
     [Fact]

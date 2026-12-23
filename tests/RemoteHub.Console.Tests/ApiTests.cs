@@ -11,8 +11,12 @@ public sealed class FakeHandler : HttpMessageHandler
     public List<string> Bodies { get; } = new();
     public Func<HttpRequestMessage, HttpResponseMessage> Respond { get; set; } = _ => new HttpResponseMessage(HttpStatusCode.OK);
 
+    /// <summary>Awaited before an answer.</summary>
+    public Task Hold = Task.CompletedTask;
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        await Hold;
         Requests.Add(request);
         Bodies.Add(request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct));
         return Respond(request);
@@ -60,6 +64,19 @@ public class SettingsTests
     [Fact]
     public void Validate_AcceptsColonSeparatedPin() =>
         new ConsoleSettings { ServerUrl = "https://x", CertPin = string.Join(":", Enumerable.Repeat("AB", 32)) }.Validate().Should().BeNull();
+
+    [Fact]
+    public void Pins_MayBeAList_SoTheNextCertificateCanBeAddedBeforeItGoesLive()
+    {
+        string a = new('A', 64), b = new('B', 64);
+        ConsoleSettings With(string pin) => new() { ServerUrl = "https://x", CertPin = pin };
+
+        With($"{a}, {b.ToLowerInvariant()};").Validate().Should().BeNull();
+        With($"{a}, {b.ToLowerInvariant()};").NormalizedPin.Should().Be($"{a},{b}");
+        With($"{a},{b[1..]}").Validate().Should().NotBeNull("one of them is wrong");
+        With($"{a}{b}").Validate().Should().NotBeNull();
+        With(" , ").NormalizedPin.Should().BeEmpty();
+    }
 
     [Fact]
     public void WebSocketUri_MapsSchemeHostPortAndQuery()
@@ -141,6 +158,25 @@ public class ApiClientTests
         var ex = await Assert.ThrowsAsync<ApiException>(() => c.SendAsync(HttpMethod.Post, "api/admin/users", new { }));
         ex.Message.Should().Be("비밀번호가 너무 짧습니다");
         ex.Code.Should().Be("weak_password");
+    }
+
+    /// <summary>The server repeats the code as the message when it has no text of its own.</summary>
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, "name_taken", "name_taken", "이미 사용 중인 이름")]
+    [InlineData(HttpStatusCode.Conflict, "login_taken", "login_taken", "이미 사용 중인 아이디")]
+    [InlineData(HttpStatusCode.BadRequest, "invalid_login", "invalid_login", "영문")]
+    [InlineData(HttpStatusCode.Conflict, "version_exists", "version_exists", "이미 업로드한 버전")]
+    [InlineData(HttpStatusCode.BadRequest, "some_new_code", "some_new_code", "올바르지 않습니다")]
+    [InlineData(HttpStatusCode.Conflict, "some_new_code", "some_new_code", "충돌")]
+    [InlineData(HttpStatusCode.Conflict, "name_taken", "이미 등록된 장비 이름입니다.", "이미 등록된 장비 이름입니다.")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "audit_unavailable", "감사 기록을 남길 수 없어 변경하지 않았습니다.", "감사 기록을 남길 수 없어 변경하지 않았습니다.")]
+    public async Task ErrorCodes_AreExplainedInKorean(HttpStatusCode status, string code, string message, string contains)
+    {
+        var (c, h) = Make();
+        h.Respond = _ => FakeHandler.Json(System.Text.Json.JsonSerializer.Serialize(new { error = code, message }), status);
+        var ex = await Assert.ThrowsAsync<ApiException>(() => c.GetTreeAsync());
+        ex.Message.Should().Contain(contains).And.NotContain(code);
+        ex.Code.Should().Be(code);
     }
 
     [Fact]

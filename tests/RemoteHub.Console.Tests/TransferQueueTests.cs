@@ -29,7 +29,7 @@ public sealed class TransferQueueTests : IDisposable
         try { Directory.Delete(_local, true); } catch (IOException) { }
     }
 
-    private static void RunUi(Func<Task> body)
+    internal static void RunUi(Func<Task> body)
     {
         Exception? error = null;
         var thread = new Thread(() =>
@@ -86,6 +86,215 @@ public sealed class TransferQueueTests : IDisposable
             await Task.Delay(10);
         }
     }
+
+    /// <summary>Opens its sessions like the real window: every session request goes to <see cref="Harness.Server"/>.</summary>
+    private async Task<(FileTransferViewModel Vm, List<MemoryTransport> Relays)> MakeRealAsync(Harness h)
+    {
+        await h.StartAsync();
+        var ui = Dispatcher.CurrentDispatcher;
+        h.Session.Post = a => ui.BeginInvoke(a);
+        var relays = new List<MemoryTransport>();
+        h.Session.RelayOpener = (id, channel, _) =>
+        {
+            var (c, a) = MemoryTransport.CreatePair();
+            var agent = new FakeFileAgent(a, _agents.FirstOrDefault()) { Hold = () => _hold.Task };
+            agent.Start(_cts.Token);
+            _agents.Add(agent);
+            relays.Add(c);
+            return Task.FromResult(new EnvelopeConnection(c, channel, id));
+        };
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs) { LocalPath = _local, RemoteDir = @"C:\d" };
+        vm.Finished += _notices.Add;
+        return (vm, relays);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _ids = new();
+
+    /// <summary>Session ids by the order they were opened in.</summary>
+    private void NumberSessions(Harness h) => h.Server.OnSession = r =>
+    {
+        var id = "S" + (_ids.Count + 1);
+        _ids.Enqueue(id);
+        return new SessionResponse { RequestId = r.RequestId, Ok = true, SessionId = id };
+    };
+
+    private static Task PushTakenOverAsync(Harness h, string id) =>
+        h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = id, Reason = "taken_over" });
+
+    /// <summary>The server ends every session of the user on this PC.</summary>
+    private async Task CloseSessionsAsync(List<MemoryTransport> relays, string? reason)
+    {
+        foreach (var r in relays) r.CloseReason = reason;
+        foreach (var a in _agents.ToList()) await a.Conn.CloseAsync(default);
+    }
+
+    [Fact]
+    public void Takeover_CancelsEverything_OpensNoSession_AndSaysWhy() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var (vm, relays) = await MakeRealAsync(h);
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2"), Local("3"), Local("4"), Local("5") });
+        await Until(() => _agents.Count == 3 && _agents.All(a => a.UploadBegins == 1));
+
+        await CloseSessionsAsync(relays, "taken_over");
+        await all;
+        await Task.Delay(1500); // a dropped transfer would be back after 1 s
+
+        h.Server.Count(MsgType.SessionRequest).Should().Be(3, "neither a retry, nor a waiting file, nor the list opens a session");
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Cancelled && t.Status.Contains("다른 관리자"));
+        vm.IsTransferring.Should().BeFalse();
+        vm.StatusText.Should().Contain("다른 관리자");
+        _notices.Should().ContainSingle();
+        (_notices[0].Title, _notices[0].Failed).Should().Be(("업로드 중단", true));
+        _notices[0].Message.Should().Contain("다른 관리자").And.Contain("취소 5개").And.Contain("재개");
+
+        _hold.SetResult();
+        await vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done, "the user can go on on purpose");
+        vm.StatusText.Should().BeEmpty();
+    });
+
+    /// <summary>The relay to a busy socket breaks before its close reason is out; the control connection says it a little later.</summary>
+    [Theory]
+    [InlineData(false, 0)]     // the control message alone
+    [InlineData(false, 1500)]  // after the 1 s retry: a replacement session is already copying
+    [InlineData(true, 0)]      // both
+    public void Takeover_ToldOnTheControlConnection_StopsEverythingOnce(bool closeReason, int delayMs) => RunUi(async () =>
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, relays) = await MakeRealAsync(h);
+        var texts = new List<string>();
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.StatusText) && vm.StatusText.Contains("다른 관리자")) texts.Add(vm.StatusText); };
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2"), Local("3"), Local("4") });
+        await Until(() => _agents.Count == 3 && _agents.All(a => a.UploadBegins == 1));
+
+        await CloseSessionsAsync(relays, closeReason ? "taken_over" : null);
+        await Task.Delay(delayMs);
+        var opened = _ids.Count;
+        opened.Should().Be(delayMs == 0 ? 3 : 6);
+        foreach (var id in new[] { "S1", "S2", "S3" }) await PushTakenOverAsync(h, id);
+        await all;
+        await Task.Delay(1500);
+
+        _ids.Should().HaveCount(opened, "nothing opens a session any more");
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Cancelled && t.Status.Contains("다른 관리자"));
+        _notices.Should().ContainSingle().Which.Title.Should().Be("업로드 중단");
+        texts.Should().ContainSingle();
+
+        _hold.SetResult();
+        var resumed = vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+        await PushTakenOverAsync(h, "S1"); // the last word about the old sessions
+        await resumed;
+        await Until(() => _agents.Take(opened).All(a => a.Loop.IsCompleted)); // the replacement sessions were closed too
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done, "the user can go on on purpose");
+    });
+
+    /// <summary>Stopping an item can end its group at once, before the takeover has stopped the rest: the list is not reloaded then either.</summary>
+    [Fact]
+    public async Task Takeover_AGroupThatEndsWhileBeingStopped_DoesNotReloadTheList()
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, _) = await MakeRealAsync(h);
+        h.Session.Post = a => a(); // no UI thread: whatever waited for the cancellation goes on inside it
+        await vm.RefreshRemoteAsync();
+        var server = new TaskCompletionSource();
+        h.Http.Hold = server.Task; // the upload waits for the server to note it down
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        await Task.Delay(100);
+        await PushTakenOverAsync(h, "S1");
+        await all;
+        server.SetResult();
+        _agents[0].Listed.Should().ContainSingle();
+        _ids.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public void TakeoverOfAnotherWindowsSession_OrAnotherReason_StopsNothing() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, relays) = await MakeRealAsync(h);
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2") });
+        await Until(() => _agents.Count == 2 && _agents.All(a => a.UploadBegins == 1));
+        await PushTakenOverAsync(h, "OTHER");
+        await CloseSessionsAsync(relays, null);
+        await h.Server.PushAsync(MsgType.SessionEnd, new SessionEnd { SessionId = "S1", Reason = "agent_disconnected" });
+        await Task.Delay(200);
+        _hold.SetResult();
+        await all;
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done);
+        vm.StatusText.Should().BeEmpty();
+    });
+
+    /// <summary>A delete going on after the takeover would be worse than a copy.</summary>
+    [Theory]
+    [InlineData(true)]   // the relay broke while deleting: it would be tried again
+    [InlineData(false)]  // between two items
+    public void Takeover_ToldOnTheControlConnection_StopsDeletingTheRest(bool breaks) => RunUi(async () =>
+    {
+        using var h = new Harness();
+        NumberSessions(h);
+        var (vm, _) = await MakeRealAsync(h);
+        _hold.SetResult();
+        await vm.RefreshRemoteAsync();
+        _agents[0].CloseOnDelete = breaks;
+        if (!breaks) _agents[0].OnDelete = async () => { await PushTakenOverAsync(h, "S1"); await Task.Delay(300); };
+        var delete = vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a", FullPath = @"C:\d\a" }, new() { Name = "b", FullPath = @"C:\d\b" } });
+        if (breaks)
+        {
+            await Until(() => _agents[0].Loop.IsCompleted);
+            await PushTakenOverAsync(h, "S1");
+        }
+        await delete;
+        await Task.Delay(1200);
+        _ids.Should().HaveCount(1);
+        _agents[0].Deleted.Should().NotContain(@"C:\d\b");
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("다른 관리자");
+        vm.StatusText.Should().Contain("다른 관리자");
+    });
+
+    /// <summary>A connection that breaks while sending is a dropped session as well, not a local disk error.</summary>
+    [Fact]
+    public void DropWhileSending_IsRetried() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        _hold.SetResult();
+        var (vm, relays) = await MakeRealAsync(h);
+        await vm.RefreshRemoteAsync();
+        await relays[0].CloseAsync(default); // the next send throws an IOException
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        vm.Transfers.Single().Phase.Should().Be(TransferPhase.Done);
+    });
+
+    [Fact]
+    public void SessionsClosedWithoutAReason_AreReplaced() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var (vm, relays) = await MakeRealAsync(h);
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2") });
+        await Until(() => _agents.Count == 2 && _agents.All(a => a.UploadBegins == 1));
+        await CloseSessionsAsync(relays, "");
+        _hold.SetResult();
+        await all;
+        h.Server.Count(MsgType.SessionRequest).Should().BeGreaterThan(2);
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done);
+    });
+
+    [Fact]
+    public void Takeover_StopsDeletingTheRest() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var (vm, relays) = await MakeRealAsync(h);
+        _hold.SetResult();
+        await vm.RefreshRemoteAsync();
+        relays[0].CloseReason = "taken_over";
+        _agents[0].CloseOnDelete = true;
+        await vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a", FullPath = @"C:\d\a" }, new() { Name = "b", FullPath = @"C:\d\b" } });
+        h.Server.Count(MsgType.SessionRequest).Should().Be(1);
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("다른 관리자");
+    });
 
     [Fact]
     public void ThreeRun_TheRestWait_AWaitingOneCanBeCancelledAndResumed() => RunUi(async () =>
@@ -148,6 +357,41 @@ public sealed class TransferQueueTests : IDisposable
         _agents[0].Files.Should().HaveCount(3);
         h.Dialogs.Conflicts.Should().BeEmpty("the first file is this transfer's own");
         _agents.Sum(a => a.BeginsOf(@"C:\d\proj\a")).Should().Be(1);
+    });
+
+    [Fact]
+    public void DownloadedFolder_TellsHowManyFoldersAreMissing() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        await vm.RefreshRemoteAsync(); // creates the agent
+        _hold.SetResult();
+        _agents[0].Files[@"C:\d\proj\a"] = [1];
+        _agents[0].ListEntries.Add(new FileEntry { Name = "a", FullPath = @"C:\d\proj\a", Size = 1 });
+        var proj = new List<FileItem> { new() { Name = "proj", FullPath = @"C:\d\proj", IsDirectory = true } };
+
+        await vm.DownloadCommand.ExecuteAsync(proj.ToList()); // an older agent sends no skipped folders
+        vm.Transfers.Last().Status.Should().Be("완료");
+
+        _agents[0].ListSkipped.AddRange([@"C:\d\proj\locked", @"C:\d\proj\link"]);
+        Directory.Delete(Path.Combine(_local, "proj"), true);
+        await vm.DownloadCommand.ExecuteAsync(proj.ToList());
+        vm.Transfers.Last().Status.Should().Be("완료 (읽지 못한 폴더 2개 제외)");
+        _notices.Last().Message.Should().Be("proj\n완료 (읽지 못한 폴더 2개 제외)");
+
+        h.Dialogs.ConflictAnswers.Enqueue((ConflictChoice.Skip, true));
+        await vm.DownloadCommand.ExecuteAsync(proj.ToList());
+        vm.Transfers.Last().Status.Should().Be("완료 (이미 있는 파일 1개 건너뜀, 읽지 못한 폴더 2개 제외)");
+    });
+
+    [Fact]
+    public void UploadedFolder_IsListedOffTheUiThread() => RunUi(async () =>
+    {
+        using var svc = new FileTransferService(_ => throw new InvalidOperationException("nothing to send"));
+        var upload = svc.UploadFolderAsync(Path.Combine(_local, "gone"), @"C:\d", null, null, _cts.Token);
+        // Listed on this thread, the missing folder would have failed the call already; otherwise the result needs this thread again.
+        upload.IsCompleted.Should().BeFalse();
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => upload);
     });
 
     private static List<(string Path, string Body)> Jobs(Harness h) =>
@@ -225,6 +469,71 @@ public sealed class TransferQueueTests : IDisposable
         _notices.Single().Title.Should().Be("업로드 일부 실패");
         _notices.Single().Failed.Should().BeTrue();
         _notices.Single().Message.Should().StartWith("성공 1개, 실패 1개\n\ngone - 실패: ");
+    });
+
+    /// <summary>Windows standing in for the file window and the main one, watched like App does.</summary>
+    [Fact]
+    public void ClosingAWindow_WhileTransferring_AsksFirst() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var vm = Make(h);
+        var guard = new TransferCloseGuard(h.Dialogs);
+        static T Hidden<T>(T w) where T : Window
+        {
+            (w.ShowInTaskbar, w.ShowActivated, w.WindowStartupLocation, w.Left, w.Top) = (false, false, WindowStartupLocation.Manual, -5000, -5000);
+            return w;
+        }
+        var files = Hidden(new Window { Width = 1, Height = 1 });
+        files.Closed += (_, _) => vm.Dispose();
+        var main = Hidden(new Window { Width = 1, Height = 1 });
+        var open = new List<Window> { files, main };
+        foreach (var w in open.ToList()) w.Closed += (_, _) => open.Remove(w);
+        guard.Watch(files, () => vm.IsTransferring, "파일 전송 창을 닫으시겠습니까?");
+        guard.Watch(main, () => vm.IsTransferring, "프로그램을 닫으시겠습니까?");
+        files.Show();
+        main.Show();
+        async Task Close(Window w)
+        {
+            w.Close();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+
+        var upload = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1") });
+        await Harness.WaitUntil(() => vm.ActiveTransfers.Count == 1);
+        h.Dialogs.ConfirmResult = false;
+        await Close(files);
+        await Close(main);
+        open.Should().HaveCount(2);
+        h.Dialogs.Confirms.Should().HaveCount(2).And.OnlyContain(m => m.Contains("중단"));
+        h.Dialogs.DefaultNo.Should().HaveCount(2);
+        upload.IsCompleted.Should().BeFalse("the transfer goes on");
+
+        h.Dialogs.ConfirmResult = true;
+        await Close(files);
+        open.Should().Equal(main);
+        await upload.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.Transfers.Single().Status.Should().Be("취소됨");
+
+        h.Dialogs.Confirms.Clear();
+        await Close(main);
+        open.Should().BeEmpty();
+        h.Dialogs.Confirms.Should().BeEmpty("nothing is being transferred");
+    });
+
+    [Fact]
+    public void ClosingAWindow_ByLogoutOrExpiry_IsNotHeldUp() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var guard = new TransferCloseGuard(h.Dialogs);
+        var window = new Window { Width = 1, Height = 1, ShowInTaskbar = false, ShowActivated = false };
+        var closed = 0;
+        window.Closed += (_, _) => closed++;
+        guard.Watch(window, () => true, "?");
+        window.Show();
+        guard.Off = true;
+        window.Close();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        (closed, h.Dialogs.Confirms.Count).Should().Be((1, 0));
     });
 
     [Fact]

@@ -90,6 +90,10 @@ public class LocalTimeTests
             .Equal(("그룹 없음, Beta", System.Windows.Visibility.Visible), ("전체", System.Windows.Visibility.Collapsed));
         targets[0].Command.Should().BeSameAs(vm.ChangeTargetCommand);
         targets[0].CommandParameter.Should().BeSameAs(vm.Releases[0]);
+        var stops = Visuals(root).OfType<DataGrid>().SelectMany(Visuals).OfType<Button>().Where(b => b.Name == "Stop").ToList();
+        stops.Select(b => b.Visibility).Should().Equal(System.Windows.Visibility.Collapsed, System.Windows.Visibility.Visible);
+        stops[1].Command.Should().BeSameAs(vm.StopReleaseCommand);
+        stops[1].CommandParameter.Should().BeSameAs(vm.Releases[1]);
         var dialog = (System.Windows.FrameworkElement)new ReleaseTargetDialog(vm.GroupChoices.ToList(), vm.Releases[0].Target).Content;
         dialog.Measure(new System.Windows.Size(440, 500));
         dialog.Arrange(new System.Windows.Rect(0, 0, 440, dialog.DesiredSize.Height));
@@ -112,7 +116,7 @@ public class LocalTimeTests
         png.Save(file);
     }
 
-    private static IEnumerable<System.Windows.DependencyObject> Visuals(System.Windows.DependencyObject root)
+    internal static IEnumerable<System.Windows.DependencyObject> Visuals(System.Windows.DependencyObject root)
     {
         for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
         {
@@ -132,7 +136,7 @@ public class LocalTimeTests
         return cell.Text;
     }
 
-    private static IEnumerable<object> Descendants(System.Windows.DependencyObject root)
+    internal static IEnumerable<object> Descendants(System.Windows.DependencyObject root)
     {
         foreach (var child in System.Windows.LogicalTreeHelper.GetChildren(root))
         {
@@ -143,7 +147,7 @@ public class LocalTimeTests
     }
 
     /// <summary>WPF windows need an STA thread.</summary>
-    private static void RunSta(Action test)
+    internal static void RunSta(Action test)
     {
         Exception? error = null;
         var thread = new Thread(() => { try { test(); } catch (Exception ex) { error = ex; } });

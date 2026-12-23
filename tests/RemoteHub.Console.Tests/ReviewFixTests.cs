@@ -305,6 +305,7 @@ public class ControlConnectionSendFailureTests
 {
     private sealed class DeadSendTransport : IMessageTransport
     {
+        public string? CloseReason { get; set; }
         public Task SendAsync(byte[] message, CancellationToken ct) => throw new ObjectDisposedException("ws");
         public async Task<byte[]> ReceiveAsync(CancellationToken ct) { await Task.Delay(Timeout.Infinite, ct); return null!; }
         public Task CloseAsync(CancellationToken ct) => Task.CompletedTask;

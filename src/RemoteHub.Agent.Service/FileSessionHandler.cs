@@ -38,10 +38,18 @@ namespace RemoteHub.Agent.Service
         }
     }
 
+    /// <summary>A file being sent became shorter than it was at the start; the message is shown to the user.</summary>
+    public sealed class FileChangedException : IOException
+    {
+        public FileChangedException() : base("전송 중 파일이 바뀌었습니다. 다시 시도하세요.") { }
+    }
+
     /// <summary>
     /// Agent side of the FILE protocol (DESIGN "파일"). One instance per FILE session; messages handled one at a time.
     /// Upload: Begin → Ready{resume} → Chunk/Ack (stop-and-wait) → SHA-256 verify → rename .rhpart → Complete.
     /// Download: Begin{offset} → Info{size,sha} → Chunk, next chunk on each Ack → Console sends Complete.
+    /// Whatever writes or deletes goes through <see cref="LinkGuard"/>. File deletes and chunk writes check the handle they use. A short gap
+    /// remains between the check and the create of a folder, of a zip or of an empty file, the move or replace, and the delete of a folder.
     /// </summary>
     public sealed class FileSessionHandler
     {
@@ -127,18 +135,20 @@ namespace RemoteHub.Agent.Service
                 {
                     var dir = PathGuard.Normalize(req.Path);
                     if (!Directory.Exists(dir)) throw new DirectoryNotFoundException("not found: " + dir);
-                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries);
+                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries, resp.Skipped);
                 }
                 if (resp.CalculateSize() > ProtocolInfo.MaxMessageSize - 1024)
                 {
                     // ponytail: one message per listing; paging would need a proto change.
                     resp.Entries.Clear();
+                    resp.Skipped.Clear();
                     resp.Error = new Error { Code = "too_large", Message = "목록이 너무 큽니다. 하위 폴더를 나눠 요청하세요." };
                 }
             }
             catch (Exception ex) when (IsFileError(ex))
             {
                 resp.Entries.Clear();
+                resp.Skipped.Clear();
                 resp.Error = ToError(ex);
             }
             await SendAsync(MsgType.FileListResponse, resp, ct).ConfigureAwait(false);
@@ -153,7 +163,8 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries)
+        /// <param name="skipped">recursive only: folders listed without (all of) their content</param>
+        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries, ICollection<string> skipped)
         {
             foreach (var info in dir.EnumerateFileSystemInfos())
             {
@@ -166,11 +177,11 @@ namespace RemoteHub.Agent.Service
                     Size = isDir ? 0 : (ulong)((FileInfo)info).Length,
                     ModifiedUnixMs = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
                 });
+                if (!recursive || !isDir) continue;
                 // Reparse points (junctions) are listed but not followed to avoid cycles.
-                if (!recursive || !isDir || (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                try { AddDirectory((DirectoryInfo)info, true, entries); }
-                catch (UnauthorizedAccessException) { }
-                catch (IOException) { }
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0) { skipped.Add(info.FullName); continue; }
+                try { AddDirectory((DirectoryInfo)info, true, entries, skipped); }
+                catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { skipped.Add(info.FullName); }
             }
         }
 
@@ -182,6 +193,7 @@ namespace RemoteHub.Agent.Service
             try
             {
                 var path = PathGuard.Normalize(req.RemotePath);
+                LinkGuard.CheckFolder(path);
                 if (Directory.Exists(path)) throw new IOException("a directory exists at " + path);
                 if (File.Exists(path) && !req.Overwrite) { ready.Error = new Error { Code = "exists", Message = "파일이 이미 있습니다: " + path }; }
                 else
@@ -191,7 +203,7 @@ namespace RemoteHub.Agent.Service
                     var expected = req.Sha256Hex ?? "";
                     ulong have = File.Exists(part) ? (ulong)new FileInfo(part).Length : 0;
                     // A part of another file at this path (e.g. an older installer version) would only fail the final hash check.
-                    if (File.Exists(part) && (have > req.Size || !PartBelongsTo(path, expected))) { File.Delete(part); have = 0; }
+                    if (File.Exists(part) && (have > req.Size || !PartBelongsTo(path, expected))) { LinkGuard.DeleteFile(part); have = 0; }
                     var needed = req.Size - have;
                     var free = _freeBytes(path);
                     if (needed > 0 && (ulong)Math.Max(free, 0) < needed)
@@ -204,7 +216,12 @@ namespace RemoteHub.Agent.Service
                     }
                     else
                     {
-                        File.WriteAllText(path + PartShaSuffix, expected);
+                        using (var record = LinkGuard.Open(path + PartShaSuffix, FileMode.OpenOrCreate))
+                        {
+                            record.SetLength(0);
+                            var bytes = System.Text.Encoding.UTF8.GetBytes(expected);
+                            record.Write(bytes, 0, bytes.Length);
+                        }
                         if (_parts != null) _parts.Add(path);
                         _uploads[req.TransferId] = new Upload { Path = path, Size = req.Size, Sha = req.Sha256Hex ?? "" };
                         ready.ResumeOffset = have;
@@ -240,7 +257,7 @@ namespace RemoteHub.Agent.Service
             try
             {
                 var part = up.Path + PartSuffix;
-                using (var fs = new FileStream(part, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                using (var fs = LinkGuard.Open(part, FileMode.OpenOrCreate))
                 {
                     if ((ulong)fs.Length != chunk.Offset || chunk.Offset + (ulong)chunk.Data.Length > up.Size)
                     {
@@ -269,27 +286,58 @@ namespace RemoteHub.Agent.Service
             var done = new FileComplete { TransferId = transferId };
             try
             {
-                if (!File.Exists(part)) using (File.Create(part)) { }
+                LinkGuard.CheckFolder(part);
+                if (up.Size == 0 && !File.Exists(part)) using (LinkGuard.Open(part, FileMode.OpenOrCreate)) { }
                 done.Sha256Hex = Sha256File(part);
                 if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
                 {
-                    File.Delete(part);
-                    File.Delete(up.Path + PartShaSuffix);
+                    LinkGuard.DeleteFile(part);
+                    LinkGuard.DeleteFile(up.Path + PartShaSuffix);
                     done.Error = new Error { Code = "hash_mismatch", Message = "SHA-256 불일치. 다시 전송하세요." };
                 }
                 else
                 {
+                    LinkGuard.CheckFolder(up.Path); // again: hashing a large file takes minutes
+                    LinkGuard.CheckNoHardLink(part);
                     // One step: a crash between deleting the old file and moving the part must not lose both.
                     if (File.Exists(up.Path)) File.Replace(part, up.Path, null, true);
                     else File.Move(part, up.Path);
-                    File.Delete(up.Path + PartShaSuffix);
-                    if (_parts != null) _parts.Remove(up.Path);
                     done.Ok = true;
                 }
             }
-            catch (Exception ex) when (IsFileError(ex)) { done.Ok = false; done.Error = ToError(ex); }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                done.Ok = !File.Exists(part) && AlreadyStored(up);
+                if (done.Ok) done.Sha256Hex = up.Sha;
+                else done.Error = ToError(ex);
+            }
+            if (done.Ok) ForgetPart(up.Path);
             Log.Info("file upload " + up.Path + " ok=" + done.Ok);
             await SendAsync(MsgType.FileComplete, done, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>After a reconnect the check of the old session may still run on the same part, and stores the file first.</summary>
+        private bool AlreadyStored(Upload up)
+        {
+            try
+            {
+                LinkGuard.CheckFolder(up.Path); // a refused path stays an error
+                var stored = new FileInfo(up.Path);
+                return stored.Exists && (ulong)stored.Length == up.Size
+                    && string.Equals(Sha256File(up.Path), up.Sha, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot check " + up.Path, ex); return false; }
+        }
+
+        /// <summary>The file is stored: a hash record that cannot be deleted now (another session may be deleting it) is left to the sweep.</summary>
+        private void ForgetPart(string path)
+        {
+            try
+            {
+                LinkGuard.DeleteFile(path + PartShaSuffix);
+                if (_parts != null) _parts.Remove(path);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot delete the hash record of " + path, ex); }
         }
 
         // ---- download ----
@@ -302,9 +350,12 @@ namespace RemoteHub.Agent.Service
                 var path = PathGuard.Normalize(req.RemotePath);
                 if (!File.Exists(path)) throw new FileNotFoundException("not found: " + path);
                 info.RemotePath = path;
-                info.Size = (ulong)new FileInfo(path).Length;
-                if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
-                else info.Sha256Hex = Sha256File(path);
+                using (var fs = OpenRead(path))
+                {
+                    info.Size = (ulong)fs.Length; // not FileInfo.Length: that is 0 for a symbolic link
+                    if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
+                    else info.Sha256Hex = Sha256(fs, (long)info.Size);
+                }
             }
             catch (Exception ex) when (IsFileError(ex)) { info.Error = ToError(ex); }
             await SendAsync(MsgType.FileDownloadInfo, info, ct).ConfigureAwait(false);
@@ -326,13 +377,14 @@ namespace RemoteHub.Agent.Service
             var chunk = new FileChunk { TransferId = transferId, Offset = offset };
             try
             {
-                using (var fs = new FileStream(dl.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var fs = OpenRead(dl.Path))
                 {
                     fs.Seek((long)offset, SeekOrigin.Begin);
                     var buf = new byte[(int)Math.Min((ulong)_chunkSize, dl.Size - offset)];
                     int n = 0, r;
                     while (n < buf.Length && (r = fs.Read(buf, n, buf.Length - n)) > 0) n += r;
-                    chunk.Data = ByteString.CopyFrom(buf, 0, n);
+                    if (n < buf.Length) throw new FileChangedException();
+                    chunk.Data = ByteString.CopyFrom(buf);
                 }
             }
             catch (Exception ex) when (IsFileError(ex))
@@ -368,7 +420,7 @@ namespace RemoteHub.Agent.Service
                 var path = PathGuard.Normalize(op.Path);
                 switch (op.Kind)
                 {
-                    case FileOpKind.Mkdir: Directory.CreateDirectory(path); break;
+                    case FileOpKind.Mkdir: LinkGuard.CheckFolder(path); Directory.CreateDirectory(path); break;
                     case FileOpKind.Delete: Delete(path, op.Recursive); break;
                     case FileOpKind.Rename: Rename(path, PathGuard.Normalize(op.NewPath)); break;
                     case FileOpKind.Zip: result.Error = Zip(path, op.Paths, ct); break;
@@ -393,6 +445,7 @@ namespace RemoteHub.Agent.Service
                 sources.Add(source);
             }
             if (sources.Count == 0) throw new ArgumentException("nothing to pack");
+            LinkGuard.CheckFolder(target);
             if (File.Exists(target) || Directory.Exists(target)) return new Error { Code = "exists", Message = target };
             // Registered like an unfinished upload: if the service dies meanwhile, the sweep deletes the leftover.
             var part = target + "." + Guid.NewGuid().ToString("N");
@@ -402,6 +455,7 @@ namespace RemoteHub.Agent.Service
                 ZipPacker.Create(sources, target, part + PartSuffix, (path, done, total) =>
                 {
                     if (ct.IsCancellationRequested || PeerLeft) throw new IOException("zip cancelled");
+                    LinkGuard.CheckFolder(target); // listing and packing take long
                 });
             }
             finally { if (_parts != null && !File.Exists(part + PartSuffix)) _parts.Remove(part); }
@@ -411,13 +465,19 @@ namespace RemoteHub.Agent.Service
         private static void Delete(string path, bool recursive)
         {
             if (Path.GetPathRoot(path) == path) throw new ArgumentException("refusing to delete a whole drive: " + path);
-            if (File.Exists(path)) File.Delete(path);
-            else if (Directory.Exists(path)) Directory.Delete(path, recursive);
+            if (File.Exists(path)) LinkGuard.DeleteFile(path);
+            else if (Directory.Exists(path))
+            {
+                LinkGuard.CheckFolder(path);
+                Directory.Delete(path, recursive); // of a link: only the link; links inside are not followed either
+            }
             else throw new FileNotFoundException("not found: " + path);
         }
 
         private static void Rename(string path, string newPath)
         {
+            LinkGuard.CheckFolder(path);
+            LinkGuard.CheckFolder(newPath);
             if (File.Exists(path)) File.Move(path, newPath);
             else if (Directory.Exists(path)) Directory.Move(path, newPath);
             else throw new FileNotFoundException("not found: " + path);
@@ -425,12 +485,32 @@ namespace RemoteHub.Agent.Service
 
         // ---- helpers ----
 
-        public static string Sha256File(string path)
+        private static FileStream OpenRead(string path)
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var fs = OpenRead(path)) return Sha256(fs, fs.Length);
+        }
+
+        /// <summary>SHA-256 of the first <paramref name="length"/> bytes: a log file may grow meanwhile.</summary>
+        /// <exception cref="FileChangedException">the file is shorter</exception>
+        public static string Sha256(Stream fs, long length)
         {
             using (var sha = SHA256.Create())
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+                var buf = new byte[81920];
+                for (long left = length; left > 0;)
+                {
+                    int n = fs.Read(buf, 0, (int)Math.Min(buf.Length, left));
+                    if (n == 0) throw new FileChangedException();
+                    sha.TransformBlock(buf, 0, n, null, 0);
+                    left -= n;
+                }
+                sha.TransformFinalBlock(buf, 0, 0);
+                return BitConverter.ToString(sha.Hash).Replace("-", "");
             }
         }
 
@@ -456,6 +536,8 @@ namespace RemoteHub.Agent.Service
             else if (ex is UnauthorizedAccessException || ex is System.Security.SecurityException) code = "access_denied";
             else if (ex is ArgumentException || ex is NotSupportedException) code = "invalid_path";
             else if (ex is ZipSourceException) code = "zip_source"; // the message names the file
+            else if (ex is LinkedPathException) code = "linked_path"; // the message names the real folder
+            else if (ex is FileChangedException) code = "file_changed";
             else if (ex.HResult == DiskFullHResult) code = "disk_full";
             else code = "io_error";
             return new Error { Code = code, Message = ex.Message };

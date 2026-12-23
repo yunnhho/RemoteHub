@@ -3,6 +3,7 @@ using RemoteHub.Console.Logic;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 using RemoteHub.Console.ViewModels;
+using RemoteHub.Console.Views;
 using RemoteHub.Protocol;
 using RemoteHub.Protocol.Transport;
 
@@ -74,6 +75,24 @@ public class ViewerViewModelTests
         var req = h.Server.Snapshot().Single(e => e.Type == MsgType.SessionRequest).Unpack(SessionRequest.Parser);
         (req.Kind, req.Mode, req.DeviceId).Should().Be((SessionKind.Stream, SessionMode.Control, "d1"));
         h.Agents.Should().HaveCount(1);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Regain_RefusedWithoutAudit_SaysWhy_AndCanBeTriedAgain()
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _ = h;
+        await vm.StartAsync();
+        var agent = h.Agents[0];
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.View, Reason = "idle" }, h.Cts.Token);
+        await Harness.WaitUntil(() => vm.CanRegainControl);
+        await vm.RegainControlCommand.ExecuteAsync(null);
+
+        await agent.SendAsync(MsgType.SessionMode, new SessionModeChanged { Mode = SessionMode.View, Reason = "audit_unavailable" }, h.Cts.Token);
+
+        await Harness.WaitUntil(() => vm.StatusText.Contains("감사 기록을 남길 수 없어"));
+        (vm.IsControl, vm.CanRegainControl).Should().Be((false, true));
         vm.Dispose();
     }
 
@@ -234,6 +253,164 @@ public class ViewerViewModelTests
         h.Agents.Should().HaveCount(2);
         vm.Dispose();
     }
+
+    private static List<SessionMode> Requested(Harness h) =>
+        h.Server.Snapshot().Where(e => e.Type == MsgType.SessionRequest).Select(e => e.Unpack(SessionRequest.Parser).Mode).ToList();
+
+    private static void RefuseControl(Harness h, Func<bool>? refuseView = null, string message = "kim 님이 제어 중입니다.")
+    {
+        var ok = h.Server.OnSession;
+        h.Server.OnSession = r => r.Mode == SessionMode.Control || refuseView?.Invoke() == true
+            ? new SessionResponse { RequestId = r.RequestId, Error = new Error { Code = "busy", Message = message } } : ok(r);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // an Admin who answers 아니요 to the takeover
+    public async Task ControlRefused_GoesBackToTheView_AndKeepsTheReason(bool admin)
+    {
+        var h = new Harness(admin ? "Admin" : "User");
+        using var _ = h;
+        await h.StartAsync();
+        using var vm = new ViewerViewModel(h.Session, Device(), SessionMode.View, 0, h.Dialogs, new SolidDecoder());
+        h.Dialogs.ConfirmResult = false;
+        await vm.StartAsync();
+        RefuseControl(h);
+
+        await vm.SetModeCommand.ExecuteAsync("control");
+        Requested(h).Should().Equal(SessionMode.View, SessionMode.Control, SessionMode.View);
+        (vm.IsConnected, vm.IsControl).Should().Be((true, false));
+        vm.StatusText.Should().Contain("kim 님이 제어 중").And.Contain("보기").And.NotContain("보기 모드로 접속하거나");
+        h.Dialogs.Confirms.Should().HaveCount(admin ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task ControlRefused_ViewCannotBeReopened_TriesOnce_AndTheViewButtonStillWorks()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _h = h;
+        using var _vm = vm;
+        h.Dialogs.ConfirmResult = false;
+        await vm.StartAsync();
+        var refuse = true;
+        RefuseControl(h, () => refuse);
+
+        await vm.SetModeCommand.ExecuteAsync("control");
+        Requested(h).Should().HaveCount(3);
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("kim 님이 제어 중");
+
+        refuse = false;
+        await vm.SetModeCommand.ExecuteAsync("view");
+        vm.IsConnected.Should().BeTrue("보기 is the current mode, but nothing is connected");
+        await vm.SetModeCommand.ExecuteAsync("view");
+        Requested(h).Should().HaveCount(4, "already viewing");
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("reconnected")]
+    public async Task ControlRefused_WindowClosedOrNewerConnect_DoesNotReopen(string meanwhile)
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _h = h;
+        using var _vm = vm;
+        await vm.StartAsync();
+        Task? newer = null;
+        RefuseControl(h);
+        h.Dialogs.OnConfirm = () => // while the takeover question is open
+        {
+            if (meanwhile == "closed") vm.Dispose();
+            else newer = vm.ReconnectCommand.ExecuteAsync(null);
+        };
+        h.Dialogs.ConfirmResult = false;
+        await vm.SetModeCommand.ExecuteAsync("control");
+        if (newer != null) await newer;
+        await Task.Delay(100);
+        Requested(h).Should().Equal(meanwhile == "closed"
+            ? [SessionMode.View, SessionMode.Control] : [SessionMode.View, SessionMode.Control, SessionMode.View]);
+    }
+
+    [Fact]
+    public async Task ViewLimit_IsNotCalledAControlSession()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _h = h;
+        using var _vm = vm;
+        RefuseControl(h, () => true, "다른 관리자가 이미 제어 중이거나 동시 세션 수 제한에 도달했습니다.");
+        await vm.StartAsync();
+        vm.StatusText.Should().Contain("보기").And.Contain("한도").And.NotContain("제어");
+    }
+
+    /// <summary>Someone on the phone with the site must read the same number in both windows.</summary>
+    [Theory]
+    [InlineData(0, true, "모니터 1 (주)")]
+    [InlineData(1, false, "모니터 2")]
+    public void MonitorNumber_IsTheSameInTheMainWindowAndTheViewer(int index, bool primary, string name)
+    {
+        new MonitorTile(new MonitorDto { Index = index, Primary = primary, Width = 1920, Height = 1080 }, true).Title.Should().Be(name);
+        new MonitorNameConverter().Convert(new MonitorInfo { Index = index, Primary = primary, Width = 1920, Height = 1080 }, typeof(string), null!, null!)
+            .Should().Be(name + " 1920x1080");
+    }
+
+    [Theory]
+    [InlineData(1093, false)] [InlineData(1093, true)] [InlineData(1280, true)] [InlineData(1536, true)]
+    public void FullScreenBar_ShowsEveryButton_OnANarrowScreen(double width, bool idle) => LocalTimeTests.RunSta(() =>
+    {
+        using var h = new Harness();
+        using var vm = new ViewerViewModel(h.Session, Device(), SessionMode.Control, 0, h.Dialogs, new SolidDecoder()) { CanRegainControl = idle };
+        vm.StatusText = ViewerViewModel.IdleDemotedText;
+        var window = new ViewerWindow(vm);
+        var root = (System.Windows.FrameworkElement)window.Content;
+        root.DataContext = vm;
+        var bar = (System.Windows.FrameworkElement)window.FindName("FullScreenBar");
+        bar.Visibility = System.Windows.Visibility.Visible;
+        root.Measure(new System.Windows.Size(width, 720));
+        root.Arrange(new System.Windows.Rect(0, 0, width, 720));
+        root.UpdateLayout();
+        var buttons = LocalTimeTests.Visuals(bar).OfType<System.Windows.Controls.Button>().Where(b => b.Visibility == System.Windows.Visibility.Visible).ToList();
+        buttons.Should().HaveCount(idle ? 9 : 8);
+        foreach (var b in buttons)
+        {
+            var area = b.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(b.RenderSize));
+            (area.Left >= 0 && area.Right <= width && area.Width > 0).Should().BeTrue($"{b.Content} is at {area}");
+        }
+        var middle = LocalTimeTests.Visuals(bar).OfType<System.Windows.Controls.TextBlock>().Single(t => t.Text == vm.BannerText);
+        var centre = middle.TransformToAncestor(root).Transform(new System.Windows.Point(middle.ActualWidth / 2, 0)).X;
+        centre.Should().BeApproximately(width / 2, 2, "it lies over the Agent banner");
+    });
+
+    /// <summary>Before, while and after connecting the picture is covered and says so; the title does not claim 제어 either.</summary>
+    [Fact]
+    public void NotConnected_CoversThePicture() => TransferQueueTests.RunUi(async () =>
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _h = h;
+        using var _vm = vm;
+        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        h.Session.Post = a => ui.BeginInvoke(a);
+        var window = new ViewerWindow(vm);
+        var root = (System.Windows.FrameworkElement)window.Content;
+        root.DataContext = vm;
+        (bool Shown, string Text) Cover()
+        {
+            root.Measure(new System.Windows.Size(1280, 800));
+            root.Arrange(new System.Windows.Rect(0, 0, 1280, 800));
+            root.UpdateLayout();
+            var cover = (System.Windows.Controls.Border)window.FindName("NotConnected");
+            return (cover.Visibility == System.Windows.Visibility.Visible, ((System.Windows.Controls.TextBlock)cover.Child).Text);
+        }
+        vm.StatusText = "접속 요청 중…";
+        Cover().Should().Be((true, "접속 요청 중…"));
+        await vm.StartAsync();
+        Cover().Shown.Should().BeFalse();
+        vm.Title.Should().EndWith("제어");
+        await h.Agents[0].CloseAsync(h.Cts.Token);
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        Cover().Should().Be((true, vm.StatusText));
+        vm.StatusText.Should().NotBeEmpty();
+        vm.Title.Should().NotContain("제어").And.Contain("연결 안 됨");
+    });
 
     [Fact]
     public async Task ToggleToControl_WithoutPermission_IsRefused()
@@ -664,6 +841,117 @@ public class FileTransferViewModelTests : IDisposable
         vm.StatusText.Should().Contain("로컬 폴더");
     }
 
+    [Theory]
+    [InlineData(@"C:\", "")]
+    [InlineData(@"D:\", "")]
+    [InlineData("", "")]
+    [InlineData(@"C:\Users", @"C:\")]
+    [InlineData(@"C:\Users\", @"C:\")]
+    [InlineData(@"\\127.0.0.1\share", "")]
+    [InlineData(@"\\127.0.0.1\share\", "")]
+    [InlineData(@"\\127.0.0.1\share\a", @"\\127.0.0.1\share")]
+    public void LocalUp_GoesToTheParent_OrToTheDriveList(string from, string to)
+    {
+        var (vm, _, _, h) = Make();
+        using var _ = h;
+        vm.LocalPath = from;
+        vm.LocalUpCommand.Execute(null);
+        vm.LocalPath.Should().Be(to);
+    }
+
+    [Fact]
+    public async Task RemoteFolderThatFails_LeavesThePathAtTheShownList()
+    {
+        var (vm, agent, dialogs, h) = Make();
+        using var _ = h;
+        agent.ListEntries.Add(new FileEntry { Name = "denied", FullPath = @"C:\denied", IsDirectory = true });
+        vm.RemoteDir = @"C:\inbox";
+        await vm.RefreshRemoteAsync();
+
+        await vm.OpenRemoteAsync(vm.RemoteItems[0]);
+        vm.RemoteDir.Should().Be(@"C:\inbox");
+        vm.RemoteItems.Should().ContainSingle("the list did not change");
+        vm.StatusText.Should().Contain(@"C:\denied").And.Contain("권한");
+
+        vm.RemoteDir = @"C:\denied";                             // typed
+        await vm.RefreshRemoteAsync();
+        await vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new") });
+        dialogs.Prompts.Enqueue("n");
+        await vm.RemoteMkdirCommand.ExecuteAsync(null);
+        agent.Files.Keys.Should().Equal(@"C:\inbox\a");
+        agent.Dirs.Should().Equal(@"C:\inbox\n");
+    }
+
+    [Theory]
+    [InlineData("upload")] [InlineData("mkdir")] [InlineData("rename")] [InlineData("delete")]
+    public async Task ReloadAfterAnAction_KeepsWhatIsTypedInThePathBox(string action)
+    {
+        foreach (var typed in new[] { @"C:\denied", @"C:\other" })
+        {
+            var (vm, agent, dialogs, h) = Make();
+            using var _ = h;
+            vm.RemoteDir = @"C:\inbox";
+            await vm.RefreshRemoteAsync();
+            agent.Listed.Clear();
+            vm.RemoteDir = typed;                                  // Enter not pressed yet
+            dialogs.Prompts.Enqueue("n");
+            vm.SelectedRemote = new FileItem { Name = "a", FullPath = @"C:\inbox\a" };
+
+            await (action switch
+            {
+                "upload" => vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new") }),
+                "mkdir" => vm.RemoteMkdirCommand.ExecuteAsync(null),
+                "rename" => vm.RemoteRenameCommand.ExecuteAsync(null),
+                _ => vm.RemoteDeleteCommand.ExecuteAsync(null),
+            });
+
+            agent.Listed.Should().Equal(@"C:\inbox");
+            vm.RemoteDir.Should().Be(typed);
+            vm.StatusText.Should().BeEmpty();
+            agent.Files.Keys.Concat(agent.Dirs).Should().NotContain(p => !p.StartsWith(@"C:\inbox\"), "it goes to the folder on screen");
+
+            await vm.RefreshRemoteCommand.ExecuteAsync(null);      // the button and Enter open what is typed
+            agent.Listed.Last().Should().Be(typed);
+        }
+    }
+
+    [Fact]
+    public async Task ReloadAfterATransfer_DoesNotUndoAFolderBeingOpened()
+    {
+        var (vm, agent, _, h) = Make();
+        using var _h = h;
+        vm.RemoteDir = @"C:\inbox";
+        await vm.RefreshRemoteAsync();
+        agent.Listed.Clear();
+        var answer = new TaskCompletionSource();
+        agent.HoldList = () => answer.Task;
+        var opening = vm.OpenRemoteAsync(new FileItem { Name = "sub", FullPath = @"C:\inbox\sub", IsDirectory = true });
+        var delete = vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a", FullPath = @"C:\inbox\a" } });
+        answer.SetResult();
+        await opening;
+        await delete;
+        agent.Listed.Should().Equal(@"C:\inbox\sub", @"C:\inbox\sub");
+        vm.RemoteDir.Should().Be(@"C:\inbox\sub");
+    }
+
+    [Fact]
+    public async Task RemoteDelete_SaysWhereAndForGood_AndDefaultsToNo()
+    {
+        var (vm, _, dialogs, h) = Make();
+        using var _h = h;
+        dialogs.ConfirmResult = false;
+        var a = new FileItem { Name = "a.txt", FullPath = @"C:\A\a.txt" };
+        await vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { a });
+        await vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { a, new() { Name = "sub", FullPath = @"C:\A\sub", IsDirectory = true } });
+        dialogs.Confirms.Should().HaveCount(2).And.OnlyContain(m => m.Contains(@"C:\A") && m.Contains("영구 삭제") && m.Contains("되돌릴 수 없"));
+        dialogs.DefaultNo.Should().Equal(dialogs.Confirms);
+
+        dialogs.DefaultNo.Clear();
+        vm.LocalDeleteCommand.Execute(new List<FileItem> { Local("b", "x") });
+        dialogs.Confirms.Last().Should().Contain("휴지통으로");
+        dialogs.DefaultNo.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Upload_And_Download_ShowProgressAndVerify()
     {
@@ -703,14 +991,16 @@ public class FileTransferViewModelTests : IDisposable
         await vm.UploadCommand.ExecuteAsync(new List<FileItem> { vm.LocalItems.First(i => i.Name == "proj") });
         agent.Files.Keys.Should().Contain(@"C:\d\proj\a.txt");
 
+        vm.RemoteDir = "";
+        await vm.RefreshRemoteAsync();
+        await vm.UploadCommand.ExecuteAsync(null);
+        dialogs.Errors.Should().ContainSingle().Which.Should().Contain("원격 폴더");
+
         agent.CorruptHash = true;
         await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { new() { Name = "x", FullPath = @"C:\d\proj\a.txt" } });
         vm.Transfers.Last().IsFailed.Should().BeTrue();
         vm.Transfers.Last().Status.Should().Contain("무결성");
 
-        vm.RemoteDir = "";
-        await vm.UploadCommand.ExecuteAsync(null);
-        dialogs.Errors.Should().ContainSingle().Which.Should().Contain("원격 폴더");
         vm.LocalPath = "";
         await vm.DownloadCommand.ExecuteAsync(null);
         dialogs.Errors.Should().HaveCount(2);
