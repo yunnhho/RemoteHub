@@ -428,9 +428,22 @@ public class MiscLogicTests
     [Theory]
     [InlineData("no_user_session", "로그인한 사용자")] [InlineData("helper_failed", "캡처")] [InlineData("timeout", "응답")]
     [InlineData("peer_disconnected", "끊어")] [InlineData("reboot", "재부팅")] [InlineData("revoked", "폐기")]
-    [InlineData("closed", "종료")] [InlineData("zzz", "zzz")]
+    [InlineData("closed", "종료")] [InlineData("zzz", "종료")]
     public void SessionEndReason_IsKorean(string reason, string contains) =>
         Services.ErrorText.SessionEndReason(reason).Should().Contain(contains);
+
+    /// <summary>"revoked" also ends sessions after a group move, fewer rights, a disabled account or a logout.</summary>
+    [Fact]
+    public void SessionEndReason_Revoked_DoesNotBlameTheDeviceAlone() =>
+        Services.ErrorText.SessionEndReason("revoked").Should().Contain("접속 권한").And.Contain("폐기");
+
+    [Fact]
+    public void UnknownCodes_AreNotShown()
+    {
+        Services.ErrorText.SessionEndReason("some_code").Should().NotContain("some_code");
+        Services.ErrorText.ToKorean(new Error { Code = "some_code" }).Should().NotContain("some_code");
+        Services.ErrorText.ToKorean(new Error { Code = "some_code", Message = "some_code" }).Should().NotContain("some_code");
+    }
 
     [Fact]
     public void ErrorText_Null_HasFallback() => Services.ErrorText.ToKorean(null).Should().NotBeEmpty();
