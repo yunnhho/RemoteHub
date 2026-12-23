@@ -9,7 +9,7 @@ PRD: `RemoteHub PRD.md`. 이 문서는 Server / Agent / Console 구현이 서로
 | DB | SQL Server (개발: `.\SQLEXPRESS`, Windows 인증), EF Core 10 마이그레이션 |
 | 코덱 | MVP는 `jpeg-tiles` (변경 블록만 JPEG). `Frame.codec`으로 H.264 확장 여지 |
 | 동시 접속 | 같은 PC에 제어 세션 1개만 (두 번째 제어 요청은 `busy`), 보기 세션은 PC당 최대 3개·사용자당 PC별 최대 2개 (넘으면 `busy`). 세션마다 Helper 프로세스가 캡처·인코딩하므로 현장 PC CPU 보호 목적, Helper는 `BELOW_NORMAL` 우선순위로 실행 |
-| 접속 배너 | 끌 수 없음 |
+| 접속 배너 | 끌 수 없음. 같은 화면에 여러 세션이 열리면 제어 배너는 맨 윗줄, 보기 배너는 그 아랫줄(모드가 바뀌면 줄도 바뀜) |
 | 업데이트 서명 | 코드서명 인증서 없음 → 자체 RSA 키. Agent에 공개키 내장, `tools/sign-package.ps1`로 서명 |
 | TLS | 개발용 자체서명 인증서(`tools/dev-cert.ps1`), 클라이언트는 인증서 SHA-256 지문(DER 전체, hex 대문자) pinning |
 | 감사 로그 | append-only 테이블 (SQL 트리거로 UPDATE/DELETE 차단, 보존기간 설정 `Audit:RetentionDays`, 0 = 무기한) |
@@ -214,6 +214,8 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 로그인 5회 연속 실패 → 15분 잠금. 관리자 토큰은 로그아웃(Console 종료 시 자동 로그아웃 포함)·폐기 전까지 유지. 절대 만료 없음. 열린 `/ws/console`이 있으면 Housekeeping이 5초마다 사용 중으로 갱신하고, Console 없이 10분 미사용(비정상 종료·네트워크 단절)이면 만료.
 - 제어 세션(STREAM·CONTROL)은 Console의 키보드·마우스·클립보드 입력 없이 15분이 지나면 서버가 **보기 모드로 전환**(종료 아님, Ping은 입력 아님): `SessionModeChanged{mode=VIEW, reason="idle"}`를 Console·Helper에 보내고 감사 `session.mode_change`. 전환된 세션은 보기 세션으로 셈(다른 사람이 제어 가능). 뷰어의 "제어 다시 얻기" → `ControlRequest` → 서버가 control 권한과 다른 제어자 유무를 다시 검사해 `regained`(제어 복귀) 또는 `busy`(holder 표시)/`forbidden`. 보기·파일 세션은 해당 없음.
 - 제어권 강제 회수: Admin이 `SessionRequest{takeover:true}`로 제어를 요청하면 기존 제어 세션과 **같은 사용자의 그 PC 파일 세션**을 `taken_over`로 종료(감사 `session.takeover`, detail `{sessionId, from}`)하고 새 세션을 염. 회수 판정과 새 세션 예약은 busy 검사와 같은 잠금 안에서 한 번에 처리. 끊긴 업로드는 나중에 `.rhpart`로 이어받기. Admin이 아니면 takeover 무시. 제어 `busy` 응답의 message는 `<login> 님이 제어 중입니다.` → Console은 Admin에게 강제 회수 확인 대화상자를 띄움.
+- 뷰어: 제어 전환이 거절되거나 인계를 취소하면 Console이 이전 모드로 한 번만 다시 접속하고 이유를 상태 줄에 남긴다(그 사이 창을 닫았거나 새 접속이 시작됐으면 하지 않음). 연결이 없는 동안에는 화면을 어두운 막으로 덮고 상태를 그 위에 표시한다.
+- 확인 창: 되돌리기 어려운 동작(장비 삭제·인증 폐기, 원격 파일 삭제, 역할 전환, 계정 비활성화, 보호 비밀번호 해제, 릴리스 업로드, 전송 중 창 닫기)은 결과를 적고 [아니요]가 기본 버튼이다.
 - 로그인 엔드포인트 rate limit (IP당 분당 10회).
 - 접속 IP: 요청 처리 중 쓰는 감사 행에는 detail `ip`를 기록. 리버스 프록시 뒤라면 `RemoteHub:KnownProxies`에 프록시 IP를 넣어야 그 프록시의 `X-Forwarded-For`만 신뢰(rate limit·감사 IP가 실제 클라이언트). 비워 두면(기본) forwarded 헤더 무시.
 - 권한 수준 `control` = 그 PC의 SYSTEM 권한과 같음(파일 쓰기·전원·Ctrl+Alt+Del). Console 권한 화면에 경고 표시.

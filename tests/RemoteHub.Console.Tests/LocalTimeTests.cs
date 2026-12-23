@@ -112,7 +112,7 @@ public class LocalTimeTests
         png.Save(file);
     }
 
-    private static IEnumerable<System.Windows.DependencyObject> Visuals(System.Windows.DependencyObject root)
+    internal static IEnumerable<System.Windows.DependencyObject> Visuals(System.Windows.DependencyObject root)
     {
         for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(root); i++)
         {

@@ -19,6 +19,7 @@ public partial class FileTransferWindow : Window
     public FileTransferWindow(FileTransferViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         Loaded += async (_, _) => await _vm.InitAsync();
         Closed += (_, _) =>

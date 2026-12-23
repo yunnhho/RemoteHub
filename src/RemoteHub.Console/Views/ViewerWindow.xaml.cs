@@ -25,6 +25,7 @@ public partial class ViewerWindow : Window
     public ViewerWindow(ViewerViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         _vm.FrameApplied += OnFrameApplied;
         _vm.ApplyClipboardText += OnApplyClipboard;

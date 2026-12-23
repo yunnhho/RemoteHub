@@ -324,6 +324,44 @@ public class ViewerViewModelTests
         vm.StatusText.Should().Contain("보기").And.Contain("한도").And.NotContain("제어");
     }
 
+    /// <summary>Someone on the phone with the site must read the same number in both windows.</summary>
+    [Theory]
+    [InlineData(0, true, "모니터 1 (주)")]
+    [InlineData(1, false, "모니터 2")]
+    public void MonitorNumber_IsTheSameInTheMainWindowAndTheViewer(int index, bool primary, string name)
+    {
+        new MonitorTile(new MonitorDto { Index = index, Primary = primary, Width = 1920, Height = 1080 }, true).Title.Should().Be(name);
+        new MonitorNameConverter().Convert(new MonitorInfo { Index = index, Primary = primary, Width = 1920, Height = 1080 }, typeof(string), null!, null!)
+            .Should().Be(name + " 1920x1080");
+    }
+
+    [Theory]
+    [InlineData(1093, false)] [InlineData(1093, true)] [InlineData(1280, true)] [InlineData(1536, true)]
+    public void FullScreenBar_ShowsEveryButton_OnANarrowScreen(double width, bool idle) => LocalTimeTests.RunSta(() =>
+    {
+        using var h = new Harness();
+        using var vm = new ViewerViewModel(h.Session, Device(), SessionMode.Control, 0, h.Dialogs, new SolidDecoder()) { CanRegainControl = idle };
+        vm.StatusText = ViewerViewModel.IdleDemotedText;
+        var window = new ViewerWindow(vm);
+        var root = (System.Windows.FrameworkElement)window.Content;
+        root.DataContext = vm;
+        var bar = (System.Windows.FrameworkElement)window.FindName("FullScreenBar");
+        bar.Visibility = System.Windows.Visibility.Visible;
+        root.Measure(new System.Windows.Size(width, 720));
+        root.Arrange(new System.Windows.Rect(0, 0, width, 720));
+        root.UpdateLayout();
+        var buttons = LocalTimeTests.Visuals(bar).OfType<System.Windows.Controls.Button>().Where(b => b.Visibility == System.Windows.Visibility.Visible).ToList();
+        buttons.Should().HaveCount(idle ? 9 : 8);
+        foreach (var b in buttons)
+        {
+            var area = b.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(b.RenderSize));
+            (area.Left >= 0 && area.Right <= width && area.Width > 0).Should().BeTrue($"{b.Content} is at {area}");
+        }
+        var middle = LocalTimeTests.Visuals(bar).OfType<System.Windows.Controls.TextBlock>().Single(t => t.Text == vm.BannerText);
+        var centre = middle.TransformToAncestor(root).Transform(new System.Windows.Point(middle.ActualWidth / 2, 0)).X;
+        centre.Should().BeApproximately(width / 2, 2, "it lies over the Agent banner");
+    });
+
     /// <summary>Before, while and after connecting the picture is covered and says so; the title does not claim 제어 either.</summary>
     [Fact]
     public void NotConnected_CoversThePicture() => TransferQueueTests.RunUi(async () =>
