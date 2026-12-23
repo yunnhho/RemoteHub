@@ -128,10 +128,13 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        /// <summary>True while a stream Helper (remote session) is running.</summary>
+        /// <summary>
+        /// True while a stream Helper (remote session) is running. One that exited leaves the list by itself (<see cref="Forget"/>);
+        /// asking the process under this lock could deadlock with that.
+        /// </summary>
         public bool HasRunningStreams
         {
-            get { lock (_bySession) return _bySession.Values.Any(IsRunning); }
+            get { lock (_bySession) return _bySession.Count > 0; }
         }
 
         private static bool IsRunning(Process p)

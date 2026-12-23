@@ -288,7 +288,7 @@ namespace RemoteHub.Agent.Service
             {
                 LinkGuard.CheckFolder(part);
                 if (up.Size == 0 && !File.Exists(part)) using (LinkGuard.Open(part, FileMode.OpenOrCreate)) { }
-                done.Sha256Hex = Sha256File(part, new FileInfo(part).Length);
+                done.Sha256Hex = Sha256File(part);
                 if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
                 {
                     LinkGuard.DeleteFile(part);
@@ -324,7 +324,7 @@ namespace RemoteHub.Agent.Service
                 LinkGuard.CheckFolder(up.Path); // a refused path stays an error
                 var stored = new FileInfo(up.Path);
                 return stored.Exists && (ulong)stored.Length == up.Size
-                    && string.Equals(Sha256File(up.Path, stored.Length), up.Sha, StringComparison.OrdinalIgnoreCase);
+                    && string.Equals(Sha256File(up.Path), up.Sha, StringComparison.OrdinalIgnoreCase);
             }
             catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot check " + up.Path, ex); return false; }
         }
@@ -350,9 +350,12 @@ namespace RemoteHub.Agent.Service
                 var path = PathGuard.Normalize(req.RemotePath);
                 if (!File.Exists(path)) throw new FileNotFoundException("not found: " + path);
                 info.RemotePath = path;
-                info.Size = (ulong)new FileInfo(path).Length;
-                if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
-                else info.Sha256Hex = Sha256File(path, (long)info.Size);
+                using (var fs = OpenRead(path))
+                {
+                    info.Size = (ulong)fs.Length; // not FileInfo.Length: that is 0 for a symbolic link
+                    if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
+                    else info.Sha256Hex = Sha256(fs, (long)info.Size);
+                }
             }
             catch (Exception ex) when (IsFileError(ex)) { info.Error = ToError(ex); }
             await SendAsync(MsgType.FileDownloadInfo, info, ct).ConfigureAwait(false);
@@ -374,7 +377,7 @@ namespace RemoteHub.Agent.Service
             var chunk = new FileChunk { TransferId = transferId, Offset = offset };
             try
             {
-                using (var fs = new FileStream(dl.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var fs = OpenRead(dl.Path))
                 {
                     fs.Seek((long)offset, SeekOrigin.Begin);
                     var buf = new byte[(int)Math.Min((ulong)_chunkSize, dl.Size - offset)];
@@ -482,12 +485,21 @@ namespace RemoteHub.Agent.Service
 
         // ---- helpers ----
 
+        private static FileStream OpenRead(string path)
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var fs = OpenRead(path)) return Sha256(fs, fs.Length);
+        }
+
         /// <summary>SHA-256 of the first <paramref name="length"/> bytes: a log file may grow meanwhile.</summary>
         /// <exception cref="FileChangedException">the file is shorter</exception>
-        public static string Sha256File(string path, long length)
+        public static string Sha256(Stream fs, long length)
         {
             using (var sha = SHA256.Create())
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 var buf = new byte[81920];
                 for (long left = length; left > 0;)

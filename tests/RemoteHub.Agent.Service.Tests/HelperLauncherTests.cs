@@ -62,6 +62,26 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.True(Until(() => File.Exists(_dir.Combine("clean")), 5000), "the helper must not be killed");
         }
 
+        /// <summary>Process raises Exited under its own lock, and the handler then wants the launcher's: asking must not take them the other way round.</summary>
+        [Fact]
+        public void HasRunningStreams_DoesNotWaitForAProcessThatIsRaisingExited()
+        {
+            Start("s");
+            var field = typeof(HelperLauncher).GetField("_bySession", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var process = ((System.Collections.Generic.Dictionary<string, Process>)field.GetValue(_launcher))["s"];
+            Assert.True(_launcher.HasRunningStreams);
+            lock (process)
+            {
+                File.WriteAllText(_dir.Combine("stop"), "");
+                Assert.True(Until(Gone, 5000));
+                Thread.Sleep(200); // the file is closed just before the process ends
+                var asking = new Thread(() => { var unused = _launcher.HasRunningStreams; }) { IsBackground = true };
+                asking.Start();
+                Assert.True(asking.Join(2000), "deadlock");
+            }
+            Assert.True(Until(() => !_launcher.HasRunningStreams, 5000));
+        }
+
         [Fact]
         public void Stop_KillsAHelperThatDoesNotEnd()
         {

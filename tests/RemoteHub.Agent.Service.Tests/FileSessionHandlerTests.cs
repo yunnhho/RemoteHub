@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Google.Protobuf;
 using RemoteHub.Protocol;
 using RemoteHub.Protocol.Transport;
+using RemoteHub.Tests;
 using Xunit;
 
 namespace RemoteHub.Agent.Service.Tests
@@ -366,6 +367,22 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Equal("not_found", Expect(MsgType.FileError, FileError.Parser).Error.Code);
         }
 
+        /// <summary>FileInfo.Length of a file symlink is 0: the Console stored an empty file as complete.</summary>
+        [FileLinkFact]
+        public async Task Download_FileLink_SendsTheContentOfItsTarget()
+        {
+            using (var link = FileLink.Get())
+            {
+                var content = File.ReadAllBytes(link.Path);
+                Assert.Equal(0, new FileInfo(link.Path).Length);
+                await Send(MsgType.FileDownloadBegin, new FileDownloadBegin { TransferId = "d", RemotePath = link.Path });
+                var info = Expect(MsgType.FileDownloadInfo, FileDownloadInfo.Parser);
+                Assert.Equal((ulong)content.Length, info.Size);
+                Assert.Equal(Sha(content), info.Sha256Hex);
+                Assert.Equal(content.Take(4).ToArray(), Expect(MsgType.FileChunk, FileChunk.Parser).Data.ToByteArray());
+            }
+        }
+
         [Fact]
         public async Task Download_FileThatShrinks_EndsWithFileChanged()
         {
@@ -425,12 +442,10 @@ namespace RemoteHub.Agent.Service.Tests
         }
 
         [Fact]
-        public void Sha256File_StopsAtTheGivenLength_AndFailsWhenTheFileIsShorter()
+        public void Sha256_StopsAtTheGivenLength_AndFailsWhenTheFileIsShorter()
         {
-            var src = _dir.Combine("len.bin");
-            File.WriteAllBytes(src, Data);
-            Assert.Equal(Sha(Data.Take(5).ToArray()), FileSessionHandler.Sha256File(src, 5));
-            var ex = Assert.ThrowsAny<IOException>(() => FileSessionHandler.Sha256File(src, Data.Length + 1));
+            Assert.Equal(Sha(Data.Take(5).ToArray()), FileSessionHandler.Sha256(new MemoryStream(Data), 5));
+            var ex = Assert.ThrowsAny<IOException>(() => FileSessionHandler.Sha256(new MemoryStream(Data), Data.Length + 1));
             Assert.Equal("file_changed", FileSessionHandler.ToError(ex).Code);
         }
 

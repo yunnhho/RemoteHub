@@ -15,4 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\RemoteHub.Console\RemoteHub.Console.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\RemoteHub.Agent.Service.Tests\FileLink.cs" Link="FileLink.cs" />
+  </ItemGroup>
 </Project>
