@@ -54,10 +54,10 @@ try {
 
     Write-Host '2/5 서버 중지'
     # Disabled: Windows restarts a server that crashed after a minute, which would be in the middle of the restore.
-    Set-Service $service -StartupType Disabled
-    Stop-Service $service
     $restored = $false
     try {
+        Set-Service $service -StartupType Disabled
+        Stop-Service $service
         Write-Host '3/5 지금 상태 보관'
         $before = Join-Path $dataDir "before-restore-$stamp"
         New-Item -ItemType Directory $before | Out-Null
