@@ -285,6 +285,22 @@ public sealed class AgentFlowTests(E2EServer server) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Takeover_tells_the_file_session_why_it_was_closed()
+    {
+        (await _session.Control.RequestSessionAsync(_agent.DeviceId, SessionKind.Stream, SessionMode.Control, 0)).Ok.Should().BeTrue();
+        await _agent.ExpectAsync(MsgType.SessionStart, SessionStart.Parser);
+        var file = await _session.Control.RequestSessionAsync(_agent.DeviceId, SessionKind.File, SessionMode.Control, 0);
+        using var agentSide = await _agent.ConnectRelayAsync(await _agent.ExpectAsync(MsgType.SessionStart, SessionStart.Parser), ProtoChannel.File);
+        using var consoleSide = await _session.OpenRelayAsync(file.SessionId, ProtoChannel.File, default);
+        await consoleSide.SendAsync(MsgType.Ping, new Ping { TimestampMs = 1 }, default);
+        (await agentSide.ReceiveAsync(default).WithTimeout<Envelope?>())!.Type.Should().Be(MsgType.Ping);
+
+        (await _session.Control.RequestSessionAsync(_agent.DeviceId, SessionKind.Stream, SessionMode.Control, 0, takeover: true)).Ok.Should().BeTrue();
+        (await consoleSide.ReceiveAsync(default).WithTimeout<Envelope?>()).Should().BeNull();
+        consoleSide.Transport.CloseReason.Should().Be("taken_over");
+    }
+
+    [Fact]
     public async Task Power_and_sas_reach_the_agent_and_are_audited_then_revoke_disconnects()
     {
         var power = await _session.Control.PowerAsync(_agent.DeviceId, PowerAction.Reboot);

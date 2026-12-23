@@ -534,6 +534,7 @@ namespace RemoteHub.Agent.Service.Tests
 
         private sealed class CountingTransport : IMessageTransport
         {
+            public string CloseReason { get; set; }
             private readonly IMessageTransport _inner;
             private readonly Action _onReceive;
             public CountingTransport(IMessageTransport inner, Action onReceive) { _inner = inner; _onReceive = onReceive; }

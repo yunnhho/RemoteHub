@@ -87,6 +87,88 @@ public sealed class TransferQueueTests : IDisposable
         }
     }
 
+    /// <summary>Opens its sessions like the real window: every session request goes to <see cref="Harness.Server"/>.</summary>
+    private async Task<(FileTransferViewModel Vm, List<MemoryTransport> Relays)> MakeRealAsync(Harness h)
+    {
+        await h.StartAsync();
+        var ui = Dispatcher.CurrentDispatcher;
+        h.Session.Post = a => ui.BeginInvoke(a);
+        var relays = new List<MemoryTransport>();
+        h.Session.RelayOpener = (id, channel, _) =>
+        {
+            var (c, a) = MemoryTransport.CreatePair();
+            var agent = new FakeFileAgent(a, _agents.FirstOrDefault()) { Hold = () => _hold.Task };
+            agent.Start(_cts.Token);
+            _agents.Add(agent);
+            relays.Add(c);
+            return Task.FromResult(new EnvelopeConnection(c, channel, id));
+        };
+        var vm = new FileTransferViewModel(h.Session, new DeviceRow(new DeviceDto { Id = "d1", Name = "PC-A" }), h.Dialogs) { LocalPath = _local, RemoteDir = @"C:\d" };
+        vm.Finished += _notices.Add;
+        return (vm, relays);
+    }
+
+    /// <summary>The server ends every session of the user on this PC.</summary>
+    private async Task CloseSessionsAsync(List<MemoryTransport> relays, string? reason)
+    {
+        foreach (var r in relays) r.CloseReason = reason;
+        foreach (var a in _agents.ToList()) await a.Conn.CloseAsync(default);
+    }
+
+    [Fact]
+    public void Takeover_CancelsEverything_OpensNoSession_AndSaysWhy() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var (vm, relays) = await MakeRealAsync(h);
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2"), Local("3"), Local("4"), Local("5") });
+        await Until(() => _agents.Count == 3 && _agents.All(a => a.UploadBegins == 1));
+
+        await CloseSessionsAsync(relays, "taken_over");
+        await all;
+        await Task.Delay(1500); // a dropped transfer would be back after 1 s
+
+        h.Server.Count(MsgType.SessionRequest).Should().Be(3, "neither a retry, nor a waiting file, nor the list opens a session");
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Cancelled && t.Status.Contains("다른 관리자"));
+        vm.IsTransferring.Should().BeFalse();
+        vm.StatusText.Should().Contain("다른 관리자");
+        _notices.Should().ContainSingle();
+        (_notices[0].Title, _notices[0].Failed).Should().Be(("업로드 중단", true));
+        _notices[0].Message.Should().Contain("다른 관리자").And.Contain("취소 5개").And.Contain("재개");
+
+        _hold.SetResult();
+        await vm.ResumeTransfersCommand.ExecuteAsync(vm.Transfers.ToList());
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done, "the user can go on on purpose");
+        vm.StatusText.Should().BeEmpty();
+    });
+
+    [Fact]
+    public void SessionsClosedWithoutAReason_AreReplaced() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var (vm, relays) = await MakeRealAsync(h);
+        var all = vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("1"), Local("2") });
+        await Until(() => _agents.Count == 2 && _agents.All(a => a.UploadBegins == 1));
+        await CloseSessionsAsync(relays, "");
+        _hold.SetResult();
+        await all;
+        h.Server.Count(MsgType.SessionRequest).Should().BeGreaterThan(2);
+        vm.Transfers.Should().OnlyContain(t => t.Phase == TransferPhase.Done);
+    });
+
+    [Fact]
+    public void Takeover_StopsDeletingTheRest() => RunUi(async () =>
+    {
+        using var h = new Harness();
+        var (vm, relays) = await MakeRealAsync(h);
+        _hold.SetResult();
+        await vm.RefreshRemoteAsync();
+        relays[0].CloseReason = "taken_over";
+        _agents[0].CloseOnDelete = true;
+        await vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a", FullPath = @"C:\d\a" }, new() { Name = "b", FullPath = @"C:\d\b" } });
+        h.Server.Count(MsgType.SessionRequest).Should().Be(1);
+        h.Dialogs.Errors.Should().ContainSingle().Which.Should().Contain("다른 관리자");
+    });
+
     [Fact]
     public void ThreeRun_TheRestWait_AWaitingOneCanBeCancelledAndResumed() => RunUi(async () =>
     {

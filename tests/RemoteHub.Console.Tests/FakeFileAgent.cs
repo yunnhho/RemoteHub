@@ -23,6 +23,7 @@ internal sealed class FakeFileAgent
     public readonly List<string> Dirs = new();
     public readonly List<FileEntry> ListEntries = new();
     public readonly List<string> ListSkipped = new();
+    public bool CloseOnDelete;
     public int DropAfterChunks = -1;      // close connection after this many upload chunks
     /// <summary>Downloads answer with empty chunks, like an agent up to 1.0.9 whose file was emptied meanwhile.</summary>
     public bool EmptyChunks;
@@ -135,6 +136,7 @@ internal sealed class FakeFileAgent
                         bool ok = o.Path != "C:\\bad";
                         if (o.Kind == FileOpKind.Zip) { Zips.Add(o); await Hold().WaitAsync(ct); }
                         if (o.Kind == FileOpKind.Mkdir && ok) Dirs.Add(o.Path);
+                        if (o.Kind == FileOpKind.Delete && CloseOnDelete) { await Conn.CloseAsync(ct); return; }
                         if (o.Kind == FileOpKind.Delete && ok) Deleted.Add(o.Path);
                         await Conn.SendAsync(MsgType.FileOpResult, new FileOpResult { RequestId = o.RequestId, Ok = ok, Error = ok ? null : new Error { Code = "forbidden" } }, ct);
                         break;

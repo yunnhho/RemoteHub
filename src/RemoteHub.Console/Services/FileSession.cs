@@ -17,7 +17,13 @@ public class FileTransferException : Exception
 /// <summary>The relay connection dropped; transfers can resume on a new session.</summary>
 public sealed class FileSessionClosedException : IOException
 {
-    public FileSessionClosedException() : base("파일 전송 연결이 끊어졌습니다.") { }
+    /// <summary>An admin took control of the PC over: not retried, that admin must be able to rely on the transfers having stopped.</summary>
+    public bool TakenOver { get; }
+
+    public FileSessionClosedException(bool takenOver = false)
+        : base(takenOver ? ErrorText.SessionEndReason(TakenOverReason) : "파일 전송 연결이 끊어졌습니다.") => TakenOver = takenOver;
+
+    internal const string TakenOverReason = "taken_over"; // close reason from the server
 }
 
 /// <summary>What a transfer is doing; everything but Transferring is reported only when it takes a while.</summary>
@@ -45,6 +51,10 @@ public sealed class FileSession : IDisposable
     private readonly ConcurrentDictionary<string, Channel<Envelope>> _transfers = new();
     private Task? _pump;
     private int _closed;
+
+    /// <summary>Called before the waiting requests fail when an admin took control over. Not on the UI thread.</summary>
+    public Action? OnTakenOver { get; set; }
+    private volatile bool _takenOver;
 
     public bool IsClosed => Volatile.Read(ref _closed) == 1;
 
@@ -89,7 +99,7 @@ public sealed class FileSession : IDisposable
         {
             Interlocked.Exchange(ref _closed, 1);
             _conn.Dispose();
-            throw new FileSessionClosedException();
+            throw Closed();
         }
     }
 
@@ -107,11 +117,15 @@ public sealed class FileSession : IDisposable
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidProtocolBufferException or ObjectDisposedException or OperationCanceledException) { }
+        _takenOver = _conn.Transport.CloseReason == FileSessionClosedException.TakenOverReason;
         Interlocked.Exchange(ref _closed, 1);
-        var closed = new FileSessionClosedException();
+        if (_takenOver) OnTakenOver?.Invoke();
+        var closed = Closed();
         foreach (var t in _transfers.Values) t.Writer.TryComplete(closed);
         foreach (var r in _requests.Values) r.TrySetException(closed);
     }
+
+    private FileSessionClosedException Closed() => new(_takenOver);
 
     private void Route(Envelope env)
     {
@@ -138,7 +152,7 @@ public sealed class FileSession : IDisposable
 
     private async Task<Envelope> RequestAsync(MsgType type, IMessage msg, string requestId, TimeSpan timeout, CancellationToken ct)
     {
-        if (IsClosed) throw new FileSessionClosedException();
+        if (IsClosed) throw Closed();
         var tcs = new TaskCompletionSource<Envelope>(TaskCreationOptions.RunContinuationsAsynchronously);
         _requests[requestId] = tcs;
         try
@@ -152,7 +166,7 @@ public sealed class FileSession : IDisposable
     private async Task SendAsync(MsgType type, IMessage msg, CancellationToken ct)
     {
         try { await _conn.SendAsync(type, msg, ct); }
-        catch (Exception ex) when (ex is ObjectDisposedException or System.Net.Sockets.SocketException) { throw new FileSessionClosedException(); }
+        catch (Exception ex) when (ex is ObjectDisposedException or System.Net.Sockets.SocketException) { throw Closed(); }
     }
 
     private static string NewId() => Guid.NewGuid().ToString("N");
@@ -192,7 +206,7 @@ public sealed class FileSession : IDisposable
     {
         Envelope env;
         try { env = await ReplyAsync(q.Reader.ReadAsync(ct).AsTask(), timeout, ct); }
-        catch (ChannelClosedException) { throw new FileSessionClosedException(); }
+        catch (ChannelClosedException) { throw Closed(); }
         if (env.Type == MsgType.FileError) throw new FileTransferException(ErrorText.ToKorean(env.Unpack(FileError.Parser).Error));
         if (env.Type != expected) throw new FileTransferException("예상하지 못한 응답을 받았습니다: " + env.Type);
         return env;
@@ -200,7 +214,7 @@ public sealed class FileSession : IDisposable
 
     private Channel<Envelope> Open(string transferId)
     {
-        if (IsClosed) throw new FileSessionClosedException();
+        if (IsClosed) throw Closed();
         var q = System.Threading.Channels.Channel.CreateUnbounded<Envelope>();
         _transfers[transferId] = q;
         return q;

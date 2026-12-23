@@ -86,9 +86,18 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             throw resp.Error?.Code == "offline" ? new DeviceOfflineException(message) : new FileTransferException(message);
         }
         var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.File, ct);
-        var fs = new FileSession(conn);
+        var fs = new FileSession(conn) { OnTakenOver = () => _session.Post(StopAll) };
         fs.Start(_cts.Token);
         return fs;
+    }
+
+    private static readonly string TakenOverText = ErrorText.SessionEndReason(FileSessionClosedException.TakenOverReason);
+
+    /// <summary>An admin took control over: a waiting file would open a new session, so everything stops, not only what was being copied.</summary>
+    private void StopAll()
+    {
+        foreach (var t in Transfers.Where(t => !t.IsFinished).ToList()) t.Stop(TakenOverText);
+        StatusText = TakenOverText;
     }
 
     public async Task InitAsync()
@@ -337,6 +346,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
                 await _service.OpAsync(FileOpKind.Delete, item.FullPath, "", item.IsDirectory, _cts.Token);
             }
             catch (OperationCanceledException) { return; } // window closed
+            catch (FileSessionClosedException ex) when (ex.TakenOver) // the rest, and the refresh, would open a new session
+            {
+                _dialogs.Error(Lines([.. errors, ex.Message]), "파일 작업 실패");
+                return;
+            }
             catch (Exception ex) { errors.Add(items.Count == 1 ? ex.Message : item.Name + " - " + ex.Message); }
         }
         await RefreshRemoteAsync();
@@ -478,16 +492,20 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (_cts.IsCancellationRequested) return; // window closed
         if (NoticeFor(heading, results) is { } notice) Finished?.Invoke(notice);
         RefreshLocal();
+        if (results.Any(r => r.Stopped)) return; // the refresh would open a new session and clear the reason
         await RefreshRemoteAsync();
     }
 
-    private sealed record TransferResult(string Name, TransferPhase Phase, string Status);
+    private sealed record TransferResult(string Name, TransferPhase Phase, string Status, bool Stopped);
 
     /// <summary>Null when the user cancelled everything.</summary>
     private static TransferNotice? NoticeFor(string heading, TransferResult[] results)
     {
         int done = results.Count(r => r.Phase == TransferPhase.Done), failed = results.Count(r => r.Phase == TransferPhase.Failed);
         int cancelled = results.Length - done - failed;
+        if (results.Any(r => r.Stopped))
+            return new TransferNotice(heading + " 중단", TakenOverText + "\n성공 " + done + "개, 실패 " + failed + "개, 취소 " + cancelled
+                + "개\n\n취소된 항목은 전송 목록에서 [재개]로 이어서 전송할 수 있습니다.", true);
         if (cancelled == results.Length) return null;
         var title = heading + (failed == 0 ? " 완료" : done == 0 ? " 실패" : " 일부 실패");
         if (results.Length == 1) return new TransferNotice(title, results[0].Name + "\n" + results[0].Status, failed > 0);
@@ -522,6 +540,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             if (t.MissingFolders > 0) left.Add("읽지 못한 폴더 " + t.MissingFolders + "개 제외");
             if (left.Count > 0) status += " (" + string.Join(", ", left) + ")";
         }
+        catch (Exception) when (t.StopReason != null) { (phase, status) = (TransferPhase.Cancelled, "취소됨: " + t.StopReason); }
         catch (OperationCanceledException) { (phase, status) = (TransferPhase.Cancelled, "취소됨"); }
         catch (Exception ex) { (phase, status) = (TransferPhase.Failed, "실패: " + ex.Message); }
         t.Finish(phase, status);
@@ -531,7 +550,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             _slots.Release();
         }
         UpdateCounts();
-        return new TransferResult(t.Name, phase, status);
+        return new TransferResult(t.Name, phase, status, phase == TransferPhase.Cancelled && t.StopReason != null);
     }
 
     private void UpdateCounts()
