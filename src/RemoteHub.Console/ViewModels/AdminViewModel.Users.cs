@@ -38,12 +38,23 @@ public sealed partial class AdminViewModel
 
     partial void OnSelectedUserChanged(UserDto? value) => _ = LoadPermissionsAsync(value);
 
+    /// <summary>The account whose grants the list holds. Saving replaces all grants, so an empty or foreign list must not be saved.</summary>
+    private UserDto? _permissionsOf;
+    private const string PermissionsNotLoadedText = "이 계정의 권한 목록을 불러오지 못해 바꿀 수 없습니다. 계정을 다시 선택하세요.";
+
     private Task LoadPermissionsAsync(UserDto? u)
     {
+        _permissionsOf = null;
         Permissions.Clear();
         if (u == null) return Task.CompletedTask;
         PermTarget ??= NamedItem.NoGroup;
-        return Run(async () => Replace(Permissions, await Api.GetAsync<List<PermissionDto>>(UserPath(u, "/permissions"))));
+        return Run(async () =>
+        {
+            var grants = await Api.GetAsync<List<PermissionDto>>(UserPath(u, "/permissions"));
+            if (SelectedUser != u) return; // another account was picked meanwhile
+            Replace(Permissions, grants);
+            _permissionsOf = u;
+        });
     }
 
     [RelayCommand]
@@ -118,6 +129,7 @@ public sealed partial class AdminViewModel
     {
         if (SelectedUser == null) { StatusText = "권한을 부여할 계정을 먼저 선택하세요."; return; }
         if (!CanEditPermissions) { StatusText = AdminPermissionText; return; }
+        if (_permissionsOf != SelectedUser) { StatusText = PermissionsNotLoadedText; return; }
         if (PermTarget == null) { StatusText = "제어 권한을 줄 그룹을 선택하세요."; return; }
         if (Permissions.All(p => p.ScopeId != PermTarget.Id)) Permissions.Add(new PermissionDto { ScopeId = PermTarget.Id });
     }
@@ -133,6 +145,7 @@ public sealed partial class AdminViewModel
     private Task SavePermissionsAsync() => Run(async () =>
     {
         var u = RequireUser();
+        if (_permissionsOf != u) throw new ApiException(0, "invalid", PermissionsNotLoadedText);
         var body = Permissions.Select(p => new { scope = p.Scope, scopeId = p.ScopeId, level = p.Level }).ToList();
         await Api.SendAsync(HttpMethod.Put, UserPath(u, "/permissions"), body);
         return true;

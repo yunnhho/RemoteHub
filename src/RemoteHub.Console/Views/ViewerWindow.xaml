@@ -111,8 +111,21 @@
                     </Image.Style>
                 </Image>
             </ScrollViewer>
+            <!-- without a connection the last picture stays: covered, so it is not read as live -->
+            <Border x:Name="NotConnected" Background="#B3000000" IsHitTestVisible="False">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsConnected}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <TextBlock Text="{Binding StatusText}" Foreground="White" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center"
+                           Margin="40" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
             <!-- Full screen only, always shown. Same text, colour and place (top centre) as the Agent banner, which is topmost:
                  it covers the banner in the remote picture, and when this PC itself is viewed the real banner lands on the middle cell.
+                 In view mode the real banner is one row lower (the first row is for 제어), so it stays visible under the bar.
                  The equal side columns keep that cell centred, so the buttons are never under the banner. -->
             <Border x:Name="FullScreenBar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
                     Background="#C81E1E" CornerRadius="0,0,4,4" TextElement.Foreground="White">

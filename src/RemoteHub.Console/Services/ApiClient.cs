@@ -120,8 +120,27 @@ public sealed class ApiClient : IDisposable
             }
         }
         catch (JsonException) { /* non-JSON error body: fall back to status text */ }
+        if (message == code) message = CodeText(code); // the server had no text of its own
+        // Unlike other server failures this one says what happened: nothing was changed.
+        if (code == "audit_unavailable" && message.Length > 0) return new ApiException(resp.StatusCode, code, message);
         return new ApiException(resp.StatusCode, code, KoreanMessage(resp.StatusCode, message));
     }
+
+    /// <summary>"" for a code without a text here: the status decides.</summary>
+    private static string CodeText(string code) => code switch
+    {
+        "name_taken" => "이미 사용 중인 이름입니다. 다른 이름을 입력하세요.",
+        "login_taken" => "이미 사용 중인 아이디입니다. 다른 아이디를 입력하세요.",
+        "invalid_login" => "아이디는 영문, 숫자, 마침표(.), 밑줄(_), @, 하이픈(-)만으로 2~100자여야 합니다.",
+        "invalid_name" => "이름이 비어 있거나 너무 깁니다. (최대 200자)",
+        "version_exists" => "이미 업로드한 버전입니다. 버전을 확인하세요.",
+        "invalid_version" => "버전 형식이 올바르지 않습니다. (예: 1.2.0)",
+        "invalid_signature" => "서명 파일의 내용이 올바르지 않습니다.",
+        "invalid_package" => "MSI 패키지 파일이 비어 있습니다.",
+        "invalid_scope_id" => "없어진 그룹이 있습니다. 목록을 새로고침한 뒤 다시 저장하세요.",
+        "audit_unavailable" => "서버가 감사 기록을 남길 수 없어 실행하지 않았습니다. 잠시 후 다시 시도하세요.",
+        _ => "",
+    };
 
     private static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

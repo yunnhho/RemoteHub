@@ -23,10 +23,13 @@ internal sealed class FakeDialogs : IDialogService
     public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) { Conflicts.Add((path, several)); return ConflictAnswers.Dequeue(); }
     /// <summary>The questions whose default button is 아니요.</summary>
     public List<string> DefaultNo = new();
+    /// <summary>What happens while a question is open.</summary>
+    public Action? OnConfirm;
     public bool Confirm(string message, string title, bool defaultNo = false)
     {
         Confirms.Add(message);
         if (defaultNo) DefaultNo.Add(message);
+        OnConfirm?.Invoke();
         return ConfirmResult;
     }
     public void Info(string message, string title = "RemoteHub") => Infos.Add(message);

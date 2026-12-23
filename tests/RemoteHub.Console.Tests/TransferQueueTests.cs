@@ -29,7 +29,7 @@ public sealed class TransferQueueTests : IDisposable
         try { Directory.Delete(_local, true); } catch (IOException) { }
     }
 
-    private static void RunUi(Func<Task> body)
+    internal static void RunUi(Func<Task> body)
     {
         Exception? error = null;
         var thread = new Thread(() =>

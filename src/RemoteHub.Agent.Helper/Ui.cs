@@ -19,7 +19,7 @@ namespace RemoteHub.Agent.Helper
     {
         private readonly System.Windows.Forms.Timer _topmost = new System.Windows.Forms.Timer { Interval = 2000 };
 
-        public BannerForm(Screen screen, string text)
+        public BannerForm(Screen screen, string admin, bool control)
         {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -27,9 +27,10 @@ namespace RemoteHub.Agent.Helper
             TopMost = true;
             BackColor = Color.FromArgb(200, 30, 30);
             _screen = screen;
+            _admin = admin;
             _label = new Label { Font = new Font("Malgun Gothic", 10f, FontStyle.Bold), ForeColor = Color.White, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
             Controls.Add(_label);
-            SetText(text);
+            SetMode(control);
             // other topmost windows may cover us: re-assert periodically without stealing focus
             _topmost.Tick += (s, e) => SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             _topmost.Start();
@@ -37,13 +38,20 @@ namespace RemoteHub.Agent.Helper
 
         private readonly Screen _screen;
         private readonly Label _label;
+        private readonly string _admin;
 
-        /// <summary>UI thread only. Resizes and re-centres the banner on its screen.</summary>
-        public void SetText(string text)
+        public string BannerText { get { return _label.Text; } }
+
+        /// <summary>
+        /// UI thread only. Resizes and re-centres the banner on its screen. Every session has its own helper, all raising their banner
+        /// to the top: 제어 takes the first row and 보기 the second, so a viewer never hides that someone is in control.
+        /// </summary>
+        public void SetMode(bool control)
         {
+            var text = HelperOptions.BannerFor(_admin, control);
             var size = TextRenderer.MeasureText(text, _label.Font);
             ClientSize = new Size(size.Width + 24, size.Height + 8);
-            Location = new Point(_screen.Bounds.X + (_screen.Bounds.Width - Width) / 2, _screen.Bounds.Y);
+            Location = new Point(_screen.Bounds.X + (_screen.Bounds.Width - Width) / 2, _screen.Bounds.Y + (control ? 0 : Height));
             _label.Text = text;
         }
 
@@ -135,7 +143,7 @@ namespace RemoteHub.Agent.Helper
             _options = options;
             foreach (var screen in Screen.AllScreens)
             {
-                var banner = new BannerForm(screen, options.BannerText);
+                var banner = new BannerForm(screen, options.Admin, options.Control);
                 banner.Show();
                 _banners.Add(banner);
             }
@@ -197,7 +205,7 @@ namespace RemoteHub.Agent.Helper
         private void ShowMode(bool control)
         {
             var text = HelperOptions.BannerFor(_options.Admin, control);
-            foreach (var b in _banners) b.SetText(text);
+            foreach (var b in _banners) b.SetMode(control);
             _tray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
         }
 

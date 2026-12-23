@@ -3,6 +3,7 @@ using RemoteHub.Console.Logic;
 using RemoteHub.Console.Models;
 using RemoteHub.Console.Services;
 using RemoteHub.Console.ViewModels;
+using RemoteHub.Console.Views;
 using RemoteHub.Protocol;
 using RemoteHub.Protocol.Transport;
 
@@ -234,6 +235,126 @@ public class ViewerViewModelTests
         h.Agents.Should().HaveCount(2);
         vm.Dispose();
     }
+
+    private static List<SessionMode> Requested(Harness h) =>
+        h.Server.Snapshot().Where(e => e.Type == MsgType.SessionRequest).Select(e => e.Unpack(SessionRequest.Parser).Mode).ToList();
+
+    private static void RefuseControl(Harness h, Func<bool>? refuseView = null, string message = "kim 님이 제어 중입니다.")
+    {
+        var ok = h.Server.OnSession;
+        h.Server.OnSession = r => r.Mode == SessionMode.Control || refuseView?.Invoke() == true
+            ? new SessionResponse { RequestId = r.RequestId, Error = new Error { Code = "busy", Message = message } } : ok(r);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // an Admin who answers 아니요 to the takeover
+    public async Task ControlRefused_GoesBackToTheView_AndKeepsTheReason(bool admin)
+    {
+        var h = new Harness(admin ? "Admin" : "User");
+        using var _ = h;
+        await h.StartAsync();
+        using var vm = new ViewerViewModel(h.Session, Device(), SessionMode.View, 0, h.Dialogs, new SolidDecoder());
+        h.Dialogs.ConfirmResult = false;
+        await vm.StartAsync();
+        RefuseControl(h);
+
+        await vm.SetModeCommand.ExecuteAsync("control");
+        Requested(h).Should().Equal(SessionMode.View, SessionMode.Control, SessionMode.View);
+        (vm.IsConnected, vm.IsControl).Should().Be((true, false));
+        vm.StatusText.Should().Contain("kim 님이 제어 중").And.Contain("보기").And.NotContain("보기 모드로 접속하거나");
+        h.Dialogs.Confirms.Should().HaveCount(admin ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task ControlRefused_ViewCannotBeReopened_TriesOnce_AndTheViewButtonStillWorks()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _h = h;
+        using var _vm = vm;
+        h.Dialogs.ConfirmResult = false;
+        await vm.StartAsync();
+        var refuse = true;
+        RefuseControl(h, () => refuse);
+
+        await vm.SetModeCommand.ExecuteAsync("control");
+        Requested(h).Should().HaveCount(3);
+        vm.IsConnected.Should().BeFalse();
+        vm.StatusText.Should().Contain("kim 님이 제어 중");
+
+        refuse = false;
+        await vm.SetModeCommand.ExecuteAsync("view");
+        vm.IsConnected.Should().BeTrue("보기 is the current mode, but nothing is connected");
+        await vm.SetModeCommand.ExecuteAsync("view");
+        Requested(h).Should().HaveCount(4, "already viewing");
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("reconnected")]
+    public async Task ControlRefused_WindowClosedOrNewerConnect_DoesNotReopen(string meanwhile)
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _h = h;
+        using var _vm = vm;
+        await vm.StartAsync();
+        Task? newer = null;
+        RefuseControl(h);
+        h.Dialogs.OnConfirm = () => // while the takeover question is open
+        {
+            if (meanwhile == "closed") vm.Dispose();
+            else newer = vm.ReconnectCommand.ExecuteAsync(null);
+        };
+        h.Dialogs.ConfirmResult = false;
+        await vm.SetModeCommand.ExecuteAsync("control");
+        if (newer != null) await newer;
+        await Task.Delay(100);
+        Requested(h).Should().Equal(meanwhile == "closed"
+            ? [SessionMode.View, SessionMode.Control] : [SessionMode.View, SessionMode.Control, SessionMode.View]);
+    }
+
+    [Fact]
+    public async Task ViewLimit_IsNotCalledAControlSession()
+    {
+        var (h, vm, _) = await MakeAsync(SessionMode.View);
+        using var _h = h;
+        using var _vm = vm;
+        RefuseControl(h, () => true, "다른 관리자가 이미 제어 중이거나 동시 세션 수 제한에 도달했습니다.");
+        await vm.StartAsync();
+        vm.StatusText.Should().Contain("보기").And.Contain("한도").And.NotContain("제어");
+    }
+
+    /// <summary>Before, while and after connecting the picture is covered and says so; the title does not claim 제어 either.</summary>
+    [Fact]
+    public void NotConnected_CoversThePicture() => TransferQueueTests.RunUi(async () =>
+    {
+        var (h, vm, _) = await MakeAsync();
+        using var _h = h;
+        using var _vm = vm;
+        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        h.Session.Post = a => ui.BeginInvoke(a);
+        var window = new ViewerWindow(vm);
+        var root = (System.Windows.FrameworkElement)window.Content;
+        root.DataContext = vm;
+        (bool Shown, string Text) Cover()
+        {
+            root.Measure(new System.Windows.Size(1280, 800));
+            root.Arrange(new System.Windows.Rect(0, 0, 1280, 800));
+            root.UpdateLayout();
+            var cover = (System.Windows.Controls.Border)window.FindName("NotConnected");
+            return (cover.Visibility == System.Windows.Visibility.Visible, ((System.Windows.Controls.TextBlock)cover.Child).Text);
+        }
+        vm.StatusText = "접속 요청 중…";
+        Cover().Should().Be((true, "접속 요청 중…"));
+        await vm.StartAsync();
+        Cover().Shown.Should().BeFalse();
+        vm.Title.Should().EndWith("제어");
+        await h.Agents[0].CloseAsync(h.Cts.Token);
+        await Harness.WaitUntil(() => !vm.IsConnected);
+        Cover().Should().Be((true, vm.StatusText));
+        vm.StatusText.Should().NotBeEmpty();
+        vm.Title.Should().NotContain("제어").And.Contain("연결 안 됨");
+    });
 
     [Fact]
     public async Task ToggleToControl_WithoutPermission_IsRefused()
