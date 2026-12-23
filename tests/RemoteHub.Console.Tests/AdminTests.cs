@@ -252,6 +252,59 @@ public class AdminViewModelTests
     }
 
     [Fact]
+    public async Task Permissions_ThatDidNotLoad_CannotBeSaved()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var respond = h.Http.Respond;
+        h.Http.Respond = r => r.RequestUri!.AbsolutePath.EndsWith("/permissions") && r.Method == HttpMethod.Get
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : respond(r);
+        vm.SelectedUser = vm.Users[0];
+        await Harness.WaitUntil(() => h.Dialogs.Errors.Count == 1);
+        vm.AddPermissionCommand.Execute(null);
+        vm.Permissions.Should().BeEmpty();
+        vm.StatusText.Should().Contain("불러오지 못해");
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        h.Http.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
+        h.Dialogs.Errors.Last().Should().Contain("다시 선택");
+
+        h.Http.Respond = respond;
+        vm.SelectedUser = null;
+        vm.SelectedUser = vm.Users[0];
+        await Harness.WaitUntil(() => vm.Permissions.Count == 1);
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        vm.StatusText.Should().Be("권한을 저장했습니다.");
+    }
+
+    [Fact]
+    public async Task Permissions_ALateAnswer_DoesNotReachAnotherAccount()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var respond = h.Http.Respond;
+        var late = new ManualResetEventSlim();
+        var kim = vm.Users[0];
+        h.Http.Respond = r =>
+        {
+            if (r.RequestUri!.AbsolutePath == "/api/admin/users/6/permissions") return FakeHandler.Json("""[{"scope":"customer","scopeId":0,"level":"control"}]""");
+            if (r.RequestUri.AbsolutePath == "/api/admin/users/5/permissions") late.Wait(5000);
+            return respond(r);
+        };
+        var first = Task.Run(() => vm.SelectedUser = kim);
+        await Harness.WaitUntil(() => h.Http.Requests.Last().RequestUri!.AbsolutePath == "/api/admin/users/5/permissions");
+        vm.SelectedUser = new UserDto { Id = 6, Login = "lee" };
+        await Harness.WaitUntil(() => vm.Permissions.Count == 1);
+        late.Set();
+        await first;
+        await Task.Delay(100);
+        vm.Permissions.Single().ScopeId.Should().Be(0, "kim's grants came after lee was picked");
+        await vm.SavePermissionsCommand.ExecuteAsync(null);
+        var put = h.Http.Requests.FindLastIndex(r => r.Method == HttpMethod.Put);
+        h.Http.Requests[put].RequestUri!.AbsolutePath.Should().Be("/api/admin/users/6/permissions");
+        h.Http.Bodies[put].Should().Contain("\"scopeId\":0").And.NotContain("\"scopeId\":1");
+    }
+
+    [Fact]
     public async Task EnrollCodes_ShowPlaintextOnce_CopyAndDelete()
     {
         var (vm, h) = Make(); using var _ = h;
