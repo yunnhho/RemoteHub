@@ -266,16 +266,27 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private int _remoteRequests;
     /// <summary>The folder whose list is on screen; null until the first one arrived.</summary>
     private string? _shownRemoteDir;
+    /// <summary>The folder of the latest request: the one on screen, or the one being opened.</summary>
+    private string? _requestedRemoteDir;
+
+    /// <summary>Uploads and new folders go to the folder on screen, not to a path typed but not opened yet.</summary>
+    private string RemoteTarget => _shownRemoteDir ?? RemoteDir;
+
+    /// <summary>Opens what the path box says.</summary>
+    [RelayCommand]
+    public Task RefreshRemoteAsync() => LoadRemoteAsync(RemoteDir);
+
+    /// <summary>After a transfer or a file operation: whatever the user is typing in the path box stays.</summary>
+    private Task ReloadRemoteAsync() => LoadRemoteAsync(_requestedRemoteDir ?? RemoteDir);
 
     /// <summary>
     /// The latest request wins: several can be under way on different sessions, and answers may arrive in any order.
-    /// When it fails, the path goes back to the folder on screen: uploads and new folders go where the path says.
+    /// When it fails, the path goes back to the folder on screen.
     /// </summary>
-    [RelayCommand]
-    public async Task RefreshRemoteAsync()
+    private async Task LoadRemoteAsync(string dir)
     {
         var request = ++_remoteRequests;
-        var dir = RemoteDir;
+        _requestedRemoteDir = dir;
         try
         {
             StatusText = "원격 목록을 가져오는 중…";
@@ -294,6 +305,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         {
             if (request != _remoteRequests) return;
             StatusText = ex.Message;
+            _requestedRemoteDir = _shownRemoteDir;
             if (_shownRemoteDir == null || _shownRemoteDir == dir) return;
             StatusText = "'" + (dir.Length == 0 ? "드라이브 목록" : dir) + "' 폴더를 열지 못했습니다: " + ex.Message;
             if (RemoteDir == dir) RemoteDir = _shownRemoteDir; // else the user is already typing another one
@@ -320,8 +332,9 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [RelayCommand]
     private async Task RemoteMkdirAsync()
     {
-        if (RemoteDir.Length == 0) { _dialogs.Error(NoFolderInDrives); return; }
-        if (PromptName("새 폴더", "폴더 이름") is { } name) await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(RemoteDir, name), "");
+        var remote = RemoteTarget;
+        if (remote.Length == 0) { _dialogs.Error(NoFolderInDrives); return; }
+        if (PromptName("새 폴더", "폴더 이름") is { } name) await RunOpAsync(FileOpKind.Mkdir, RemotePath.Combine(remote, name), "");
     }
 
     [RelayCommand(CanExecute = nameof(CanDownload))]
@@ -354,7 +367,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             }
             catch (Exception ex) { errors.Add(items.Count == 1 ? ex.Message : item.Name + " - " + ex.Message); }
         }
-        await RefreshRemoteAsync();
+        await ReloadRemoteAsync();
         if (errors.Count > 0) _dialogs.Error(Lines(errors), "파일 작업 실패");
     }
 
@@ -376,7 +389,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         try
         {
             await _service.OpAsync(kind, path, newPath, recursive, _cts.Token);
-            await RefreshRemoteAsync();
+            await ReloadRemoteAsync();
         }
         catch (Exception ex) when (IsReportable(ex)) { _dialogs.Error(ex.Message, "파일 작업 실패"); }
     }
@@ -389,8 +402,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private async Task UploadAsync(IList? selected)
     {
         var items = SelectedItems(selected, SelectedLocal);
-        if (RemoteDir.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
-        var remote = RemoteDir;
+        var remote = RemoteTarget;
+        if (remote.Length == 0) { _dialogs.Error("업로드할 원격 폴더를 먼저 선택하세요."); return; }
         var batch = NewBatch(UploadText, items, i => RemotePath.Combine(remote, i.Name), i => RemotePath.Combine(remote, i.Name), (item, onExists) => (p, state, ct) => item.IsDirectory
             ? _service.UploadFolderAsync(item.FullPath, remote, onExists, p, ct, state)
             : _service.UploadAsync(item.FullPath, RemotePath.Combine(remote, item.Name), onExists, p, ct, state));
@@ -494,7 +507,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (NoticeFor(heading, results) is { } notice) Finished?.Invoke(notice);
         RefreshLocal();
         if (results.Any(r => r.Stopped)) return; // the refresh would open a new session and clear the reason
-        await RefreshRemoteAsync();
+        await ReloadRemoteAsync();
     }
 
     private sealed record TransferResult(string Name, TransferPhase Phase, string Status, bool Stopped);

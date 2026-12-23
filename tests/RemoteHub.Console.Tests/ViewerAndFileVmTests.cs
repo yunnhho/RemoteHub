@@ -882,6 +882,58 @@ public class FileTransferViewModelTests : IDisposable
         agent.Dirs.Should().Equal(@"C:\inbox\n");
     }
 
+    [Theory]
+    [InlineData("upload")] [InlineData("mkdir")] [InlineData("rename")] [InlineData("delete")]
+    public async Task ReloadAfterAnAction_KeepsWhatIsTypedInThePathBox(string action)
+    {
+        foreach (var typed in new[] { @"C:\denied", @"C:\other" })
+        {
+            var (vm, agent, dialogs, h) = Make();
+            using var _ = h;
+            vm.RemoteDir = @"C:\inbox";
+            await vm.RefreshRemoteAsync();
+            agent.Listed.Clear();
+            vm.RemoteDir = typed;                                  // Enter not pressed yet
+            dialogs.Prompts.Enqueue("n");
+            vm.SelectedRemote = new FileItem { Name = "a", FullPath = @"C:\inbox\a" };
+
+            await (action switch
+            {
+                "upload" => vm.UploadCommand.ExecuteAsync(new List<FileItem> { Local("a", "new") }),
+                "mkdir" => vm.RemoteMkdirCommand.ExecuteAsync(null),
+                "rename" => vm.RemoteRenameCommand.ExecuteAsync(null),
+                _ => vm.RemoteDeleteCommand.ExecuteAsync(null),
+            });
+
+            agent.Listed.Should().Equal(@"C:\inbox");
+            vm.RemoteDir.Should().Be(typed);
+            vm.StatusText.Should().BeEmpty();
+            agent.Files.Keys.Concat(agent.Dirs).Should().NotContain(p => !p.StartsWith(@"C:\inbox\"), "it goes to the folder on screen");
+
+            await vm.RefreshRemoteCommand.ExecuteAsync(null);      // the button and Enter open what is typed
+            agent.Listed.Last().Should().Be(typed);
+        }
+    }
+
+    [Fact]
+    public async Task ReloadAfterATransfer_DoesNotUndoAFolderBeingOpened()
+    {
+        var (vm, agent, _, h) = Make();
+        using var _h = h;
+        vm.RemoteDir = @"C:\inbox";
+        await vm.RefreshRemoteAsync();
+        agent.Listed.Clear();
+        var answer = new TaskCompletionSource();
+        agent.HoldList = () => answer.Task;
+        var opening = vm.OpenRemoteAsync(new FileItem { Name = "sub", FullPath = @"C:\inbox\sub", IsDirectory = true });
+        var delete = vm.RemoteDeleteCommand.ExecuteAsync(new List<FileItem> { new() { Name = "a", FullPath = @"C:\inbox\a" } });
+        answer.SetResult();
+        await opening;
+        await delete;
+        agent.Listed.Should().Equal(@"C:\inbox\sub", @"C:\inbox\sub");
+        vm.RemoteDir.Should().Be(@"C:\inbox\sub");
+    }
+
     [Fact]
     public async Task RemoteDelete_SaysWhereAndForGood_AndDefaultsToNo()
     {
@@ -939,14 +991,16 @@ public class FileTransferViewModelTests : IDisposable
         await vm.UploadCommand.ExecuteAsync(new List<FileItem> { vm.LocalItems.First(i => i.Name == "proj") });
         agent.Files.Keys.Should().Contain(@"C:\d\proj\a.txt");
 
+        vm.RemoteDir = "";
+        await vm.RefreshRemoteAsync();
+        await vm.UploadCommand.ExecuteAsync(null);
+        dialogs.Errors.Should().ContainSingle().Which.Should().Contain("원격 폴더");
+
         agent.CorruptHash = true;
         await vm.DownloadCommand.ExecuteAsync(new List<FileItem> { new() { Name = "x", FullPath = @"C:\d\proj\a.txt" } });
         vm.Transfers.Last().IsFailed.Should().BeTrue();
         vm.Transfers.Last().Status.Should().Contain("무결성");
 
-        vm.RemoteDir = "";
-        await vm.UploadCommand.ExecuteAsync(null);
-        dialogs.Errors.Should().ContainSingle().Which.Should().Contain("원격 폴더");
         vm.LocalPath = "";
         await vm.DownloadCommand.ExecuteAsync(null);
         dialogs.Errors.Should().HaveCount(2);
