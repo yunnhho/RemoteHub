@@ -587,6 +587,7 @@ public class SessionRelayTests(ServerFixture f)
         session.Mode.Should().Be(SessionMode.View);
     }
 
+#pragma warning disable EF1003 // DDL takes no parameters; the values are a Guid and an int
     /// <summary>The device's mode changes cannot be audited: the insert fails after <paramref name="seconds"/>.</summary>
     private async Task<string> BreakModeAuditAsync(Guid deviceId, int seconds)
     {
@@ -603,6 +604,7 @@ public class SessionRelayTests(ServerFixture f)
         await using var db = f.Db();
         await db.Database.ExecuteSqlRawAsync("DROP TRIGGER " + trigger);
     }
+#pragma warning restore EF1003
 
     private async Task<(Setup S, RelaySession Session, WsPeer Console, WsPeer Helper)> DemotedAsync()
     {
