@@ -62,6 +62,19 @@ public class SettingsTests
         new ConsoleSettings { ServerUrl = "https://x", CertPin = string.Join(":", Enumerable.Repeat("AB", 32)) }.Validate().Should().BeNull();
 
     [Fact]
+    public void Pins_MayBeAList_SoTheNextCertificateCanBeAddedBeforeItGoesLive()
+    {
+        string a = new('A', 64), b = new('B', 64);
+        ConsoleSettings With(string pin) => new() { ServerUrl = "https://x", CertPin = pin };
+
+        With($"{a}, {b.ToLowerInvariant()};").Validate().Should().BeNull();
+        With($"{a}, {b.ToLowerInvariant()};").NormalizedPin.Should().Be($"{a},{b}");
+        With($"{a},{b[1..]}").Validate().Should().NotBeNull("one of them is wrong");
+        With($"{a}{b}").Validate().Should().NotBeNull();
+        With(" , ").NormalizedPin.Should().BeEmpty();
+    }
+
+    [Fact]
     public void WebSocketUri_MapsSchemeHostPortAndQuery()
     {
         var s = new ConsoleSettings { ServerUrl = "https://localhost:8443/" };

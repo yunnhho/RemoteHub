@@ -217,9 +217,9 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 로그인 엔드포인트 rate limit (IP당 분당 10회).
 - 접속 IP: 요청 처리 중 쓰는 감사 행에는 detail `ip`를 기록. 리버스 프록시 뒤라면 `RemoteHub:KnownProxies`에 프록시 IP를 넣어야 그 프록시의 `X-Forwarded-For`만 신뢰(rate limit·감사 IP가 실제 클라이언트). 비워 두면(기본) forwarded 헤더 무시.
 - 권한 수준 `control` = 그 PC의 SYSTEM 권한과 같음(파일 쓰기·전원·Ctrl+Alt+Del). Console 권한 화면에 경고 표시.
-- 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
+- 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. Console의 `certPin`도 목록이라 미리 넣어 둘 수 있음. 교체 절차는 `README.md` "서버 인증서 교체". 새 지문이나 주소를 받지 못한 PC는 클라이언트 setup의 "서버 정보 다시 적용"으로 고침(상태가 `cert_mismatch`·`unreachable`이고 `setup.json`이 `agent.json`과 다를 때만 보임, 설치된 exe의 `--write-config` 사용, 프록시·등록 유지). MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
 - 권한 판정(2026-12-21 결정): **보기는 모든 계정이 모든 장비에 가능**. 제어는 Admin이거나, 장비의 그룹에 대한 control 권한(그룹 없는 장비는 scopeId 0 "그룹 없음" 권한)이 있을 때만.
-- 비밀값: `ConnectionStrings__Db`, `Kestrel__Certificates__Default__Path/Password`, `RemoteHub__BootstrapAdminPassword` 등 환경 변수/user-secrets.
+- 설정과 비밀값: 설치된 서버는 `%ProgramData%\RemoteHub Server\appsettings.json`(관리자와 서비스 계정만 접근, 환경 변수보다 우선, 함께 백업됨), 개발은 user-secrets.
 - 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성.
 
 ## 서버 설치 (`--setup`)

@@ -30,7 +30,7 @@ dotnet run --project src/RemoteHub.Server             # https://localhost:8443
 dotnet run --project src/RemoteHub.Console            # 접속할 서버는 console.json에서 읽음 (아래)
 ```
 
-**Console 서버 설정:** 로그인 화면에는 아이디·비밀번호만 있습니다. 접속할 서버는 `%APPDATA%\RemoteHub\console.json`에 적고, Console을 설치하는 PC마다 이 파일을 함께 배포하세요. 파일이 없으면 `https://localhost:8443`에 접속합니다. `certPin`을 비우면 시스템 신뢰 검증을 씁니다.
+**Console 서버 설정:** 로그인 화면에는 아이디·비밀번호만 있습니다. 접속할 서버는 `%APPDATA%\RemoteHub\console.json`에 적고, Console을 설치하는 PC마다 이 파일을 함께 배포하세요. 파일이 없으면 `https://localhost:8443`에 접속합니다. `certPin`에는 지문을 쉼표로 구분해 여러 개 적을 수 있고, 비우면 시스템 신뢰 검증을 씁니다.
 
 ```json
 { "serverUrl": "https://hub:443", "certPin": "<인증서 SHA-256 지문>" }
@@ -106,5 +106,12 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 - **`control` 권한 = 그 PC의 관리자 권한.** 파일을 SYSTEM 권한으로 쓰고 전원을 끌 수 있으므로 꼭 필요한 사람에게만 주세요.
 - **로그인은 아이디·비밀번호뿐.** 2단계 인증과 첫 로그인 비밀번호 변경이 없어 비밀번호가 유출되면 그대로 로그인됩니다. 특히 Admin은 모든 PC에서 SYSTEM 터미널을 쓸 수 있으니 길고 고유한 비밀번호를 쓰고, 서버는 사내망·VPN에서만 접근하게 하세요.
 - **제어 15분 유휴 → 보기 모드.** 입력이 없으면 화면은 유지된 채 보기로 바뀌고, 뷰어의 "제어 다시 얻기"로 돌아옵니다.
-- **서버 인증서 교체.** 교체 전에 `RemoteHub__AgentCertPins`에 현재·다음 지문(쉼표 구분)을 넣고 Agent들이 한 번 접속한 뒤 인증서를 바꾸세요. 아니면 모든 Agent가 연결을 거부합니다.
-- **리버스 프록시 뒤에 둘 때** `RemoteHub__KnownProxies__0=<프록시 IP>`를 설정해야 감사·rate limit에 실제 접속 IP가 남습니다.
+- **서버 설정은 `%ProgramData%\RemoteHub Server\appsettings.json`에 적습니다.** 이 파일의 값이 환경 변수보다 우선하고 함께 백업됩니다. 고친 뒤 서비스 `RemoteHubServer`를 다시 시작해야 적용됩니다. 항목은 `src/RemoteHub.Server/README.md`에 있습니다. 예: 감사 로그를 1년만 보관 `"Audit": { "RetentionDays": 365 }`
+- **서버 인증서 교체.** 인증서는 10년짜리이고 지문으로만 확인하므로, 개인키가 유출됐을 때처럼 일부러 바꿀 때만 필요합니다. 순서를 지키지 않으면 Agent와 Console이 모두 연결을 거부합니다.
+  1. 새 인증서를 만듭니다: `pwsh tools/dev-cert.ps1 -Password <새 비밀번호> -DnsNames <서버 주소> -OutFile <폴더>\hub.pfx`. 출력된 `PIN`이 새 지문입니다. 현재 지문은 `console.json`에 있습니다.
+  2. 서버의 `appsettings.json`에 `"RemoteHub": { "AgentCertPins": "<현재 지문>,<새 지문>" }`을 넣고 서비스를 다시 시작합니다. Agent는 접속할 때 이 목록을 받아 저장합니다.
+  3. 관리자 PC마다 `console.json`의 `certPin`을 `"<현재 지문>,<새 지문>"`으로 바꾸고 Console을 다시 켭니다. 감시 PC에서는 `console.json`을 바꾼 뒤 `monitor-server.ps1 -Install`을 다시 실행합니다(감시 작업은 설치할 때의 지문을 씁니다).
+  4. 모든 PC가 한 번씩 접속했으면 서버의 `%ProgramData%\RemoteHub Server\hub.pfx`에 새 파일을 덮어써 복사하고(파일 이름은 `hub.pfx`로 유지), `appsettings.json`의 `Kestrel` > `Certificates` > `Default` > `Password`를 새 비밀번호로 바꾼 뒤 서비스를 다시 시작합니다.
+  5. 현장 배포용 `setup.json`의 `certPin`을 새 지문으로 바꿉니다. 2번과 3번에서 넣은 목록에서도 현재 지문을 지우고 다시 적용합니다. 교체 전의 백업을 복구하면 옛 인증서도 돌아옵니다.
+- **서버 주소나 인증서가 바뀌어 연결되지 않는 PC.** 새 `setup.json`을 Agent 설치 폴더에 넣고 그 PC에서 `RemoteHubAgentSetup.exe`를 실행한 뒤 "서버 정보 다시 적용"을 누릅니다. 이 버튼은 연결이 안 되고 `setup.json`이 PC의 설정과 다를 때만 나옵니다. 등록과 프록시 설정은 그대로이고 새 등록 코드도 필요 없습니다.
+- **리버스 프록시 뒤에 둘 때** 서버 `appsettings.json`에 `"RemoteHub": { "KnownProxies": ["<프록시 IP>"] }`를 넣어야 감사·rate limit에 실제 접속 IP가 남습니다.
