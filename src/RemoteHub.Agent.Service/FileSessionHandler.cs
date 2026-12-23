@@ -278,7 +278,7 @@ namespace RemoteHub.Agent.Service
             var done = new FileComplete { TransferId = transferId };
             try
             {
-                if (!File.Exists(part)) using (File.Create(part)) { }
+                if (up.Size == 0 && !File.Exists(part)) using (File.Create(part)) { }
                 done.Sha256Hex = Sha256File(part, new FileInfo(part).Length);
                 if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
                 {
@@ -291,14 +291,41 @@ namespace RemoteHub.Agent.Service
                     // One step: a crash between deleting the old file and moving the part must not lose both.
                     if (File.Exists(up.Path)) File.Replace(part, up.Path, null, true);
                     else File.Move(part, up.Path);
-                    File.Delete(up.Path + PartShaSuffix);
-                    if (_parts != null) _parts.Remove(up.Path);
                     done.Ok = true;
                 }
             }
-            catch (Exception ex) when (IsFileError(ex)) { done.Ok = false; done.Error = ToError(ex); }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                done.Ok = !File.Exists(part) && AlreadyStored(up);
+                if (done.Ok) done.Sha256Hex = up.Sha;
+                else done.Error = ToError(ex);
+            }
+            if (done.Ok) ForgetPart(up.Path);
             Log.Info("file upload " + up.Path + " ok=" + done.Ok);
             await SendAsync(MsgType.FileComplete, done, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>After a reconnect the check of the old session may still run on the same part, and stores the file first.</summary>
+        private bool AlreadyStored(Upload up)
+        {
+            try
+            {
+                var stored = new FileInfo(up.Path);
+                return stored.Exists && (ulong)stored.Length == up.Size
+                    && string.Equals(Sha256File(up.Path, stored.Length), up.Sha, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot check " + up.Path, ex); return false; }
+        }
+
+        /// <summary>The file is stored: a hash record that cannot be deleted now (another session may be deleting it) is left to the sweep.</summary>
+        private void ForgetPart(string path)
+        {
+            try
+            {
+                File.Delete(path + PartShaSuffix);
+                if (_parts != null) _parts.Remove(path);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot delete the hash record of " + path, ex); }
         }
 
         // ---- download ----

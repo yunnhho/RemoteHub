@@ -19,10 +19,12 @@ namespace RemoteHub.Agent.Service.Tests
         public readonly BlockingCollection<byte[]> Sent = new BlockingCollection<byte[]>();
         public bool Disposed;
         public bool FailSends;
+        public Action<Envelope> OnSend;
 
         public Task SendAsync(byte[] message, CancellationToken ct)
         {
             if (FailSends || Disposed) throw new IOException("send failed");
+            if (OnSend != null) OnSend(Envelope.Parser.ParseFrom(message));
             Sent.Add(message);
             return Task.FromResult(0);
         }
