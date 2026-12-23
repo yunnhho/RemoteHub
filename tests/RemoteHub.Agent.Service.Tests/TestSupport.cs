@@ -18,6 +18,8 @@ namespace RemoteHub.Agent.Service.Tests
         public readonly BlockingCollection<byte[]> Sent = new BlockingCollection<byte[]>();
         public bool Disposed;
         public bool FailSends;
+        /// <summary>Runs right after a message went out, i.e. between two steps of the code under test.</summary>
+        public Action<MsgType> AfterSend = t => { };
         public Action<Envelope> OnSend;
 
         public Task SendAsync(byte[] message, CancellationToken ct)
@@ -25,6 +27,7 @@ namespace RemoteHub.Agent.Service.Tests
             if (FailSends || Disposed) throw new IOException("send failed");
             if (OnSend != null) OnSend(Envelope.Parser.ParseFrom(message));
             Sent.Add(message);
+            AfterSend(Envelope.Parser.ParseFrom(message).Type);
             return Task.FromResult(0);
         }
 

@@ -14,26 +14,9 @@ namespace RemoteHub.Agent.Service.Tests
     /// <summary>SEC-2b: a user of the PC swaps a folder for a link; the SYSTEM service must not write or delete behind it.</summary>
     public class FileSessionLinkTests : IDisposable
     {
-        /// <summary>Runs something right after a message went out, i.e. between two steps of the handler.</summary>
-        private sealed class HookedTransport : IMessageTransport
-        {
-            public readonly FakeTransport Inner = new FakeTransport();
-            public Action<MsgType> AfterSend = t => { };
-
-            public async Task SendAsync(byte[] message, CancellationToken ct)
-            {
-                await Inner.SendAsync(message, ct);
-                AfterSend(Envelope.Parser.ParseFrom(message).Type);
-            }
-
-            public Task<byte[]> ReceiveAsync(CancellationToken ct) { return Inner.ReceiveAsync(ct); }
-            public Task CloseAsync(CancellationToken ct) { return Inner.CloseAsync(ct); }
-            public void Dispose() { Inner.Dispose(); }
-        }
-
         private static readonly byte[] Data = Encoding.ASCII.GetBytes("hello world!");
         private readonly TempDir _temp = new TempDir();
-        private readonly HookedTransport _transport = new HookedTransport();
+        private readonly FakeTransport _transport = new FakeTransport();
         private readonly FileSessionHandler _h;
         private readonly string _dir, _victim;
 
@@ -52,7 +35,7 @@ namespace RemoteHub.Agent.Service.Tests
 
         private T Expect<T>(MsgType type, MessageParser<T> parser) where T : IMessage<T>
         {
-            var env = _transport.Inner.Next();
+            var env = _transport.Next();
             Assert.Equal(type, env.Type);
             return parser.ParseFrom(env.Payload);
         }
@@ -164,6 +147,11 @@ namespace RemoteHub.Agent.Service.Tests
             await Send(MsgType.FileOp, new FileOp { Kind = FileOpKind.Delete, Path = renamed, Recursive = true });
             Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
             Assert.False(Directory.Exists(renamed));
+
+            Links.Junction(Path.Combine(_dir, "inside"), _victim);
+            await Send(MsgType.FileOp, new FileOp { Kind = FileOpKind.Delete, Path = _dir, Recursive = true });
+            Assert.True(Expect(MsgType.FileOpResult, FileOpResult.Parser).Ok);
+            Assert.False(Directory.Exists(_dir));
             Assert.Equal("keep", File.ReadAllText(Path.Combine(_victim, "a.txt")));
         }
     }
