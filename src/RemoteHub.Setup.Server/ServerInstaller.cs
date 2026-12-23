@@ -32,7 +32,7 @@ namespace RemoteHub.Setup.Server
         public ServerResult(string certPin, bool adminCreated, string warning) { CertPin = certPin; AdminCreated = adminCreated; Warning = warning; }
         public string CertPin { get; private set; }
         public bool AdminCreated { get; private set; }
-        /// <summary>Installed, but something needs attention. Null = nothing.</summary>
+        /// <summary>Installed, but something needs attention. "" = nothing.</summary>
         public string Warning { get; private set; }
     }
 
@@ -49,6 +49,8 @@ namespace RemoteHub.Setup.Server
 
         private readonly string _payload;
         private readonly SetupLog _log;
+        /// <summary>Folder of the backup made by the last --setup; "" = none.</summary>
+        private string _backup = "";
 
         public ServerInstaller(string folder, SetupLog log)
         {
@@ -79,6 +81,8 @@ namespace RemoteHub.Setup.Server
             // Before the settings file exists: from then on a retry takes the update path, which leaves the firewall alone.
             report("방화벽을 설정하는 중입니다...");
             AllowFirewall(input.IpRanges);
+            report("서버 파일을 복사하는 중입니다...");
+            StageFiles();
             report("Windows 서비스를 준비하는 중입니다...");
             CreateService();
             StopService();
@@ -88,16 +92,21 @@ namespace RemoteHub.Setup.Server
                 { "serverHost", input.Host }, { "adminLogin", input.AdminLogin }, { "adminPassword", input.AdminPassword },
                 { "serviceAccount", ServiceAccount }, { "update", false },
             });
-            report("서버 파일을 복사하는 중입니다...");
-            ReplaceFiles();
+            SwapFiles();
             report("서버를 시작하는 중입니다...");
             StartService();
+            DeleteOldFiles();
             return result;
         }
 
-        /// <summary>Backup → migrate → replace files. When the database step fails the previous version is started again.</summary>
+        /// <summary>
+        /// Copy next to the running version → stop → back up and migrate → swap folders → start. Until the new version answers, a failure
+        /// leaves the previous files: they are started again and refuse a database that was already migrated (Bootstrap.UnknownMigrationAsync).
+        /// </summary>
         public ServerResult Update(Action<string> report)
         {
+            report("새 서버 파일을 복사하는 중입니다...");
+            StageFiles();
             report("서버를 멈추는 중입니다...");
             CreateService(); // repairs a deleted service
             StopService();
@@ -107,17 +116,28 @@ namespace RemoteHub.Setup.Server
                 report("데이터베이스를 백업하고 업데이트하는 중입니다...");
                 result = RunServerSetup(new Dictionary<string, object> { { "serviceAccount", ServiceAccount }, { "update", true } });
                 report("서버 파일을 바꾸는 중입니다...");
-                ReplaceFiles();
+                SwapFiles();
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                TryStartPreviousVersion();
-                throw;
+                _log.Write("update failed: " + ex);
+                report("업데이트하지 못해 이전 버전을 시작하는 중입니다...");
+                throw new SetupException(ex.Message + "\n\n" + (TryStartPreviousVersion()
+                    ? "이전 버전의 서버를 다시 시작했습니다."
+                    : "이전 버전의 서버도 시작되지 않았습니다. 데이터베이스가 이미 새 버전으로 바뀌었으면 이전 버전은 시작하지 않습니다. 이 프로그램을 다시 실행해 업데이트를 마치거나, README의 \"업데이트 되돌리기\"를 따르세요." + BackupNote));
             }
             report("서버를 시작하는 중입니다...");
-            StartService();
+            try { StartService(); }
+            catch (SetupException ex)
+            {
+                throw new SetupException("새 버전을 설치했지만 시작을 확인하지 못했습니다. " + ex.Message
+                    + "\n\n계속 시작되지 않으면 README의 \"업데이트 되돌리기\"를 따르세요." + BackupNote);
+            }
+            DeleteOldFiles();
             return result;
         }
+
+        private string BackupNote { get { return _backup.Length == 0 ? "" : "\n업데이트 전 백업: " + _backup; } }
 
         private void InstallSqlServer()
         {
@@ -138,6 +158,7 @@ namespace RemoteHub.Setup.Server
             if (!PcFacts.ServiceExists(Service))
                 Sc("create " + Service + " binPath= \"\\\"" + Path.Combine(InstallDir, ExeName) + "\\\"\" obj= \"" + ServiceAccount
                     + "\" start= auto depend= \"" + EnvironmentCheck.SqlService + "\" DisplayName= \"RemoteHub Server\"");
+            Sc("config " + Service + " start= auto"); // restore-server.ps1 -NoStart leaves it disabled
             Sc("failure " + Service + " reset= 86400 actions= restart/60000/restart/60000/restart/60000");
             Sc("failureflag " + Service + " 1"); // also when it stops with an error code
             // The service account may not create an event source itself.
@@ -189,12 +210,19 @@ namespace RemoteHub.Setup.Server
             }
         }
 
-        private void TryStartPreviousVersion()
+        private bool TryStartPreviousVersion()
         {
-            _log.Write("update failed, starting the installed files again; the database backup is in SQL Server's default backup folder");
-            if (!File.Exists(Path.Combine(InstallDir, ExeName))) return;
-            try { StartService(); }
-            catch (SetupException ex) { _log.Write("previous version did not start: " + ex.Message); }
+            if (!File.Exists(Path.Combine(InstallDir, ExeName))) return false;
+            try
+            {
+                StartService();
+                return true;
+            }
+            catch (SetupException ex)
+            {
+                _log.Write("previous version did not start: " + ex.Message);
+                return false;
+            }
         }
 
         /// <summary>The password goes through stdin and is never logged.</summary>
@@ -207,34 +235,56 @@ namespace RemoteHub.Setup.Server
             _log.Write("server --setup exit code " + r.ExitCode + (json == null ? " " + r.Output : ""));
             if (json == null) throw new SetupException("서버 설정 프로그램이 실행되지 않았습니다. (오류 코드 " + r.ExitCode + ")");
             var d = SetupJson.Parse(json);
+            _backup = SetupJson.GetString(d, "backup");
+            if (_backup.Length > 0) _log.Write("backup before update: " + _backup);
             if (SetupJson.GetString(d, "ok") != "True") throw new SetupException(SetupJson.GetString(d, "error"));
             return new ServerResult(SetupJson.GetString(d, "certPin"), SetupJson.GetString(d, "adminCreated") == "True", SetupJson.GetString(d, "warning"));
         }
 
-        /// <summary>Copies next to the old files first, then swaps folders, so a failed copy leaves the old version intact.</summary>
-        private void ReplaceFiles()
+        private static string NewDir { get { return InstallDir + ".new"; } }
+        private static string OldDir { get { return InstallDir + ".old"; } }
+
+        /// <summary>Everything that needs time or disk space, before the server is stopped or the database changed.</summary>
+        private void StageFiles()
         {
-            string fresh = InstallDir + ".new", old = InstallDir + ".old";
-            try
+            MoveFiles("서버 파일을 복사하지 못했습니다.", () =>
             {
-                if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
-                if (Directory.Exists(old) && !Directory.Exists(InstallDir)) MoveWithRetry(old, InstallDir); // an earlier swap was cut off
-                if (Directory.Exists(old)) Directory.Delete(old, true);
-                Folders.Copy(Path.Combine(_payload, "Server"), fresh);
-                if (Directory.Exists(InstallDir)) MoveWithRetry(InstallDir, old);
-                try { MoveWithRetry(fresh, InstallDir); }
+                if (Directory.Exists(NewDir)) Directory.Delete(NewDir, true);
+                if (Directory.Exists(OldDir) && !Directory.Exists(InstallDir)) MoveWithRetry(OldDir, InstallDir); // an earlier swap was cut off
+                if (Directory.Exists(OldDir)) Directory.Delete(OldDir, true);
+                Folders.Copy(Path.Combine(_payload, "Server"), NewDir);
+            });
+        }
+
+        /// <summary>Only renames. A failure puts the old version back.</summary>
+        private void SwapFiles()
+        {
+            MoveFiles("서버 파일을 바꾸지 못했습니다.", () =>
+            {
+                if (Directory.Exists(InstallDir)) MoveWithRetry(InstallDir, OldDir);
+                try { MoveWithRetry(NewDir, InstallDir); }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
-                    if (Directory.Exists(old)) MoveWithRetry(old, InstallDir);
+                    if (Directory.Exists(OldDir)) MoveWithRetry(OldDir, InstallDir);
                     throw;
                 }
-            }
+            });
+        }
+
+        private void MoveFiles(string failure, Action work)
+        {
+            try { work(); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                _log.Write("replace files: " + ex);
-                throw new SetupException("서버 파일을 복사하지 못했습니다. (" + ex.Message + ")");
+                _log.Write(failure + " " + ex);
+                throw new SetupException(failure + " (" + ex.Message + ")");
             }
-            try { if (Directory.Exists(old)) Directory.Delete(old, true); }
+        }
+
+        /// <summary>Called once the new version answers.</summary>
+        private void DeleteOldFiles()
+        {
+            try { if (Directory.Exists(OldDir)) Directory.Delete(OldDir, true); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { _log.Write("old files kept: " + ex.Message); }
         }
 

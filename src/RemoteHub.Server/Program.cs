@@ -47,6 +47,7 @@ builder.Services.AddSingleton<UserKicker>();
 builder.Services.AddScoped<ConsoleSocket>();
 builder.Services.AddHostedService<BootstrapService>(); // first: the others expect a migrated database
 builder.Services.AddHostedService<Housekeeping>();
+builder.Services.AddSingleton<WriteProbe>();
 builder.Services.AddSingleton<Backups>();
 builder.Services.AddHostedService<BackupService>();
 

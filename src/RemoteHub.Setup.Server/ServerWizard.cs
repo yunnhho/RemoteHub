@@ -57,7 +57,7 @@ namespace RemoteHub.Setup.Server
                 r => ShowDone("업데이트가 끝났습니다", r, "기존 설정, 계정, 인증서를 그대로 유지했습니다."), ex => ShowFailure("업데이트하지 못했습니다", ex, CheckPc)),
                 TextLine("이 PC에 RemoteHub 서버가 이미 설치되어 있습니다. 계정, 장비, 인증서, 방화벽 설정은 그대로 유지됩니다."),
                 ErrorLine("모든 Console이 로그아웃되고 진행 중인 원격 접속과 파일 전송이 끊깁니다."),
-                TextLine("시작 전에 데이터베이스를 SQL Server 기본 백업 폴더에 백업합니다."));
+                TextLine("시작 전에 데이터베이스, 설정, 인증서를 백업합니다. (기본 폴더 D:\\RH_Backup, 이름 끝이 before-update)"));
         }
 
         private void AskDetails(string error)
@@ -111,7 +111,7 @@ namespace RemoteHub.Setup.Server
         private void ShowDone(string title, ServerResult r, string message)
         {
             var host = Input(_host, false);
-            ShowPage(title, "배포 파일 저장...", () => SaveFiles(host.Text.Trim(), r.CertPin), TextLine(message), r.Warning == null ? TextLine("매일 새벽 2시에 자동으로 백업합니다. (기본 폴더 D:\\RH_Backup)") : ErrorLine(r.Warning),
+            ShowPage(title, "배포 파일 저장...", () => SaveFiles(host.Text.Trim(), r.CertPin), TextLine(message), r.Warning.Length == 0 ? TextLine("매일 새벽 2시에 자동으로 백업합니다. (기본 폴더 D:\\RH_Backup)") : ErrorLine(r.Warning),
                 TextLine("다른 PC에 필요한 파일 2개를 저장하세요.\n· setup.json: Agent 설치 폴더에 넣어 현장에 배포\n· console.json: 관리자 PC의 %APPDATA%\\RemoteHub 폴더에 복사"),
                 TextLine("파일에 적을 서버 주소"), host, TextLine("인증서 지문: " + r.CertPin));
         }

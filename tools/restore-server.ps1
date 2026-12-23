@@ -1,11 +1,14 @@
 ﻿# Restores a RemoteHub server from a daily backup folder (RemoteHub.bak, appsettings.json, hub.pfx), on this or on a new PC.
 # New PC: run RemoteHubServerSetup.exe first (same version as the lost server or newer), give the PC the old server's address, then as administrator:
 #   powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup D:\RH_Backup\20261222-020000
+# Going back to an older server version (README, 업데이트 되돌리기): add -NoStart, then run the old RemoteHubServerSetup.exe. The installed
+# newer version must not start in between: it would update the database again.
 # What is on this PC now is saved first. -Force goes on when that is impossible because the present database is damaged.
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][string]$Backup,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$NoStart
 )
 $ErrorActionPreference = 'Stop'
 $service = 'RemoteHubServer'
@@ -50,7 +53,10 @@ try {
     $files = (Invoke-Sql 'RESTORE FILELISTONLY FROM DISK = @f' @{ '@f' = $copy }).Rows
 
     Write-Host '2/5 서버 중지'
+    # Disabled: Windows restarts a server that crashed after a minute, which would be in the middle of the restore.
+    Set-Service $service -StartupType Disabled
     Stop-Service $service
+    $restored = $false
     try {
         Write-Host '3/5 지금 상태 보관'
         $before = Join-Path $dataDir "before-restore-$stamp"
@@ -100,10 +106,24 @@ END CATCH
         Copy-Item -LiteralPath $newSettings -Destination $settingsFile -Force
         $connection.PSBase.InitialCatalog = $database
         [void](Invoke-Sql 'EXEC dbo.usp_GrantServiceAccount @a' @{ '@a' = "NT SERVICE\$service" })
+        $restored = $true
     }
-    finally { Start-Service $service }
+    finally {
+        if (-not ($NoStart -and $restored)) {
+            Set-Service $service -StartupType Automatic
+            Start-Service $service
+        }
+    }
 }
 finally { Remove-Item -LiteralPath $copy }
+
+$devices = (Invoke-Sql 'SELECT COUNT(*) AS N FROM dbo.Devices').Rows[0].N
+Write-Host "    복구한 DB에 등록된 장비: ${devices}대"
+if ($devices -eq 0) { Write-Warning '등록된 장비가 없습니다. 새로 설치한 서버의 빈 백업을 고른 것이 아닌지 확인하세요.' }
+if ($NoStart) {
+    Write-Host '복구했습니다. 서버는 꺼 둔 상태입니다. 이제 이전 버전의 RemoteHubServerSetup.exe를 실행하세요.'
+    return
+}
 
 Write-Host '5/5 서버 확인'
 # Only for this request to localhost: the certificate is self-signed.

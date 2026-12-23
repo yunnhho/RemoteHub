@@ -20,6 +20,7 @@ namespace RemoteHub.Agent.Service.Tests
                 Assert.False(AgentSettings.WriteConfig(file, "", "", "", ""));
                 Assert.False(File.Exists(file));
                 Assert.True(AgentSettings.WriteConfig(file, "https://hub:443/", "AB", "123", ""));
+                Assert.Equal(new[] { file }, Directory.GetFiles(dir)); // device.dat and the rest are not its business
                 Assert.False(AgentSettings.WriteConfig(file, "", "", "", ""));
                 var s = AgentSettings.Load(file);
                 Assert.Equal("https://hub:443", s.ServerUrl);

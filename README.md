@@ -30,7 +30,7 @@ dotnet run --project src/RemoteHub.Server             # https://localhost:8443
 dotnet run --project src/RemoteHub.Console            # 접속할 서버는 console.json에서 읽음 (아래)
 ```
 
-**Console 서버 설정:** 로그인 화면에는 아이디·비밀번호만 있습니다. 접속할 서버는 `%APPDATA%\RemoteHub\console.json`에 적고, Console을 설치하는 PC마다 이 파일을 함께 배포하세요. 파일이 없으면 `https://localhost:8443`에 접속합니다. `certPin`을 비우면 시스템 신뢰 검증을 씁니다.
+**Console 서버 설정:** 로그인 화면에는 아이디·비밀번호만 있습니다. 접속할 서버는 `%APPDATA%\RemoteHub\console.json`에 적고, Console을 설치하는 PC마다 이 파일을 함께 배포하세요. 파일이 없으면 `https://localhost:8443`에 접속합니다. `certPin`에는 지문을 쉼표로 구분해 여러 개 적을 수 있고, 비우면 시스템 신뢰 검증을 씁니다.
 
 ```json
 { "serverUrl": "https://hub:443", "certPin": "<인증서 SHA-256 지문>" }
@@ -41,13 +41,13 @@ dotnet run --project src/RemoteHub.Console            # 접속할 서버는 cons
 ## setup 프로그램
 
 ```powershell
-pwsh tools/build-setup.ps1 -Prereqs <폴더>     # dist\Server, dist\Agent 생성
+pwsh tools/build-setup.ps1 -Prereqs <폴더> -Version 1.0.9     # dist\Server, dist\Agent 생성
 pwsh tools/build-setup.ps1 -WithoutPrereqs     # .NET 4.8·SQL Server Express가 이미 있는 PC용 작은 빌드
 ```
 
-`-Prereqs` 폴더에는 Microsoft에서 받은 오프라인 설치 파일 `ndp48-x86-x64-allos-enu.exe`와 `SQLEXPR*.exe`(x64)를 둡니다. 스크립트가 Microsoft 서명을 확인합니다.
+`-Version`은 서버와 Agent MSI를 포함해 만드는 모든 파일의 버전입니다. 빼면 `Directory.Build.props`의 버전을 씁니다. `-Prereqs` 폴더에는 Microsoft에서 받은 오프라인 설치 파일 `ndp48-x86-x64-allos-enu.exe`와 `SQLEXPR*.exe`(x64)를 둡니다. 스크립트가 Microsoft 서명을 확인합니다.
 
-1. **서버 PC**: `dist\Server` 폴더를 복사해 `RemoteHubServerSetup.exe`를 실행합니다. 끝나면 `setup.json`과 `console.json`을 저장합니다. 다시 실행하면 DB를 백업하고 업데이트합니다.
+1. **서버 PC**: `dist\Server` 폴더를 복사해 `RemoteHubServerSetup.exe`를 실행합니다. 끝나면 `setup.json`과 `console.json`을 저장합니다. 새 버전의 setup을 실행하면 백업한 뒤 업데이트합니다. **되돌릴 수 있도록 이전 버전의 `dist\Server` 폴더를 보관하세요.**
 2. **관리자 PC**: `console.json`을 `%APPDATA%\RemoteHub`에 넣고 Console 폴더를 복사해 실행합니다.
 3. **현장 PC**: `dist\Agent` 폴더에 `setup.json`을 넣어 통째로 배포합니다. 담당자는 `RemoteHubAgentSetup.exe`를 실행해 등록 코드만 입력합니다.
 
@@ -58,7 +58,7 @@ pwsh tools/build-setup.ps1 -WithoutPrereqs     # .NET 4.8·SQL Server Express가
 ## Agent 설치 (MSI 직접 실행)
 
 ```powershell
-dotnet build src/RemoteHub.Agent.Setup -c Release -p:Platform=x64   # x86도 동일
+dotnet build src/RemoteHub.Agent.Setup -c Release -p:Platform=x64 -p:Version=1.0.9   # x86도 동일. MSI와 안에 든 Agent의 버전이 함께 정해짐
 msiexec /i RemoteHubAgent-x64.msi /qn SERVER_URL=https://hub:443 CERT_PIN=<sha256> ENROLL_CODE=<등록 코드>
 msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>    # 앱 제거 화면에는 제거 버튼 없음
 ```
@@ -69,7 +69,7 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 **자동 업데이트는 64비트 PC만 지원합니다.** 릴리스에는 x64 MSI만 올리세요. 32비트 PC도 배포 대상이면 x64 MSI를 받지만 설치에 실패하고, 기존 Agent는 계속 동작합니다("배포 현황"에는 실패로 나옵니다). 32비트 PC는 별도 그룹에 넣어 배포 대상에서 빼고, 그 PC에서 새 버전의 `RemoteHubAgent-x86.msi`를 관리자 권한으로 직접 실행해 업데이트합니다. 보호 비밀번호가 설정되어 있으면 위 제거 명령으로 먼저 제거한 뒤 설치하세요(다시 등록할 필요는 없습니다).
 
-업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`). 서명은 MSI의 버전과 해시를 함께 묶으므로, 출력된 버전·SHA256·서명을 그대로 Console 관리 > 릴리스에 등록하세요(버전이 다르면 서버가 거부). 같은 버전이 5번 실패하면 Agent는 다음 접속까지 그 버전을 포기합니다. 릴리스 목록의 "배포 현황"에서 몇 대가 끝났는지 보고, 릴리스를 고르면 아래에 아직 업데이트되지 않은 PC와 이유(오프라인, 실패 단계와 오류 코드)가 나옵니다. 고친 새 버전을 시범 그룹에만 올릴 때는 문제가 있던 이전 버전의 [배포 중지]도 누르세요. 누르지 않으면 나머지 PC는 이전 버전을 계속 받습니다.
+업데이트 패키지 서명: `pwsh tools/sign-package.ps1 -Package <msi>` (개인키 `secrets/update-signing-key.xml`). 서명은 MSI의 버전과 해시를 함께 묶으므로, 출력된 버전·SHA256·서명을 그대로 Console 관리 > 릴리스에 등록하세요(버전이 다르면 서버가 거부). MSI와 안에 든 Agent의 버전이 다르면 스크립트가 서명하지 않습니다. 같은 버전이 5번 실패하면 Agent는 다음 접속까지 그 버전을 포기합니다. 릴리스 목록의 "배포 현황"에서 몇 대가 끝났는지 보고, 릴리스를 고르면 아래에 아직 업데이트되지 않은 PC와 이유(오프라인, 실패 단계와 오류 코드)가 나옵니다. 고친 새 버전을 시범 그룹에만 올릴 때는 문제가 있던 이전 버전의 [배포 중지]도 누르세요. 누르지 않으면 나머지 PC는 이전 버전을 계속 받습니다.
 
 ## 백업과 복구
 
@@ -83,14 +83,22 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 1. 새 PC에 D: 디스크를 준비하고 `RemoteHubServerSetup.exe`로 서버를 설치합니다(잃은 서버와 같은 버전이거나 더 새 버전). 여기서 입력한 관리자 계정은 복구하면 백업의 계정으로 바뀝니다. `setup.json`과 `console.json`은 저장할 필요가 없습니다.
 2. 새 PC가 예전 서버의 주소(DNS 이름 또는 IP)를 쓰게 합니다. 주소가 같고 인증서도 함께 복구되므로 Agent와 Console은 고칠 것이 없습니다.
-3. 가장 최근 백업 폴더를 새 PC에 복사하고, 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <백업 폴더>` (`dist\Server`와 `tools`에 있음)
-4. "복구했습니다"가 나오면 Console에 예전 계정으로 로그인해 PC들이 온라인이 되는지 확인합니다.
+3. 가장 최근 백업 폴더를 새 PC에 복사하고(예전 서버의 D: 디스크를 그대로 달았다면 **새 PC에 서버를 설치한 뒤에 생긴 폴더는 제외**합니다. 새 서버가 켜지자마자 빈 데이터베이스를 백업했을 수 있습니다), 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <백업 폴더>` (`dist\Server`와 `tools`에 있음)
+4. "복구했습니다"와 함께 나오는 등록된 장비 수가 예전과 맞는지 보고, Console에 예전 계정으로 로그인해 PC들이 온라인이 되는지 확인합니다.
 
-같은 PC에서 며칠 전으로 되돌릴 때는 3번부터 합니다. 스크립트가 지금 상태를 먼저 보관하고 그 위치를 알려 줍니다. 백업 뒤에 등록한 PC와 바꾼 계정·권한은 없어지며, 그 PC들은 다시 등록해야 합니다.
+**업데이트 되돌리기:** 서버 setup은 데이터베이스를 바꾸기 전에 `D:\RH_Backup\<날짜-시각>-before-update` 폴더에 정기 백업과 같은 형식으로 백업하고, 백업하지 못하면 업데이트하지 않습니다. 이 폴더는 자동으로 지우지 않으니 필요 없어지면 직접 지우세요. 백업 폴더가 꺼져 있거나 쓸 수 없으면 `%ProgramData%\RemoteHub Server\backups`에 만듭니다.
+
+1. 보관해 둔 이전 버전의 `RemoteHubServerSetup.exe`를 실행합니다. 완료 화면이 나오면 끝이며 잃는 데이터는 없습니다. "데이터베이스가 더 새 버전의 서버에서 쓰던 것입니다"가 나오면 업데이트가 데이터베이스 구조를 바꾼 것이므로 다음 단계로 갑니다.
+2. 되돌리려는 업데이트를 **처음** 실행했을 때의 `-before-update` 폴더를 고릅니다. 여러 번 시도했으면 뒤의 것은 이미 바뀐 데이터베이스일 수 있습니다. 시도마다 만든 폴더는 `%ProgramFiles%\RemoteHub Setup\logs\server-setup.log`의 `backup before update` 줄에 있습니다. 정기 백업은 쓰지 마세요. 업데이트한 서버는 켜지자마자 새 구조로 백업할 수 있습니다.
+3. **새 버전의** `dist\Server`에 있는 스크립트를 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <고른 폴더> -NoStart`. 서버는 꺼진 채로 둡니다. 새 버전이 켜지면 데이터베이스를 다시 바꾸기 때문입니다.
+4. 이전 버전의 `RemoteHubServerSetup.exe`를 다시 실행합니다. 또 1번의 문구가 나오면 더 앞선 폴더로 3번부터 되풀이합니다.
+5. Console에 로그인해 PC들이 온라인이 되는지 확인합니다. 업데이트 뒤에 등록한 PC와 바꾼 계정·권한은 없어지며, 그 PC들은 다시 등록해야 합니다.
+
+같은 PC에서 며칠 전으로 되돌릴 때는 "새 PC에 복구"의 3번부터 합니다. 스크립트가 지금 상태를 먼저 보관하고 그 위치를 알려 줍니다. 백업 뒤에 등록한 PC와 바꾼 계정·권한은 없어지며, 그 PC들은 다시 등록해야 합니다.
 
 ## 서버 감시
 
-`https://<서버>/health`는 로그인 없이 서버, DB, 정기 백업 상태를 알려 줍니다(정상 200, 이상 503). 서버가 아닌, 늘 켜 두는 PC에서 `monitor-server.ps1`이 1분마다 확인합니다. 3번 연속 실패하면(서버가 꺼지면 약 4분 뒤) 그 PC 화면에 Windows 알림을 띄우고 이벤트 로그(응용 프로그램, 원본 `RemoteHubMonitor`)에 남깁니다. 계속 이상하면 1시간마다 다시 알리고, 해결되면 정상 알림을 띄웁니다.
+`https://<서버>/health`는 로그인 없이 서버, DB(읽기와 쓰기), 정기 백업 상태를 알려 줍니다(정상 200, 이상 503). 서버가 아닌, 늘 켜 두는 PC에서 `monitor-server.ps1`이 1분마다 확인합니다. 3번 연속 실패하면(서버가 꺼지면 약 4분 뒤) 그 PC 화면에 Windows 알림을 띄우고 이벤트 로그(응용 프로그램, 원본 `RemoteHubMonitor`)에 남깁니다. 계속 이상하면 1시간마다 다시 알리고, 해결되면 정상 알림을 띄웁니다.
 
 설치는 알림을 볼 사용자로 로그인한 관리자 PowerShell에서 합니다. 서버 주소는 그 PC의 `console.json`에서 읽습니다: `powershell -ExecutionPolicy Bypass -File monitor-server.ps1 -Install` (제거 `-Uninstall`, 한 번만 확인 `-Once`). 그 사용자가 로그인해 있는 동안만 동작하며, PC가 꺼지거나 절전 상태면 감시하지 않습니다.
 
@@ -102,5 +110,12 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 - **`control` 권한 = 그 PC의 관리자 권한.** 파일을 SYSTEM 권한으로 쓰고 전원을 끌 수 있으므로 꼭 필요한 사람에게만 주세요.
 - **로그인은 아이디·비밀번호뿐.** 2단계 인증과 첫 로그인 비밀번호 변경이 없어 비밀번호가 유출되면 그대로 로그인됩니다. 특히 Admin은 모든 PC에서 SYSTEM 터미널을 쓸 수 있으니 길고 고유한 비밀번호를 쓰고, 서버는 사내망·VPN에서만 접근하게 하세요.
 - **제어 15분 유휴 → 보기 모드.** 입력이 없으면 화면은 유지된 채 보기로 바뀌고, 뷰어의 "제어 다시 얻기"로 돌아옵니다.
-- **서버 인증서 교체.** 교체 전에 `RemoteHub__AgentCertPins`에 현재·다음 지문(쉼표 구분)을 넣고 Agent들이 한 번 접속한 뒤 인증서를 바꾸세요. 아니면 모든 Agent가 연결을 거부합니다.
-- **리버스 프록시 뒤에 둘 때** `RemoteHub__KnownProxies__0=<프록시 IP>`를 설정해야 감사·rate limit에 실제 접속 IP가 남습니다.
+- **서버 설정은 `%ProgramData%\RemoteHub Server\appsettings.json`에 적습니다.** 이 파일의 값이 환경 변수보다 우선하고 함께 백업됩니다. 고친 뒤 서비스 `RemoteHubServer`를 다시 시작해야 적용됩니다. 항목은 `src/RemoteHub.Server/README.md`에 있습니다. 예: 감사 로그를 1년만 보관 `"Audit": { "RetentionDays": 365 }`
+- **서버 인증서 교체.** 인증서는 10년짜리이고 지문으로만 확인하므로, 개인키가 유출됐을 때처럼 일부러 바꿀 때만 필요합니다. 순서를 지키지 않으면 Agent와 Console이 모두 연결을 거부합니다.
+  1. 새 인증서를 만듭니다: `pwsh tools/dev-cert.ps1 -Password <새 비밀번호> -DnsNames <서버 주소> -OutFile <폴더>\hub.pfx`. 출력된 `PIN`이 새 지문입니다. 현재 지문은 `console.json`에 있습니다.
+  2. 서버의 `appsettings.json`에 `"RemoteHub": { "AgentCertPins": "<현재 지문>,<새 지문>" }`을 넣고 서비스를 다시 시작합니다. Agent는 접속할 때 이 목록을 받아 저장합니다.
+  3. 관리자 PC마다 `console.json`의 `certPin`을 `"<현재 지문>,<새 지문>"`으로 바꾸고 Console을 다시 켭니다. 감시 PC에서는 `console.json`을 바꾼 뒤 `monitor-server.ps1 -Install`을 다시 실행합니다(감시 작업은 설치할 때의 지문을 씁니다).
+  4. 모든 PC가 한 번씩 접속했으면 서버의 `%ProgramData%\RemoteHub Server\hub.pfx`에 새 파일을 덮어써 복사하고(파일 이름은 `hub.pfx`로 유지), `appsettings.json`의 `Kestrel` > `Certificates` > `Default` > `Password`를 새 비밀번호로 바꾼 뒤 서비스를 다시 시작합니다.
+  5. 현장 배포용 `setup.json`의 `certPin`을 새 지문으로 바꿉니다. 2번과 3번에서 넣은 목록에서도 현재 지문을 지우고 다시 적용합니다. 교체 전의 백업을 복구하면 옛 인증서도 돌아옵니다.
+- **서버 주소나 인증서가 바뀌어 연결되지 않는 PC.** 새 `setup.json`을 Agent 설치 폴더에 넣고 그 PC에서 `RemoteHubAgentSetup.exe`를 실행한 뒤 "서버 정보 다시 적용"을 누릅니다. 이 버튼은 연결이 안 되고 `setup.json`이 PC의 설정과 다를 때만 나옵니다. 등록과 프록시 설정은 그대로이고 새 등록 코드도 필요 없습니다.
+- **리버스 프록시 뒤에 둘 때** 서버 `appsettings.json`에 `"RemoteHub": { "KnownProxies": ["<프록시 IP>"] }`를 넣어야 감사·rate limit에 실제 접속 IP가 남습니다.

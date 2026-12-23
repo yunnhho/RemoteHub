@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -155,6 +156,43 @@ namespace RemoteHub.Setup.Tests
         public void Status_NeedsNewCode_OnlyWhenTheServerRefusedThisPc(string state, bool expected)
         {
             Assert.Equal(expected, AgentStatusReader.NeedsNewCode(state));
+        }
+
+        [Theory]
+        [InlineData("unreachable", "https://old:443", "A", "https://new:443", "A")]
+        [InlineData("cert_mismatch", "https://hub:443", "B", "https://hub:443", "A")]
+        [InlineData("unreachable", "https://hub:443", "B", "https://hub:443", "A")]
+        // nothing in setup.json would help
+        [InlineData("cert_mismatch", "https://hub:443", "A", "https://hub:443", null)]
+        [InlineData("unreachable", "HTTPS://HUB:443/", "a", "https://hub:443", null)]
+        [InlineData("unreachable", "https://hub:443", "B,A", "https://hub:443", null)] // a list received from the server
+        // not a matter of address or certificate
+        [InlineData("connected", "https://old:443", "B", "https://new:443", null)]
+        [InlineData("service_stopped", "https://old:443", "B", "https://new:443", null)]
+        [InlineData("error", "https://old:443", "B", "https://new:443", null)]
+        [InlineData(null, "https://old:443", "B", "https://new:443", null)]
+        [InlineData("unreachable", "https://old:443", "B,A", "https://new:443", "B,A")] // only the address changed: the list stays
+        public void NewServerInfo_IsOfferedOnlyWhenItCouldHelp(string state, string installedUrl, string installedPins, string url, string expectedPins)
+        {
+            var path = At("agent.json");
+            File.WriteAllText(path, "{\"serverUrl\":\"" + installedUrl + "\",\"certPin\":\"" + Pins(installedPins) + "\",\"proxy\":\"http://10.0.0.1:8080\"}");
+
+            var change = new SetupConfig(url, Pins("A"), "http://other:1").ForInstalled(state, path);
+
+            if (expectedPins == null) { Assert.Null(change); return; }
+            // Applied through --write-config, which replaces the file: the proxy of this PC stays, and it needs no new code.
+            Assert.Equal("--write-config \"" + url + "\" \"" + Pins(expectedPins) + "\" \"\" \"http://10.0.0.1:8080\"", change.WriteConfigArguments(""));
+        }
+
+        private static string Pins(string letters) { return string.Join(",", letters.Split(',').Select(l => new string(l[0], 64))); }
+
+        [Fact]
+        public void NewServerInfo_IsNotOfferedWithoutReadableSettings()
+        {
+            var config = new SetupConfig("https://new:443", Pins("A"), "");
+            Assert.Null(config.ForInstalled("unreachable", At("agent.json")));
+            File.WriteAllText(At("agent.json"), "{");
+            Assert.Null(config.ForInstalled("unreachable", At("agent.json")));
         }
 
         [Fact]

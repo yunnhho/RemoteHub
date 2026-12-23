@@ -25,6 +25,7 @@ namespace RemoteHub.Setup.Agent
         }
 
         private static string DataDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RemoteHub"); } }
+        private static string AgentJson { get { return Path.Combine(DataDir, "agent.json"); } }
         private static string StatusPath { get { return Path.Combine(DataDir, "status.json"); } }
         private string PayloadFolder { get { return Path.Combine(_folder, Payload.FolderName); } }
 
@@ -89,6 +90,17 @@ namespace RemoteHub.Setup.Agent
             return WaitForState(since);
         }
 
+        /// <summary>New address or certificate from setup.json for an enrolled PC, or null; see <see cref="SetupConfig.ForInstalled"/>.</summary>
+        public static SetupConfig NewServerInfo(SetupConfig config, string state) { return config.ForInstalled(state, AgentJson); }
+
+        /// <summary>The PC stays enrolled (device.dat is not touched). Returns the Agent's state, null on timeout.</summary>
+        public string ApplyServerInfo(SetupConfig change)
+        {
+            WriteConfig(change, "");
+            _log.Write("server info applied: " + change.ServerUrl);
+            return WaitForState(DateTime.UtcNow, AgentStatusReader.CertMismatch); // may come from an attempt with the old pin
+        }
+
         private void InstallMsi(SetupConfig config, string code)
         {
             var msi = Path.Combine(PayloadFolder, IntPtr.Size == 8 ? "RemoteHubAgent-x64.msi" : "RemoteHubAgent-x86.msi");
@@ -104,8 +116,7 @@ namespace RemoteHub.Setup.Agent
         private void WriteConfig(SetupConfig config, string code)
         {
             var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"RemoteHub Agent\RemoteHub.Agent.Service.exe");
-            var arguments = "--write-config \"" + config.ServerUrl + "\" \"" + config.CertPin + "\" \"" + code + "\" \"" + config.Proxy + "\"";
-            var r = ProcessRunner.Run(exe, arguments, null);
+            var r = ProcessRunner.Run(exe, config.WriteConfigArguments(code), null);
             _log.Write("write-config exit code " + r.ExitCode);
             if (r.ExitCode != 0) throw new SetupException("등록 정보를 저장하지 못했습니다. " + r.Output.Trim());
         }
@@ -113,17 +124,17 @@ namespace RemoteHub.Setup.Agent
         /// <summary>Refused credentials too: an attempt that began before the new code was written still reports them; the next one uses the code.</summary>
         private static bool MayStillRecover(string state)
         {
-            return state == "unreachable" || state == "error" || state == AgentStatusReader.Revoked || state == AgentStatusReader.HardwareConflict;
+            return state == AgentStatusReader.Unreachable || state == "error" || state == AgentStatusReader.Revoked || state == AgentStatusReader.HardwareConflict;
         }
 
-        private string WaitForState(DateTime since)
+        private string WaitForState(DateTime since, string alsoMayRecover = null)
         {
             string last = null;
             var deadline = DateTime.UtcNow + StatusTimeout;
             while (DateTime.UtcNow < deadline)
             {
                 last = AgentStatusReader.TryRead(StatusPath, since) ?? last;
-                if (last != null && !MayStillRecover(last)) break;
+                if (last != null && !MayStillRecover(last) && last != alsoMayRecover) break;
                 Thread.Sleep(PollMilliseconds);
             }
             // "connected" is written once; if that happened just before `since`, the file still holds it.
