@@ -117,6 +117,9 @@ END CATCH
 }
 finally { Remove-Item -LiteralPath $copy }
 
+$devices = (Invoke-Sql 'SELECT COUNT(*) AS N FROM dbo.Devices').Rows[0].N
+Write-Host "    복구한 DB에 등록된 장비: ${devices}대"
+if ($devices -eq 0) { Write-Warning '등록된 장비가 없습니다. 새로 설치한 서버의 빈 백업을 고른 것이 아닌지 확인하세요.' }
 if ($NoStart) {
     Write-Host '복구했습니다. 서버는 꺼 둔 상태입니다. 이제 이전 버전의 RemoteHubServerSetup.exe를 실행하세요.'
     return

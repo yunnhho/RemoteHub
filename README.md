@@ -79,8 +79,8 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 1. 새 PC에 D: 디스크를 준비하고 `RemoteHubServerSetup.exe`로 서버를 설치합니다(잃은 서버와 같은 버전이거나 더 새 버전). 여기서 입력한 관리자 계정은 복구하면 백업의 계정으로 바뀝니다. `setup.json`과 `console.json`은 저장할 필요가 없습니다.
 2. 새 PC가 예전 서버의 주소(DNS 이름 또는 IP)를 쓰게 합니다. 주소가 같고 인증서도 함께 복구되므로 Agent와 Console은 고칠 것이 없습니다.
-3. 가장 최근 백업 폴더를 새 PC에 복사하고, 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <백업 폴더>` (`dist\Server`와 `tools`에 있음)
-4. "복구했습니다"가 나오면 Console에 예전 계정으로 로그인해 PC들이 온라인이 되는지 확인합니다.
+3. 가장 최근 백업 폴더를 새 PC에 복사하고(예전 서버의 D: 디스크를 그대로 달았다면 **새 PC에 서버를 설치한 뒤에 생긴 폴더는 제외**합니다. 새 서버가 켜지자마자 빈 데이터베이스를 백업했을 수 있습니다), 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <백업 폴더>` (`dist\Server`와 `tools`에 있음)
+4. "복구했습니다"와 함께 나오는 등록된 장비 수가 예전과 맞는지 보고, Console에 예전 계정으로 로그인해 PC들이 온라인이 되는지 확인합니다.
 
 **업데이트 되돌리기:** 서버 setup은 데이터베이스를 바꾸기 전에 `D:\RH_Backup\<날짜-시각>-before-update` 폴더에 정기 백업과 같은 형식으로 백업하고, 백업하지 못하면 업데이트하지 않습니다. 이 폴더는 자동으로 지우지 않으니 필요 없어지면 직접 지우세요. 백업 폴더가 꺼져 있거나 쓸 수 없으면 `%ProgramData%\RemoteHub Server\backups`에 만듭니다.
 
