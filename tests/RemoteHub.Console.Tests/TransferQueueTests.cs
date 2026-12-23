@@ -257,6 +257,16 @@ public sealed class TransferQueueTests : IDisposable
         vm.Transfers.Last().Status.Should().Be("완료 (이미 있는 파일 1개 건너뜀, 읽지 못한 폴더 2개 제외)");
     });
 
+    [Fact]
+    public void UploadedFolder_IsListedOffTheUiThread() => RunUi(async () =>
+    {
+        using var svc = new FileTransferService(_ => throw new InvalidOperationException("nothing to send"));
+        var upload = svc.UploadFolderAsync(Path.Combine(_local, "gone"), @"C:\d", null, null, _cts.Token);
+        // Listed on this thread, the missing folder would have failed the call already; otherwise the result needs this thread again.
+        upload.IsCompleted.Should().BeFalse();
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => upload);
+    });
+
     private static List<(string Path, string Body)> Jobs(Harness h) =>
         h.Http.Requests.Select((r, i) => (r.RequestUri!.AbsolutePath, h.Http.Bodies[i])).ToList();
 
