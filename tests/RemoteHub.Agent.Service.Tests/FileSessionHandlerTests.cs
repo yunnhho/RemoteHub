@@ -162,6 +162,61 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.Equal(Data, File.ReadAllBytes(dest));
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task Upload_PartGone_SucceedsOnlyWhenTheFileIsAlreadyStored(bool stored)
+        {
+            // The connection broke during the final check; the check of the old session goes on and moves the part first.
+            var dest = _dir.Combine("twice.bin");
+            WritePart(dest, Data, Sha(Data));
+            _transport.OnSend = env =>
+            {
+                if (env.Type != MsgType.FileUploadReady) return;
+                File.Delete(dest + FileSessionHandler.PartSuffix);
+                File.WriteAllBytes(dest, stored ? Data : new byte[] { 1 });
+            };
+            await Send(MsgType.FileUploadBegin, new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)Data.Length, Sha256Hex = Sha(Data), Overwrite = true });
+            Expect(MsgType.FileUploadReady, FileUploadReady.Parser);
+            var done = Expect(MsgType.FileComplete, FileComplete.Parser);
+            Assert.Equal(stored, done.Ok);
+            Assert.Equal(stored ? Data : new byte[] { 1 }, File.ReadAllBytes(dest));
+            Assert.False(File.Exists(dest + FileSessionHandler.PartSuffix));
+            if (!stored) { Assert.Equal("not_found", done.Error.Code); return; }
+            Assert.Null(done.Error);
+            Assert.Equal(Sha(Data), done.Sha256Hex);
+            Assert.False(File.Exists(dest + FileSessionHandler.PartShaSuffix));
+        }
+
+        [Fact]
+        public async Task Upload_TwoSessionsCheckTheSamePart_BothSucceed()
+        {
+            var dest = _dir.Combine("race.bin");
+            var data = new byte[32 * 1024 * 1024];
+            new Random(2).NextBytes(data);
+            WritePart(dest, data, Sha(data));
+            var begin = new FileUploadBegin { TransferId = "t", RemotePath = dest, Size = (ulong)data.Length, Sha256Hex = Sha(data), Overwrite = true };
+            // Both have accepted the part before either one checks and moves it.
+            Func<Action, Task<FileComplete>> run = accepted => Task.Run(async () =>
+            {
+                var t = new FakeTransport { OnSend = env => { if (env.Type == MsgType.FileUploadReady) accepted(); } };
+                var handler = new FileSessionHandler(new EnvelopeConnection(t, Channel.File, "s"));
+                await handler.HandleAsync(Envelopes.Create(Channel.File, MsgType.FileUploadBegin, begin, 1, "s"), CancellationToken.None);
+                t.Next();
+                return FileComplete.Parser.ParseFrom(t.Next().Payload);
+            });
+            Task<FileComplete> second = null;
+            var first = run(() =>
+            {
+                var secondAccepted = new ManualResetEventSlim();
+                second = run(() => { secondAccepted.Set(); Thread.Sleep(30); }); // still checking when the first one moves the part
+                secondAccepted.Wait();
+            });
+            var results = new[] { await first, await second };
+            Assert.All(results, r => Assert.True(r.Ok, r.Error == null ? "" : r.Error.Code + " " + r.Error.Message));
+            Assert.Equal(Sha(data), Sha(File.ReadAllBytes(dest)));
+        }
+
         [Fact]
         public async Task Upload_EmptyFile_CompletesWithoutChunks()
         {

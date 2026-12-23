@@ -164,7 +164,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 
 ### 파일 (FT-01, FT-02, SV-06)
 - `SessionRequest{kind=FILE, mode=CONTROL}` (control 권한 필요) → Agent 서비스가 직접 `/ws/relay`에 Session 토큰으로 연결 (서비스 = SYSTEM 권한으로 파일 처리).
-- 업로드: `FileUploadBegin` → Agent는 `<path>.rhpart` 크기로 `FileUploadReady{resume_offset}` (`.rhpart` 옆 `<path>.rhpart.sha256`에 기록된 최종 SHA-256이 이번 업로드와 같을 때만 이어받기, 다르거나 기록이 없으면 `.rhpart`를 지우고 0부터. 완료·해시 불일치 시 기록 삭제) → Console `FileChunk`(1 MiB) 순차 전송, 매 chunk `FileChunkAck` 받고 다음 (stop-and-wait) → 마지막 ACK 후 Agent가 전체 SHA-256 계산·비교, `.rhpart`→최종 이름, `FileComplete`.
+- 업로드: `FileUploadBegin` → Agent는 `<path>.rhpart` 크기로 `FileUploadReady{resume_offset}` (`.rhpart` 옆 `<path>.rhpart.sha256`에 기록된 최종 SHA-256이 이번 업로드와 같을 때만 이어받기, 다르거나 기록이 없으면 `.rhpart`를 지우고 0부터. 완료·해시 불일치 시 기록 삭제) → Console `FileChunk`(1 MiB) 순차 전송, 매 chunk `FileChunkAck` 받고 다음 (stop-and-wait) → 마지막 ACK 후 Agent가 전체 SHA-256 계산·비교, `.rhpart`→최종 이름, `FileComplete`. 검증 중 끊겨 두 세션이 같은 `.rhpart`를 검증하면 늦은 쪽에는 `.rhpart`가 없는데, 대상 파일의 해시가 같으면 성공으로 답한다.
 - 다운로드: `FileDownloadBegin{offset}` → Agent `FileDownloadInfo{size,sha256}` 후 offset부터 chunk 전송, Console이 ACK → 끝나면 Console이 검증 후 `FileComplete`를 Agent로 보냄. Console은 로컬 `<local>.rhpart` 옆 `<local>.rhpart.sha256`에 원본 SHA-256을 기록하고, offset>0인데 기록이 없거나 이번 `FileDownloadInfo`의 해시와 다르면(원격 파일이 바뀜) `FileError{cancelled}`로 그 전송을 취소, 임시 파일을 지우고 0부터 다시 Begin. 완료·해시 불일치 시 기록 삭제.
 - 전송 중 바뀌는 파일(로그): 시작 시점의 크기까지만 해시하고 보낸다. 그 뒤 늘어난 부분은 받지 않으며, 받은 파일은 시작 시점의 내용과 같다. 줄어들어 그 크기를 채울 수 없으면 `file_changed` 오류로 끝낸다.
 - 끊기면 Console이 새 FILE 세션을 열고 같은 경로로 다시 Begin → 이어받기. 장비가 `offline`이면 전송(폴더 전송 포함)은 "장비 복구 대기 중"으로 표시하고 3초마다 다시 요청하며 최대 10분 기다림(watchdog이 멈춘 Agent를 되살리는 데 약 6분). 목록·삭제 같은 단일 작업은 기다리지 않고 바로 오류.
