@@ -94,7 +94,8 @@
       <ServiceControl Id="WatchdogServiceControl" Name="RemoteHubAgentWatchdog" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
     </Component>
 
-    <!-- ===== agent.json from properties (deferred, SYSTEM). Empty SERVER_URL keeps the existing file (upgrade/repair); non-https SERVER_URL fails the install. ===== -->
+    <!-- ===== agent.json from properties (deferred, SYSTEM). Empty SERVER_URL keeps the existing file (upgrade); non-https SERVER_URL fails the install.
+         Not on repair (Installed): Windows without the 2024-09 updates lets a standard user repair an MSI with properties of their choice. ===== -->
     <CustomAction Id="WriteAgentConfig" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--write-config &quot;[SERVER_URL]&quot; &quot;[CERT_PIN]&quot; &quot;[ENROLL_CODE]&quot; &quot;[PROXY]&quot;" />
 
@@ -110,16 +111,21 @@
          by SID) and resets every child to inherit only from it. Must run before WriteAgentConfig writes into the dir. -->
     <CustomAction Id="LockDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--secure-data-dir" />
+    <!-- Fresh install: a dir owned by somebody else (they may still hold a handle that can undo the lock) is moved aside and a new one is
+         created; the install fails when it cannot be moved. Never on upgrade or repair, where the dir holds this PC's registration. -->
+    <CustomAction Id="LockNewDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
+                  ExeCommand="--secure-new-data-dir" />
 
     <InstallExecuteSequence>
-      <Custom Action="LockDataDir" After="InstallFiles" Condition="NOT REMOVE" />
-      <Custom Action="WriteAgentConfig" After="LockDataDir" Condition="NOT REMOVE" />
+      <Custom Action="LockNewDataDir" After="InstallFiles" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE" />
+      <Custom Action="LockDataDir" After="LockNewDataDir" Condition="(Installed OR WIX_UPGRADE_DETECTED) AND NOT REMOVE" />
+      <Custom Action="WriteAgentConfig" After="LockDataDir" Condition="NOT Installed AND NOT REMOVE" />
       <Custom Action="VerifyUninstallPassword" Before="InstallValidate" Condition="REMOVE=&quot;ALL&quot;" />
     </InstallExecuteSequence>
 
     <!-- A failed custom action during removal is almost always a wrong/missing password; give it a clear message. -->
     <UI>
-      <Error Id="1722" Message="작업이 실패했습니다. 제거 중이라면 제거 암호가 없거나 올바르지 않은 것입니다. msiexec /x 에 UNINSTALL_PASSWORD=암호 를 지정하세요. (관리자 권한 필요) 세부 정보: [2] [3]" />
+      <Error Id="1722" Message="작업이 실패했습니다. 제거 중이라면 제거 암호가 없거나 올바르지 않거나, 관리자 권한 없이 연 창에서 실행한 것입니다. 관리자 권한으로 연 창에서 msiexec /x 에 UNINSTALL_PASSWORD=암호 를 지정하세요. 세부 정보: [2] [3]" />
     </UI>
   </Package>
 </Wix>

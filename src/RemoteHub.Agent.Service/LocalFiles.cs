@@ -218,8 +218,15 @@ namespace RemoteHub.Agent.Service
         public static readonly TimeSpan MarkerLifetime = TimeSpan.FromMinutes(30);
         private const string Prefix = "--verify-password \"";
 
+        /// <summary>
+        /// The check runs with the caller's token. When that token may not read the data dir (window opened without elevation), File.Exists
+        /// says false for everything and the PC looks never enrolled, so the dir is read first: unreadable → refuse.
+        /// </summary>
         public static bool Allow(AgentPaths paths, string upgradingProductCode, string password, DateTime utcNow)
         {
+            try { Directory.GetFileSystemEntries(paths.BaseDir); }
+            catch (DirectoryNotFoundException) { } // never installed, or removed by an administrator
+            catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { return false; }
             Guid pc;
             if (!string.IsNullOrEmpty(upgradingProductCode) && Guid.TryParse(upgradingProductCode, out pc) && File.Exists(paths.UpgradeMarker))
             {

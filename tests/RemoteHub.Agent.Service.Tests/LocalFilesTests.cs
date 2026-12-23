@@ -225,6 +225,39 @@ namespace RemoteHub.Agent.Service.Tests
             }
         }
 
+        /// <summary>SEC-7: a removal started without elevation runs this check with a token that may not read the data dir.</summary>
+        [Fact]
+        public void UnreadableDataDir_RefusesEvenTheRightPassword_MissingDir_Allows()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = t.Combine("RemoteHub");
+                Directory.CreateDirectory(dir);
+                var paths = new AgentPaths(dir);
+                File.WriteAllText(paths.DeviceDat, "x");
+                ProtectionStore.Save(paths.ProtectDat, Pbkdf2.Hash("pw", Encoding.ASCII.GetBytes("saltsalt"), 100));
+                Assert.False(UninstallGuard.Allow(paths, "", "wrong", DateTime.UtcNow));
+                Assert.True(UninstallGuard.Allow(paths, "", "pw", DateTime.UtcNow));
+
+                var me = WindowsIdentity.GetCurrent().User;
+                var denied = Directory.GetAccessControl(dir);
+                denied.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.ReadAndExecute,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Deny));
+                Directory.SetAccessControl(dir, denied);
+                try
+                {
+                    Assert.False(UninstallGuard.Allow(paths, "", "wrong", DateTime.UtcNow));
+                    Assert.False(UninstallGuard.Allow(paths, "", "pw", DateTime.UtcNow));
+                }
+                finally
+                {
+                    denied.RemoveAccessRuleAll(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Deny));
+                    Directory.SetAccessControl(dir, denied);
+                }
+                Assert.True(UninstallGuard.Allow(new AgentPaths(t.Combine("never-installed")), "", "", DateTime.UtcNow));
+            }
+        }
+
         [Theory]
         [InlineData("pw")]
         [InlineData("")]
@@ -257,13 +290,6 @@ namespace RemoteHub.Agent.Service.Tests
 
     public class DataDirTests
     {
-        private static void Junction(string link, string target)
-        {
-            var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"") { UseShellExecute = false, CreateNoWindow = true });
-            p.WaitForExit();
-            Assert.True(Directory.Exists(link));
-        }
-
         private static readonly SecurityIdentifier Everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
 
         [Fact]
@@ -283,7 +309,7 @@ namespace RemoteHub.Agent.Service.Tests
                 fs.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.FullControl, AccessControlType.Allow));
                 File.SetAccessControl(planted, fs);
                 File.WriteAllText(outside.Combine("victim.txt"), "keep");
-                Junction(Path.Combine(dir, "updates"), outside.Path);
+                Links.Junction(Path.Combine(dir, "updates"), outside.Path);
 
                 string error;
                 Assert.True(DataDir.EnsureSecure(dir, out error), error);
@@ -309,12 +335,73 @@ namespace RemoteHub.Agent.Service.Tests
             using (var outside = new TempDir())
             {
                 var dir = t.Combine("RemoteHub");
-                Junction(dir, outside.Path);
+                Links.Junction(dir, outside.Path);
                 string error;
                 Assert.True(DataDir.EnsureSecure(dir, out error), error);
                 Assert.Equal((FileAttributes)0, File.GetAttributes(dir) & FileAttributes.ReparsePoint);
                 Assert.True(Directory.Exists(outside.Path));
                 Assert.False(Directory.GetAccessControl(outside.Path).AreAccessRulesProtected);
+            }
+        }
+
+        private static readonly SecurityIdentifier Me = WindowsIdentity.GetCurrent().User;
+        private static readonly SecurityIdentifier Admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        /// <summary>A dir as the previous owner left it. Its owner is this account, which stands in for a trusted or a foreign one.</summary>
+        private static string Existing(TempDir t)
+        {
+            var dir = t.Combine("RemoteHub");
+            Directory.CreateDirectory(dir);
+            var owned = new DirectorySecurity();
+            owned.SetOwner(Me); // an elevated run creates as Administrators
+            Directory.SetAccessControl(dir, owned);
+            File.WriteAllText(Path.Combine(dir, "device.dat"), "registration");
+            return dir;
+        }
+
+        [Fact]
+        public void EnsureSecure_ForeignOwner_FreshInstall_MovesAsideAndStartsEmpty()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, new[] { Admins }, out error), error);
+                Assert.True(DataDir.IsLocked(dir));
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+                var aside = Assert.Single(Directory.GetDirectories(t.Path, "RemoteHub.untrusted-*"));
+                Assert.Equal("registration", File.ReadAllText(Path.Combine(aside, "device.dat")));
+            }
+        }
+
+        [Fact]
+        public void EnsureSecure_ForeignOwner_CannotBeMoved_Fails_AlsoWhenTriedAgain()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                using (File.Open(Path.Combine(dir, "device.dat"), FileMode.Open)) // an open file inside keeps the dir from being renamed
+                    for (int i = 0; i < 2; i++)
+                    {
+                        string error;
+                        Assert.False(DataDir.EnsureSecure(dir, new[] { Admins }, out error));
+                        Assert.NotNull(error);
+                        Assert.False(DataDir.IsLocked(dir));
+                    }
+            }
+        }
+
+        [Fact]
+        public void EnsureSecure_TrustedOwner_OrUpgrade_KeepsTheContents()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, new[] { Admins, Me }, out error), error); // reinstall
+                Assert.True(DataDir.EnsureSecure(dir, out error), error);                        // upgrade, service start
+                Assert.Equal("registration", File.ReadAllText(Path.Combine(dir, "device.dat")));
+                Assert.Empty(Directory.GetDirectories(t.Path, "*untrusted*"));
             }
         }
 

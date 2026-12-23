@@ -156,16 +156,21 @@ public sealed class FileSession : IDisposable
     }
 
     private static string NewId() => Guid.NewGuid().ToString("N");
+    private const string FileChanged = "전송 중 파일이 바뀌었습니다. 다시 시도하세요.";
 
     // ---- list / ops ----
-    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct)
+    public async Task<IReadOnlyList<FileEntry>> ListAsync(string path, bool recursive, CancellationToken ct) =>
+        (await RequestListAsync(path, recursive, ct)).Entries;
+
+    /// <summary>The whole answer: also names the folders a recursive listing had to leave out.</summary>
+    public async Task<FileListResponse> RequestListAsync(string path, bool recursive, CancellationToken ct)
     {
         var id = NewId();
         var env = await RequestAsync(MsgType.FileListRequest, new FileListRequest { RequestId = id, Path = path, Recursive = recursive }, id,
             recursive ? _checkTimeout : _timeout, ct);
         var resp = env.Unpack(FileListResponse.Parser);
         if (resp.Error != null && resp.Error.Code.Length > 0) throw new FileTransferException(ErrorText.ToKorean(resp.Error));
-        return resp.Entries;
+        return resp;
     }
 
     public async Task OpAsync(FileOpKind kind, string path, string newPath = "", bool recursive = false, CancellationToken ct = default,
@@ -240,7 +245,8 @@ public sealed class FileSession : IDisposable
             // Empty file or already-complete .rhpart: the agent sends FileComplete right after Ready, no chunks.
             while (offset < size)
             {
-                int n = await ReadFullAsync(fs, buf, ct);
+                int n = (int)Math.Min(buf.Length, size - offset); // what was appended since the start is left out
+                if (await ReadFullAsync(fs, buf.AsMemory(0, n), ct) < n) throw new FileTransferException(FileChanged);
                 await SendAsync(MsgType.FileChunk,
                     new FileChunk { TransferId = id, Offset = (ulong)offset, Data = ByteString.CopyFrom(buf, 0, n) }, ct);
                 var ack = (await NextAsync(q, MsgType.FileChunkAck, ct)).Unpack(FileChunkAck.Parser);
@@ -267,12 +273,12 @@ public sealed class FileSession : IDisposable
         }
     }
 
-    private static async Task<int> ReadFullAsync(Stream s, byte[] buf, CancellationToken ct)
+    private static async Task<int> ReadFullAsync(Stream s, Memory<byte> buf, CancellationToken ct)
     {
         int total = 0;
         while (total < buf.Length)
         {
-            int n = await s.ReadAsync(buf.AsMemory(total), ct);
+            int n = await s.ReadAsync(buf[total..], ct);
             if (n == 0) break;
             total += n;
         }
@@ -335,6 +341,7 @@ public sealed class FileSession : IDisposable
                 {
                     var chunk = (await NextAsync(q, MsgType.FileChunk, ct)).Unpack(FileChunk.Parser);
                     if ((long)chunk.Offset != offset) throw new FileTransferException("수신 오프셋이 일치하지 않습니다.");
+                    if (chunk.Data.Length == 0) throw new FileTransferException(FileChanged); // from an older agent; it would go on forever
                     await fs.WriteAsync(chunk.Data.Memory, ct);
                     offset += chunk.Data.Length;
                     await SendAsync(MsgType.FileChunkAck, new FileChunkAck { TransferId = id, NextOffset = (ulong)offset }, ct);

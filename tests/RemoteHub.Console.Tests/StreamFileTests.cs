@@ -240,6 +240,37 @@ public class FileTransferTests : IDisposable
     }
 
     [Fact]
+    public async Task Upload_SourceShrinksMeanwhile_FailsAtOnce()
+    {
+        var (s, agent, cts) = NewSession();
+        var path = WriteLocal("shrink.log", Data(ProtocolInfo.FileChunkSize + 500));
+        var ex = await Assert.ThrowsAsync<FileTransferException>(() => s.UploadAsync(path, @"C:\s", true, null, cts.Token,
+            onAccepted: () => File.WriteAllBytes(path, Data(10))));
+        ex.Message.Should().Contain("전송 중 파일이 바뀌었습니다");
+        agent.ChunksReceived.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Upload_SourceGrowsMeanwhile_SendsWhatWasThereAtTheStart()
+    {
+        var (s, agent, cts) = NewSession();
+        var data = Data(500);
+        var path = WriteLocal("grow.log", data);
+        await s.UploadAsync(path, @"C:\g", true, null, cts.Token, onAccepted: () => File.AppendAllText(path, "one more line"));
+        agent.Files[@"C:\g"].Should().Equal(data);
+    }
+
+    [Fact]
+    public async Task Download_EmptyChunk_FailsAtOnce()
+    {
+        var (s, agent, cts) = NewSession();
+        agent.Files[@"C:\x"] = Data(100);
+        agent.EmptyChunks = true;
+        var ex = await Assert.ThrowsAsync<FileTransferException>(() => s.DownloadAsync(@"C:\x", Path.Combine(_dir, "x"), null, cts.Token));
+        ex.Message.Should().Contain("전송 중 파일이 바뀌었습니다");
+    }
+
+    [Fact]
     public async Task Download_WritesFileAfterVerifying_RemovesPartial()
     {
         var (s, agent, cts) = NewSession();

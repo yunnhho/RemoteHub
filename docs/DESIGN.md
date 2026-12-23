@@ -164,8 +164,9 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 
 ### 파일 (FT-01, FT-02, SV-06)
 - `SessionRequest{kind=FILE, mode=CONTROL}` (control 권한 필요) → Agent 서비스가 직접 `/ws/relay`에 Session 토큰으로 연결 (서비스 = SYSTEM 권한으로 파일 처리).
-- 업로드: `FileUploadBegin` → Agent는 `<path>.rhpart` 크기로 `FileUploadReady{resume_offset}` (`.rhpart` 옆 `<path>.rhpart.sha256`에 기록된 최종 SHA-256이 이번 업로드와 같을 때만 이어받기, 다르거나 기록이 없으면 `.rhpart`를 지우고 0부터. 완료·해시 불일치 시 기록 삭제) → Console `FileChunk`(1 MiB) 순차 전송, 매 chunk `FileChunkAck` 받고 다음 (stop-and-wait) → 마지막 ACK 후 Agent가 전체 SHA-256 계산·비교, `.rhpart`→최종 이름, `FileComplete`.
+- 업로드: `FileUploadBegin` → Agent는 `<path>.rhpart` 크기로 `FileUploadReady{resume_offset}` (`.rhpart` 옆 `<path>.rhpart.sha256`에 기록된 최종 SHA-256이 이번 업로드와 같을 때만 이어받기, 다르거나 기록이 없으면 `.rhpart`를 지우고 0부터. 완료·해시 불일치 시 기록 삭제) → Console `FileChunk`(1 MiB) 순차 전송, 매 chunk `FileChunkAck` 받고 다음 (stop-and-wait) → 마지막 ACK 후 Agent가 전체 SHA-256 계산·비교, `.rhpart`→최종 이름, `FileComplete`. 검증 중 끊겨 두 세션이 같은 `.rhpart`를 검증하면 늦은 쪽에는 `.rhpart`가 없는데, 대상 파일의 해시가 같으면 성공으로 답한다.
 - 다운로드: `FileDownloadBegin{offset}` → Agent `FileDownloadInfo{size,sha256}` 후 offset부터 chunk 전송, Console이 ACK → 끝나면 Console이 검증 후 `FileComplete`를 Agent로 보냄. Console은 로컬 `<local>.rhpart` 옆 `<local>.rhpart.sha256`에 원본 SHA-256을 기록하고, offset>0인데 기록이 없거나 이번 `FileDownloadInfo`의 해시와 다르면(원격 파일이 바뀜) `FileError{cancelled}`로 그 전송을 취소, 임시 파일을 지우고 0부터 다시 Begin. 완료·해시 불일치 시 기록 삭제.
+- 전송 중 바뀌는 파일(로그): 시작 시점의 크기까지만 해시하고 보낸다. 그 뒤 늘어난 부분은 받지 않으며, 받은 파일은 시작 시점의 내용과 같다. 줄어들어 그 크기를 채울 수 없으면 `file_changed` 오류로 끝낸다.
 - 끊기면 Console이 새 FILE 세션을 열고 같은 경로로 다시 Begin → 이어받기. 장비가 `offline`이면 전송(폴더 전송 포함)은 "장비 복구 대기 중"으로 표시하고 3초마다 다시 요청하며 최대 10분 기다림(watchdog이 멈춘 Agent를 되살리는 데 약 6분). 목록·삭제 같은 단일 작업은 기다리지 않고 바로 오류.
 - 같은 이름의 파일: 업로드는 `overwrite=false`로 시작해 Agent가 `exists`로 답하면, 다운로드는 시작 전에 로컬 파일을 보고 **덮어쓰기/건너뛰기/취소**를 묻는다(여러 개면 "모두 적용"). 취소는 그 묶음의 남은 전송도 멈춘다. Agent가 받아들인 뒤의 재시도와 재개는 묻지 않고 덮어쓴다.
 - 응답 제한 시간: 응답 하나에 30초. 단 상대가 파일 전체의 SHA-256이나 하위 폴더 전체 목록을 만들어야 하는 응답(`FileDownloadInfo`, 업로드의 `FileComplete`, recursive 목록)과 recursive 삭제는 1시간. Agent는 메시지를 처리하는 동안에도 다음 수신을 걸어 두어 서버 ping에 답한다(아니면 약 45초 뒤 서버가 끊음).
@@ -174,9 +175,10 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 파일 작업: 양쪽 목록 모두 새 폴더·이름 바꾸기·삭제·zip 압축. 원격 삭제는 바로 지우고, 로컬 삭제는 휴지통으로 보낸다(휴지통에 넣을 수 없는 항목은 Windows가 따로 묻는다). 드라이브 전체는 삭제·압축할 수 없고, 삭제는 Agent도 거부한다.
 - zip 압축: 선택한 항목을 같은 위치의 새 zip 하나로 묶는다(`ZipPacker`, Console·Agent 공용). 원격은 `FileOp ZIP{path, paths}`로 Agent가 직접 만든다. 임시 파일(`<zip>.<guid>.rhpart`, 서비스가 죽어 남으면 업로드 조각처럼 7일 뒤 삭제)에 쓴 뒤 이름을 바꾸고, 같은 이름이 있으면 거부한다. 읽을 수 없는 파일이 하나라도 있으면 그 이름을 알리고 실패한다. 폴더 링크는 따라가지 않는다. 전송 목록에 한 줄로 올라가며(동시 3개에 포함) 응답 시간 제한은 없다. 취소는 세션을 닫는 것이고, 재개하면 처음부터 다시 만든다. 감사 `file.op`에 원본 경로(최대 50개)와 개수를 남긴다.
 - 다운로드 전 로컬 디스크 여유 공간을 확인(부족하면 거부, 네트워크 경로는 확인하지 않음). 1초 넘게 걸리는 전송은 진행 창(진행률·속도·남은 시간·검사 단계·취소)을 띄운다. 취소해도 `.rhpart`는 남아 다음에 이어받는다.
-- 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별.
+- 폴더: 업로드는 Console이 로컬을 재귀 순회하며 `FileOp MKDIR` + 파일별 업로드, 다운로드는 `FileListRequest{recursive}` 후 파일별. Agent가 권한·입출력 오류로 읽지 못한 폴더와 따라가지 않은 폴더 링크는 `FileListResponse.skipped`에 경로로 담고, Console은 나머지를 받은 뒤 "완료 (읽지 못한 폴더 n개 제외)"로 알린다.
 - Relay 감사: `file.upload`(UploadBegin: path,size,sha256), `file.download`(DownloadInfo), `file.complete`(ok,sha256), `file.op`(kind,path,new_path). `file.upload`·`file.op` 감사를 못 쓰면 서버가 그 메시지를 Agent로 넘기지 않고 Console에 `audit_unavailable` 오류 응답(`FileUploadReady`/`FileOpResult`).
 - 전송 작업 단위 감사: 한 번 누른 업로드/다운로드가 작업 하나이고 `file.job_start`(방향, 항목 수, 선택한 경로. 한 번에 1000개를 넘으면 나머지는 건별 기록)와 `file.job_end`(정상완료/취소/실패, 항목별 개수, 첫 오류)만 남긴다. 작업이 열려 있는 동안 그 경로 아래의 `file.upload`·`file.download`·성공한 `file.complete`·MKDIR는 기록하지 않는다. 실패한 `file.complete`, 삭제·이름 변경·zip, 작업 경로 밖의 파일은 계속 건별로 기록. 작업 등록에 실패했거나 이전 Console이면 위의 건별 기록(fail-closed)이 그대로 적용된다. 하나라도 실패하면 실패, 실패 없이 취소가 있으면 취소. Console 연결이 2분 넘게 끊기거나, 시작 후 24시간이 지나거나, 서버가 멈추면 서버가 실패로 끝낸다(`console_disconnected`, `timeout`, `server_stopped`). 작업은 서버 메모리에만 있어 서버가 비정상 종료되면 종료 기록이 없다.
+- **링크된 폴더:** Agent는 SYSTEM으로 쓰므로, PC 사용자가 폴더를 junction으로 바꿔 다른 곳에 쓰거나 지우게 할 수 있음. 그래서 업로드·삭제·이름 변경·폴더 생성·압축은 요청 경로와 실제 경로(`GetFinalPathNameByHandle`)가 다르면 언제나 거부하고 `linked_path`로 실제 위치를 알림(담당자가 일부러 만든 링크와 폴더에 마운트한 볼륨도 같음, 실제 위치에서는 됨). 대소문자, 8.3 이름, SUBST·네트워크 드라이브는 같은 경로로 봄. 아직 없는 경로는 가장 가까운 상위 폴더로 판단. 링크 자체의 삭제·이름 변경은 링크에만 적용. 네트워크 드라이브 안의 링크와, 실제 경로를 알려 주지 않는 볼륨은 검사하지 않음. 파일 삭제와 조각 쓰기는 확인한 핸들로 하고, 폴더·zip·빈 파일 생성, 이동·교체, 폴더 삭제에는 확인과 실행 사이에 짧은 틈이 남음. 버려진 업로드 조각의 자동 정리도 같은 규칙이며, 거부한 조각은 지우지 않고 로그에 남김. 목록·다운로드는 검사하지 않음(`LinkGuard`).
 - Agent 업로드 안전장치: 시작 시 남은 크기만큼 디스크 여유 공간을 확인(부족하면 거부), 기존 파일은 완료 시 `File.Replace`로 한 번에 교체, 7일 동안 이어받지 않은 `.rhpart`는 서비스가 삭제(`parts.list` 기록 기준).
 
 ### 터미널 (SV-08 원격 명령 실행)
@@ -206,13 +208,14 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
   - 비밀번호는 마지막 인자이고 exe가 argv가 아닌 원본 명령줄에서 마지막 따옴표까지 그대로 읽음 → 따옴표·끝 역슬래시 포함 비밀번호도 안전.
   - `UPGRADINGPRODUCTCODE`는 public property라 `msiexec /x {PC} UPGRADINGPRODUCTCODE=…`로 누구나 넣을 수 있음 → 비밀번호 면제는 "GUID 형식 + 서비스가 직접 시작한 업데이트(`upgrade.pending`, 30분 이내)"일 때만. 관리자가 수동으로 새 MSI를 `msiexec /i` 하는 업그레이드는 보호된 장비에서 실패하므로, 먼저 `msiexec /x … UNINSTALL_PASSWORD=<pw>`로 제거 후 새로 설치(`%ProgramData%\RemoteHub`는 남으므로 재등록 불필요).
   - `protect.dat`은 AgentConfig를 받을 때마다 항상 기록(해시 또는 보호 없음 표식 `none`). device.dat(등록됨)이 있는데 protect.dat이 없으면 변조로 보고 제거 거부(fail-closed). 미등록 장비는 제거 허용.
+  - 검사는 제거를 실행한 사용자의 토큰으로 돌기 때문에, 관리자 권한 없이 연 창에서는 데이터 폴더를 읽을 수 없음. 이때 파일이 없는 것으로 보고 통과시키지 않도록 폴더를 먼저 읽어 보고, 읽지 못하면 비밀번호가 맞아도 거부. 폴더가 실제로 없을 때만 미등록으로 봄. 자동 업데이트는 SYSTEM으로 실행되므로 영향 없음. 관리자가 새 MSI를 직접 실행하는 업그레이드는 보호가 없는 장비에서도 관리자 창에서 실행해야 함.
   - 한계: 이 보호는 **로컬 관리자에 대해서는 best-effort**. 관리자는 데이터 폴더를 직접 고치거나(마커·protect.dat 위조), 같은 UpgradeCode의 MSI를 만들거나, 소유권을 가져와 서비스를 지울 수 있음. 목적은 실수·일반 사용자에 의한 제거 방지.
 
 ### 보안 (SV-01, SV-02)
 - 비밀번호: PBKDF2-SHA256 210,000회, 형식 `pbkdf2-sha256$<iter>$<salt>$<hash>` (Agent 보호 비밀번호도 동일 형식 → Agent에도 검증 코드 필요).
 - 로그인은 아이디+비밀번호만(2026-12-16 결정: TOTP와 첫 로그인 비밀번호 변경 강제 제거). 비밀번호 유출 = 계정 탈취이며 Admin은 SYSTEM 터미널까지 가능(알려진 위험). 5회 실패 시 15분 잠금과 IP별 로그인 횟수 제한은 유지.
 - 로그인 5회 연속 실패 → 15분 잠금. 관리자 토큰은 로그아웃(Console 종료 시 자동 로그아웃 포함)·폐기 전까지 유지. 절대 만료 없음. 열린 `/ws/console`이 있으면 Housekeeping이 5초마다 사용 중으로 갱신하고, Console 없이 10분 미사용(비정상 종료·네트워크 단절)이면 만료.
-- 제어 세션(STREAM·CONTROL)은 Console의 키보드·마우스·클립보드 입력 없이 15분이 지나면 서버가 **보기 모드로 전환**(종료 아님, Ping은 입력 아님): `SessionModeChanged{mode=VIEW, reason="idle"}`를 Console·Helper에 보내고 감사 `session.mode_change`. 전환된 세션은 보기 세션으로 셈(다른 사람이 제어 가능). 뷰어의 "제어 다시 얻기" → `ControlRequest` → 서버가 control 권한과 다른 제어자 유무를 다시 검사해 `regained`(제어 복귀) 또는 `busy`(holder 표시)/`forbidden`. 보기·파일 세션은 해당 없음.
+- 제어 세션(STREAM·CONTROL)은 Console의 키보드·마우스·클립보드 입력 없이 15분이 지나면 서버가 **보기 모드로 전환**(종료 아님, Ping은 입력 아님): `SessionModeChanged{mode=VIEW, reason="idle"}`를 Console·Helper에 보내고 감사 `session.mode_change`. 전환된 세션은 보기 세션으로 셈(다른 사람이 제어 가능). 뷰어의 "제어 다시 얻기" → `ControlRequest` → 서버가 control 권한과 다른 제어자 유무를 다시 검사해 `regained`(제어 복귀) 또는 `busy`(holder 표시)/`forbidden`/`audit_unavailable`(감사를 못 쓰면 보기로 되돌림, 그동안 입력은 Agent로 가지 않음). 보기·파일 세션은 해당 없음.
 - 제어권 강제 회수: Admin이 `SessionRequest{takeover:true}`로 제어를 요청하면 기존 제어 세션과 **같은 사용자의 그 PC 파일 세션**을 `taken_over`로 종료(감사 `session.takeover`, detail `{sessionId, from}`)하고 새 세션을 염. 회수 판정과 새 세션 예약은 busy 검사와 같은 잠금 안에서 한 번에 처리. 끊긴 업로드는 나중에 `.rhpart`로 이어받기. Admin이 아니면 takeover 무시. 제어 `busy` 응답의 message는 `<login> 님이 제어 중입니다.` → Console은 Admin에게 강제 회수 확인 대화상자를 띄움.
 - 로그인 엔드포인트 rate limit (IP당 분당 10회).
 - 접속 IP: 요청 처리 중 쓰는 감사 행에는 detail `ip`를 기록. 리버스 프록시 뒤라면 `RemoteHub:KnownProxies`에 프록시 IP를 넣어야 그 프록시의 `X-Forwarded-For`만 신뢰(rate limit·감사 IP가 실제 클라이언트). 비워 두면(기본) forwarded 헤더 무시.
@@ -245,11 +248,11 @@ Console은 코드 대신 한국어 이름을 보여 주고 같은 이름의 드�
 `auth.login`, `auth.login_failed`, `auth.locked`, `session.start`, `session.end`, `session.takeover`, `session.monitor_switch`, `device.power`, `device.sas`, `file.job_start`, `file.job_end`, `file.upload`, `file.download`, `file.complete`, `file.op`, `terminal.open`, `terminal.input`, `session.mode_change`, `device.hwid_missing`, `device.update_failed`, `admin.*`(관리 변경 전부: `admin.customer.create`, `admin.device.reset_hardware` 등), `device.enroll`, `device.enroll_failed`, `device.revoke`, `device.conflict`, `auth.password_change`.
 
 ## Agent 로컬 파일
-- `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.
+- `%ProgramData%\RemoteHub`는 일반 사용자가 미리 만들어(소유자가 되어) 둘 수 있으므로, MSI(`LockDataDir` = `RemoteHub.Agent.Service.exe --secure-data-dir`, deferred·SYSTEM, `WriteAgentConfig` 전에 실행)와 서비스 시작 시 매번: junction/symlink 제거 → 폴더와 하위 전체 소유자 SYSTEM → 폴더 DACL 보호(SYSTEM·Administrators full만) → 하위 항목은 명시 ACE 없이 상속만. 신규 설치(`LockNewDataDir` = `--secure-new-data-dir`)에서는 폴더 소유자가 SYSTEM·Administrators가 아니면 `RemoteHub.untrusted-<guid>`로 옮기고 처음부터 잠긴 새 폴더를 만듦: 만든 사람이 열어 둔 핸들은 권한을 잠근 뒤에도 유효하기 때문. 옮기지 못하면 설치 실패. 업그레이드·복구·서비스 시작 때는 옮기지 않음(그때의 다른 소유자는 관리자가 소유권을 가져간 경우이고, `device.dat`을 잃으면 안 됨). 제거 뒤 남은 폴더는 소유자가 SYSTEM이라 재설치에 그대로 쓰임. 확인 실패 시 서비스는 연결·등록·설정 기록·업데이트를 하지 않고 이벤트 로그에 오류를 남기며 60초마다 재시도.
 - 파일 쓰기는 같은 폴더의 예측 불가 임시 이름(`<name>.<guid>.tmp`, CreateNew) → `File.Replace`/`Move`.
 - `serverUrl`은 https만 허용(MSI `SERVER_URL`가 http면 설치 실패, Helper도 `--server` https만). 프록시 URL은 http 가능(TLS는 CONNECT 터널 안).
 - MSI public property 중 `CERT_PIN`, `ENROLL_CODE`, `UNINSTALL_PASSWORD`는 Hidden(로그에 값 미기록).
-- `%ProgramData%\RemoteHub\agent.json`: `{serverUrl, certPin, enrollCode?}`
+- `%ProgramData%\RemoteHub\agent.json`: `{serverUrl, certPin, enrollCode?}`. MSI는 신규 설치와 업그레이드 때만 쓰고(`NOT Installed`) 복구 때는 쓰지 않음: 2024년 9월 이후 업데이트가 없는 Windows에서는 일반 사용자가 속성을 바꿔 복구를 실행할 수 있기 때문. 설치된 PC의 설정은 Agent setup(`--write-config`)으로 바꿈
 - `%ProgramData%\RemoteHub\device.dat`: DPAPI(LocalMachine) 암호화 `{deviceId, deviceToken}`
 - `%ProgramData%\RemoteHub\status.json`: 마지막 연결 결과 `{state, error, at}` (토큰·코드 없음). 클라이언트 setup이 설치 성공 여부를 판단할 때 읽음
 - `%ProgramData%\RemoteHub\protect.dat`: 보호 비밀번호 해시 또는 `none`(보호 없음)
