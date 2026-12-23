@@ -26,6 +26,28 @@ namespace RemoteHub.Agent.Helper.Tests
             Assert.Null(o.Proxy);
         }
 
+        /// <summary>Each session has its own helper and banner on the same screen: 제어 must not disappear under 보기.</summary>
+        [Fact]
+        public void Banners_OfControlAndView_DoNotOverlap_AndMoveWithTheMode()
+        {
+            var screen = System.Windows.Forms.Screen.PrimaryScreen;
+            using (var control = new BannerForm(screen, "administrator", true))
+            using (var view = new BannerForm(screen, "lee", false))
+            {
+                Assert.Equal(screen.Bounds.Top, control.Top);
+                Assert.Equal(control.Bottom, view.Top);
+                Assert.False(control.Bounds.IntersectsWith(view.Bounds));
+                Assert.InRange(control.Left + control.Width / 2 - view.Left - view.Width / 2, -1, 1);
+
+                control.SetMode(false);                          // idle: control given back
+                view.SetMode(true);
+                Assert.Equal(screen.Bounds.Top, view.Top);
+                Assert.Equal(view.Bottom, control.Top);
+                Assert.Contains("(보기)", control.BannerText);
+                Assert.Contains("(제어)", view.BannerText);
+            }
+        }
+
         [Fact]
         public void Token_ComesFromTheEnvironment_WhenNotOnTheCommandLine()
         {
