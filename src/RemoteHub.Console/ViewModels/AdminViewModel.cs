@@ -44,13 +44,14 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     private void OnDeviceStatus(DeviceStatus s) => _session.Post(() => _ = OnDeviceStatusAsync(s));
 
     /// <summary>
-    /// A PC was enrolled, deleted, moved to another group, went on/offline, was updated or failed to: reload the device and code lists. Heartbeats of PCs shown correctly
+    /// A PC was enrolled, deleted, renamed, moved to another group, went on/offline, was updated or failed to: reload the device and code lists. Heartbeats of PCs shown correctly
     /// cost nothing. Nobody asked for this reload, so a failure goes to the status bar, not to a dialog.
     /// </summary>
     public async Task OnDeviceStatusAsync(DeviceStatus s)
     {
         var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
-        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId) && SameUpdate(row, s.LastHeartbeat)) return;
+        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId)
+            && (!s.HasName || s.Name == row.Name) && SameUpdate(row, s.LastHeartbeat)) return;
         _reloadAgain = true;
         if (_reloading) return; // the running reload goes round once more
         _reloading = true;

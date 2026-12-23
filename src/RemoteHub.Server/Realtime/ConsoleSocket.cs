@@ -57,13 +57,14 @@ public sealed class ConsoleSocket(
     private async Task SendSnapshotAsync(ConsoleClient client)
     {
         var devices = await db.Devices.AsNoTracking()
-            .Select(d => new { d.Id, CustomerId = d.CustomerId ?? Rbac.NoGroup, d.LastSeen }).ToListAsync();
+            .Select(d => new { d.Id, d.Name, CustomerId = d.CustomerId ?? Rbac.NoGroup, d.LastSeen }).ToListAsync();
         foreach (var d in devices)
         {
             var state = presence.Get(d.Id);
             var status = state is not null ? presence.StatusOf(state, d.LastSeen)
                 : new DeviceStatus { DeviceId = d.Id.ToString(), LastSeenUnixMs = d.LastSeen?.ToUnixTimeMilliseconds() ?? 0 };
             status.CustomerId = d.CustomerId;
+            status.Name = d.Name;
             await client.Conn.SendAsync(Channel.Control, MsgType.DeviceStatus, status);
         }
     }

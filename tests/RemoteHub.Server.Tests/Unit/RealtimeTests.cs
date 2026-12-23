@@ -136,6 +136,47 @@ public class NotifierTests
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => new(Task.Delay(Timeout.Infinite, ct));
     }
 
+    /// <summary>Holds every write until <see cref="Open"/> is set.</summary>
+    private sealed class GatedStream : MemoryStream
+    {
+        public readonly TaskCompletionSource Open = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            await Open.Task.WaitAsync(ct);
+            lock (this) base.Write(buffer.Span);
+        }
+        public byte[] Written() { lock (this) return ToArray(); }
+    }
+
+    [Fact]
+    public async Task HeartbeatOvertakingARename_CarriesTheNewNameAndGroup()
+    {
+        var presence = new Presence(new FakeTimeProvider());
+        var consoles = new ConsoleRegistry();
+        var id = Guid.NewGuid();
+        presence.Connect(id, new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(), new() { IsServer = true })));
+        var stream = new GatedStream();
+        consoles.Add(new ConsoleClient(1, "kim", isAdmin: true, [], "hash", new WsConn(System.Net.WebSockets.WebSocket.CreateFromStream(stream, new() { IsServer = true }))));
+        var notifier = new Notifier(presence, consoles);
+
+        notifier.DeviceChanged(id); // held in the send
+        notifier.DeviceMoved(id, 7, "NEW");
+        notifier.DeviceChanged(id);
+        stream.Open.SetResult();
+
+        var messages = new List<DeviceStatus>();
+        for (var i = 0; i < 200 && messages.Count < 2; i++)
+        {
+            await Task.Delay(20);
+            messages.Clear();
+            var peer = new Integration.WsPeer(System.Net.WebSockets.WebSocket.CreateFromStream(new MemoryStream(stream.Written()), new() { IsServer = false }));
+            while (await peer.ReceiveAsync() is { } env) messages.Add(env.Unpack(DeviceStatus.Parser));
+        }
+        messages.Should().HaveCount(2);
+        messages[0].HasName.Should().BeFalse();
+        (messages[1].CustomerId, messages[1].Name).Should().Be((7, "NEW"));
+    }
+
     [Fact]
     public void DeviceChanged_DoesNotWaitForStalledConsole()
     {
@@ -399,6 +440,7 @@ public class PresenceTests
         st.LastHeartbeat.CpuPercent.Should().Be(12);
         st.LastSeenUnixMs.Should().BeGreaterThan(0);
         st.HasCustomerId.Should().BeFalse("only a move names the group: a stale copy would make consoles reload for ever");
+        st.HasName.Should().BeFalse("same for the name");
         p.Forget(id);
         p.Get(id).Should().BeNull();
         p.All.Should().BeEmpty();

@@ -65,6 +65,7 @@ public class AdminViewModelTests
 
         await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", Online = false });
         await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "gone", Removed = true });
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", CustomerId = 1, Name = "PC" });
         Gets("/api/devices").Should().Be(1, "nothing the list does not show already");
 
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d2", Online = true });
@@ -79,6 +80,16 @@ public class AdminViewModelTests
         await h.Server.PushAsync(MsgType.DeviceStatus, new DeviceStatus { DeviceId = "d3", Online = true });
         await Task.Delay(100);
         Gets("/api/devices").Should().Be(3, "a closed window does not reload");
+    }
+
+    [Fact]
+    public async Task DeviceStatus_WithAnotherName_ReloadsTheList()
+    {
+        var (vm, h) = Make(); using var _ = h;
+        await vm.LoadAllAsync();
+        var requests = h.Http.Requests.Count;
+        await vm.OnDeviceStatusAsync(new DeviceStatus { DeviceId = "d1", CustomerId = 1, Name = "RENAMED" });
+        h.Http.Requests.Count.Should().BeGreaterThan(requests);
     }
 
     [Fact]

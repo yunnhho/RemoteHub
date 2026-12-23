@@ -69,7 +69,7 @@ public static class AgentEndpoints
         if (revoked is not null)
         {
             presence.ClearHardwareConflict(device.Id);
-            notifier.DeviceMoved(device.Id, device.CustomerId ?? Rbac.NoGroup);
+            notifier.DeviceMoved(device.Id, device.CustomerId ?? Rbac.NoGroup, device.Name);
         }
         await audit.WriteAsync("agent:" + device.Name, "device.enroll", device.Id,
             new { device.CustomerId, device.MachineName, device.Os, enrollCodeId = code.Id, reenrolled = revoked is not null });

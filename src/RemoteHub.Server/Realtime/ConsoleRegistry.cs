@@ -25,9 +25,9 @@ public sealed class ConsoleClient(int userId, string login, bool isAdmin, IReadO
     {
         lock (_pending)
         {
-            // A move is told once: a heartbeat overtaking it must carry it on. Clone: the other consoles share the object.
+            // A move or rename is told once: a heartbeat overtaking it must carry it on. Clone: the other consoles share the object.
             if (!status.HasCustomerId && !status.Removed && _pending.TryGetValue(status.DeviceId, out var unsent) && unsent.HasCustomerId)
-                status = new DeviceStatus(status) { CustomerId = unsent.CustomerId };
+                status = new DeviceStatus(status) { CustomerId = unsent.CustomerId, Name = unsent.Name };
             _pending[status.DeviceId] = status;
             if (_sending) return;
             _sending = true;
@@ -87,13 +87,14 @@ public sealed class Notifier(Presence presence, ConsoleRegistry consoles)
     }
 
     /// <summary>
-    /// The device is in another group now (0 = none). Only this message and a console's first snapshot name the group, both
+    /// The device may have another group (0 = none) or name now. Only this message and a console's first snapshot tell them, both
     /// from the database: a remembered copy could go stale and make consoles reload on every heartbeat.
     /// </summary>
-    public void DeviceMoved(Guid deviceId, int customerId)
+    public void DeviceMoved(Guid deviceId, int customerId, string name)
     {
         var status = presence.Get(deviceId) is { } s ? presence.StatusOf(s) : new DeviceStatus { DeviceId = deviceId.ToString() };
         status.CustomerId = customerId;
+        status.Name = name;
         consoles.Push(status);
     }
 

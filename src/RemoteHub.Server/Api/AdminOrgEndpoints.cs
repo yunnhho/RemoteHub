@@ -74,12 +74,12 @@ public static class AdminOrgEndpoints
     {
         var c = await db.Customers.FindAsync(id);
         if (c is null) return Api.NotFound();
-        var devices = await db.Devices.Where(d => d.CustomerId == id).Select(d => d.Id).ToListAsync();
+        var devices = await db.Devices.Where(d => d.CustomerId == id).Select(d => new { d.Id, d.Name }).ToListAsync();
         db.Customers.Remove(c); // the foreign keys set CustomerId to null
         await audit.SaveAuditedAsync(db, me.Login, "admin.customer.delete", null, () => new { c.Id, c.Name, devices = devices.Count },
             () => db.Permissions.Where(p => p.Scope == Rbac.ScopeCustomer && p.ScopeId == id).ExecuteDeleteAsync());
         await sessions.ReauthorizeAsync();
-        foreach (var d in devices) notifier.DeviceMoved(d, Rbac.NoGroup);
+        foreach (var d in devices) notifier.DeviceMoved(d.Id, Rbac.NoGroup, d.Name);
         await push.OfferToAllAsync(); // a release may target the PCs without a group
         return Results.NoContent();
     }
@@ -102,7 +102,7 @@ public static class AdminOrgEndpoints
         if (await SaveOrConflictAsync(db, "name_taken", audit, me.Login, "admin.device.update", id, () => new { d.Name, d.CustomerId }) is { } err)
             return await GroupExistsAsync(db, req.CustomerId) ? err : UnknownGroup; // the group may have been deleted just now
         await sessions.ReauthorizeAsync();
-        notifier.DeviceMoved(id, req.CustomerId);
+        notifier.DeviceMoved(id, req.CustomerId, d.Name);
         if (moved && presence.Get(id) is { } state) await push.OfferLatestAsync(state); // a release may target the new group
         return Results.Ok(new { d.Id, d.Name, req.CustomerId });
     }

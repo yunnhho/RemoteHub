@@ -117,7 +117,7 @@ tests/RemoteHub.Console.Tests   net10.0-windows (ViewModel/서비스 로직)
 | 경로 | 인증 | 내용 |
 | --- | --- | --- |
 | `/ws/agent` | Device (+ `X-RemoteHub-Hardware-Id`) | Agent Control. 접속 직후 서버가 `AgentConfig` 보내고, 필요 시 `UpdateAvailable`. 하드웨어 식별값이 고정값과 다르면 409 |
-| `/ws/console` | Bearer | Console Control. 접속 직후 서버가 권한 범위 전체 `DeviceStatus` 전송, 이후 변경 push. 장비 삭제는 `removed=true` → Console이 목록에서 제거 |
+| `/ws/console` | Bearer | Console Control. 접속 직후 서버가 권한 범위 전체 `DeviceStatus` 전송, 이후 변경 push. 장비 삭제는 `removed=true` → Console이 목록에서 제거. 접속 직후와 이름·그룹이 바뀔 수 있을 때만 `customer_id`와 `name`을 싣고, Console은 보고 있던 값과 다를 때만 그 장비를 다시 읽음. 다시 연결되면 Console이 `GET /api/devices`를 한 번 불러, 끊긴 동안 삭제된 장비를 목록에서 제거(조회에 실패하면 그대로 둠) |
 | `/ws/relay?session_id=<id>` | Bearer(콘솔 측) 또는 Session(Agent 측) | Stream/File 중계 |
 
 모든 WS 메시지는 binary, 메시지 하나 = `Envelope` 하나, 최대 `ProtocolInfo.MaxMessageSize`. 서버는 30초 주기 WS ping을 보내고 15초 안에 pong이 없으면 소켓을 끊음(`KeepAliveTimeout`, 반쯤 끊긴 피어 정리. `WsClient`는 수신 중 ping에 pong 응답). Console로의 `DeviceStatus` push는 기다리지 않는 fire-and-forget(느린 Console이 세션 시작·Agent 메시지 처리·정리 작업을 막지 않도록, 전송은 Console당 최대 10초 후 포기).
