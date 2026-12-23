@@ -43,7 +43,6 @@
 
     <Feature Id="Main" Title="RemoteHub Agent" Level="1">
       <ComponentGroupRef Id="AgentFiles" />
-      <ComponentRef Id="DataDirComponent" />
       <ComponentRef Id="RegistryComponent" />
       <ComponentRef Id="ServiceComponent" />
     </Feature>
@@ -52,14 +51,8 @@
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="RemoteHub Agent" />
     </StandardDirectory>
-    <StandardDirectory Id="CommonAppDataFolder">
-      <Directory Id="DATADIR" Name="RemoteHub" />
-    </StandardDirectory>
-
-    <!-- %ProgramData%\RemoteHub: SYSTEM + Administrators only. Kept on uninstall (device.dat etc. survive re-install). -->
-    <Component Id="DataDirComponent" Directory="DATADIR" Permanent="yes" Guid="B2A4E6C8-1D3F-4A5B-8C7D-9E0F1A2B3C4D">
-      <CreateFolder />
-    </Component>
+    <!-- %ProgramData%\RemoteHub is not listed here: Windows Installer would create it with the rights of ProgramData, open to everyone until
+         LockNewDataDir runs. That action creates it locked. Kept on uninstall (device.dat etc. survive re-install). -->
 
     <!-- ===== Registry (permanent: never removed) ===== -->
     <Component Id="RegistryComponent" Directory="INSTALLFOLDER" Permanent="yes" Guid="*">
@@ -101,7 +94,7 @@
 
     <!-- ===== AG-07: verify uninstall password (immediate, before anything is removed) =====
          Runs on every full removal, including major-upgrade removal: UPGRADINGPRODUCTCODE is a public property (msiexec /x {PC} UPGRADINGPRODUCTCODE=x
-         would skip a condition on it), so the exe decides - it only exempts upgrades the service itself started (DATADIR upgrade.pending, under 30 min).
+         would skip a condition on it), so the exe decides - it only exempts upgrades the service itself started (upgrade.pending in the data dir, under 30 min).
          The password is the LAST argument and is read from the raw command line up to the final quote, so quotes / trailing backslashes are safe. -->
     <CustomAction Id="VerifyUninstallPassword" FileRef="ServiceExe" Execute="immediate" Return="check"
                   ExeCommand="--verify-password &quot;[UPGRADINGPRODUCTCODE]&quot; &quot;[UNINSTALL_PASSWORD]&quot;" />
@@ -111,8 +104,8 @@
          by SID) and resets every child to inherit only from it. Must run before WriteAgentConfig writes into the dir. -->
     <CustomAction Id="LockDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--secure-data-dir" />
-    <!-- Fresh install: a dir owned by somebody else (they may still hold a handle that can undo the lock) is moved aside and a new one is
-         created; the install fails when it cannot be moved. Never on upgrade or repair, where the dir holds this PC's registration. -->
+    <!-- Fresh install: creates the dir locked. An existing one that is owned by somebody else or was never locked (somebody may still hold a
+         handle that can undo the lock) is moved aside first; the install fails when it cannot be moved. Never on upgrade or repair, where the dir holds this PC's registration. -->
     <CustomAction Id="LockNewDataDir" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check"
                   ExeCommand="--secure-new-data-dir" />
 

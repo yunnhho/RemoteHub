@@ -399,10 +399,26 @@ namespace RemoteHub.Agent.Service.Tests
             {
                 var dir = Existing(t);
                 string error;
+                Assert.True(DataDir.EnsureSecure(dir, out error), error);                        // locked by an earlier install
                 Assert.True(DataDir.EnsureSecure(dir, new[] { Admins, Me }, out error), error); // reinstall
                 Assert.True(DataDir.EnsureSecure(dir, out error), error);                        // upgrade, service start
                 Assert.Equal("registration", File.ReadAllText(Path.Combine(dir, "device.dat")));
                 Assert.Empty(Directory.GetDirectories(t.Path, "*untrusted*"));
+            }
+        }
+
+        /// <summary>Anyone may have put a file with rights of their own into it, and hold it open.</summary>
+        [Fact]
+        public void EnsureSecure_TrustedOwnerButNeverLocked_FreshInstall_MovesAside()
+        {
+            using (var t = new TempDir())
+            {
+                var dir = Existing(t);
+                string error;
+                Assert.True(DataDir.EnsureSecure(dir, new[] { Admins, Me }, out error), error);
+                Assert.True(DataDir.IsLocked(dir));
+                Assert.Empty(Directory.GetFileSystemEntries(dir));
+                Assert.Single(Directory.GetDirectories(t.Path, "RemoteHub.untrusted-*"));
             }
         }
 

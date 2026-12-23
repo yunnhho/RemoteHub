@@ -27,14 +27,15 @@ namespace RemoteHub.Agent.Service
         public static bool EnsureSecure(string dir, out string error) { return EnsureSecure(dir, null, out error); }
 
         /// <summary>
-        /// Fresh install only (<c>--secure-new-data-dir</c>). A dir somebody else owns may still be open in their process with the right to
-        /// change its DACL, and a handle outlives any lock put on afterwards: it is moved aside and a new dir is created locked.
+        /// Fresh install only (<c>--secure-new-data-dir</c>). A dir somebody else owns, or a file they put into one that was never locked,
+        /// may still be open in their process with the right to change its DACL, and a handle outlives any lock put on afterwards: such a
+        /// dir is moved aside and a new one is created locked. One left by an uninstall is locked and stays.
         /// Fails when it cannot be moved; it must not be locked first, or the next attempt would take it for ours.
         /// Not for updates and service starts: there a foreign owner means an administrator took ownership, and device.dat must survive.
         /// </summary>
         public static bool EnsureSecureNew(string dir, out string error) { return EnsureSecure(dir, new[] { SystemSid, AdminsSid }, out error); }
 
-        /// <param name="owners">move the dir aside unless one of these owns it; null = keep it</param>
+        /// <param name="owners">move the dir aside unless one of these owns it and it does not inherit rights; null = keep it</param>
         internal static bool EnsureSecure(string dir, SecurityIdentifier[] owners, out string error)
         {
             error = null;
@@ -43,7 +44,7 @@ namespace RemoteHub.Agent.Service
                 // Not held (non-SYSTEM) is reported as success by AdjustTokenPrivileges: fine as long as we can already write the owner.
                 SystemControl.EnablePrivilege("SeTakeOwnershipPrivilege");
                 RemoveIfReparsePoint(new DirectoryInfo(dir));
-                if (owners != null && Directory.Exists(dir) && !IsOwnedBy(dir, owners))
+                if (owners != null && Directory.Exists(dir) && !IsProtectedAndOwnedBy(dir, owners))
                     Directory.Move(dir, dir + ".untrusted-" + Guid.NewGuid().ToString("N"));
                 var isNew = !Directory.Exists(dir);
                 Directory.CreateDirectory(dir, LockedSecurity());
@@ -87,9 +88,14 @@ namespace RemoteHub.Agent.Service
                 .All(r => r.AccessControlType == AccessControlType.Deny || trusted.Contains(r.IdentityReference));
         }
 
-        private static bool IsOwnedBy(string dir, SecurityIdentifier[] owners)
+        /// <summary>Not <see cref="IsLocked"/>: an administrator who opens the dir in Explorer adds an entry for himself.</summary>
+        private static bool IsProtectedAndOwnedBy(string dir, SecurityIdentifier[] owners)
         {
-            try { return owners.Contains(Directory.GetAccessControl(dir, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier))); }
+            try
+            {
+                var sec = Directory.GetAccessControl(dir, AccessControlSections.Owner | AccessControlSections.Access);
+                return sec.AreAccessRulesProtected && owners.Contains(sec.GetOwner(typeof(SecurityIdentifier)));
+            }
             catch (UnauthorizedAccessException) { return false; } // ours never denies SYSTEM
         }
 

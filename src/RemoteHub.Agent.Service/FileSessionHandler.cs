@@ -298,6 +298,7 @@ namespace RemoteHub.Agent.Service
                 else
                 {
                     LinkGuard.CheckFolder(up.Path); // again: hashing a large file takes minutes
+                    LinkGuard.CheckNoHardLink(part);
                     // One step: a crash between deleting the old file and moving the part must not lose both.
                     if (File.Exists(up.Path)) File.Replace(part, up.Path, null, true);
                     else File.Move(part, up.Path);

@@ -91,6 +91,12 @@ namespace RemoteHub.Agent.Service.Tests
 
     public static class Links
     {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern bool CreateHardLink(string link, string target, IntPtr security);
+
+        /// <summary>Needs no admin rights.</summary>
+        public static void Hard(string link, string target) { Xunit.Assert.True(CreateHardLink(link, target, IntPtr.Zero)); }
+
         /// <summary>Needs no admin rights.</summary>
         public static void Junction(string link, string target)
         {
