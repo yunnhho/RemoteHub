@@ -13,6 +13,7 @@ namespace RemoteHub.Agent.Helper.Tests
 {
     internal sealed class FakeTransport : IMessageTransport
     {
+        public string CloseReason { get; set; }
         private readonly BlockingCollection<byte[]> _incoming = new BlockingCollection<byte[]>();
         public readonly ConcurrentQueue<Envelope> Sent = new ConcurrentQueue<Envelope>();
 

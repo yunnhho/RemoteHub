@@ -136,8 +136,27 @@ namespace RemoteHub.Setup.Agent
                 return;
             }
             if (state == AgentStatusReader.Connected) SetupFolder.RemoveResumeCopyOnExit(_folder);
-            ShowPage("Agent가 이미 설치되어 있습니다", "다시 확인", ShowInstalled,
-                TextLine("마지막 연결 결과: " + AgentStatusReader.Describe(state), state == AgentStatusReader.Connected ? SystemColors.ControlText : Color.Firebrick));
+            var lines = new List<Control>
+            {
+                TextLine("마지막 연결 결과: " + AgentStatusReader.Describe(state), state == AgentStatusReader.Connected ? SystemColors.ControlText : Color.Firebrick),
+            };
+            var change = AgentInstaller.NewServerInfo(_config, state);
+            if (change != null)
+            {
+                // Never by itself: during a mere network failure an old setup.json would replace good settings.
+                var apply = new Button { Text = "서버 정보 다시 적용", AutoSize = true, MinimumSize = new Size(180, 38), Margin = new Padding(0, 4, 0, 8) };
+                apply.Click += (s, e) => BeginInvoke(new Action(() => ApplyServerInfo(change))); // later: the next page disposes this button
+                lines.Add(TextLine("이 설치 폴더의 setup.json에 적힌 서버 정보가 이 PC의 설정과 다릅니다. 본사에서 새로 받은 setup.json일 때만 적용하세요. 등록은 유지됩니다."));
+                lines.Add(TextLine("새 서버 주소: " + change.ServerUrl + "\n새 인증서 지문: " + change.CertPin));
+                lines.Add(apply);
+            }
+            ShowPage("Agent가 이미 설치되어 있습니다", "다시 확인", ShowInstalled, lines.ToArray());
+        }
+
+        private void ApplyServerInfo(SetupConfig change)
+        {
+            RunBusy("서버 정보를 적용하고 있습니다", "서버 연결을 확인하는 중입니다. 최대 1분 30초 걸립니다...", report => _installer.ApplyServerInfo(change),
+                state => ShowInstalled(), ex => ShowFailure("서버 정보를 적용하지 못했습니다", ex, ShowInstalled));
         }
 
         private void ShowFailure(string title, Exception ex, Action retry)

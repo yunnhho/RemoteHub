@@ -41,7 +41,7 @@ namespace RemoteHub.Agent.Helper
                 catch (Exception ex)
                 {
                     Log.Error("Thumbnail capture failed for monitor " + m.Index, ex);
-                    result.Error = new Error { Code = "capture_failed", Message = "모니터 " + m.Index + " 캡처 실패: " + ex.Message, RequestId = result.RequestId };
+                    result.Error = new Error { Code = "capture_failed", Message = "모니터 " + (m.Index + 1) + " 캡처 실패: " + ex.Message, RequestId = result.RequestId };
                 }
             }
             return result;

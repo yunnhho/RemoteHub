@@ -13,7 +13,7 @@ namespace RemoteHub.Server;
 public sealed class Backups(IDbContextFactory<AppDb> dbFactory, IConfiguration config, TimeProvider clock, Func<string, bool>? isTrusted = null)
 {
     public const string DatabaseFile = "RemoteHub.bak";
-    private const string NameFormat = "yyyyMMdd-HHmmss", PartialSuffix = ".partial";
+    private const string NameFormat = "yyyyMMdd-HHmmss", PartialSuffix = ".partial", BeforeUpdateSuffix = "-before-update";
     private const int TimeoutSeconds = 1800;
     /// <summary>A day between two backups plus time to run and to retry once.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromHours(26);
@@ -52,30 +52,56 @@ public sealed class Backups(IDbContextFactory<AppDb> dbFactory, IConfiguration c
         if (!Directory.Exists(Folder)) throw new DirectoryNotFoundException("Backup folder not found: " + Folder);
         if (!(isTrusted ?? ServerSetup.IsSecured)(Folder))
             throw new UnauthorizedAccessException($"Backup folder {Folder} may be open to other accounts. Run the server setup again to secure it.");
-        foreach (var dir in Directory.GetDirectories(Folder, "*" + PartialSuffix))
-            if (At(Path.GetFileName(dir)[..^PartialSuffix.Length]) is not null) Directory.Delete(dir, true);
+        DeletePartial(Folder);
 
         var now = Now;
-        var target = Path.Combine(Folder, now.ToString(NameFormat, CultureInfo.InvariantCulture));
-        var partial = target + PartialSuffix;
-        Directory.CreateDirectory(partial);
-        await BackupDatabaseAsync(Path.Combine(partial, DatabaseFile), ct);
+        var target = Path.Combine(Folder, Name(now));
         var settings = Path.Combine(config["Backup:SettingsFolder"] ?? ServerSetup.DefaultDataDir, ServerSetup.ConfigFileName);
-        foreach (var file in new[] { settings, config["Kestrel:Certificates:Default:Path"] })
-            if (!string.IsNullOrEmpty(file)) File.Copy(file, Path.Combine(partial, Path.GetFileName(file)));
-        Directory.Move(partial, target);
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            await WriteAsync(db, target, settings, config["Kestrel:Certificates:Default:Path"], ct);
 
         foreach (var old in Completed().OrderByDescending(b => b.At).Skip(KeepDays).Where(b => b.At < now.AddDays(-KeepDays)).ToList()) Directory.Delete(old.Path, true);
         return target;
     }
 
-    /// <summary>SQL Server itself writes the file, so its service account needs access to the folder.</summary>
-    private async Task BackupDatabaseAsync(string path, CancellationToken ct)
+    /// <summary>
+    /// Backup made by the server setup right before it changes the database. The name differs from the daily ones, so it neither counts
+    /// as one nor is deleted with them. ponytail: never deleted; add a limit if updates become frequent or the database large.
+    /// </summary>
+    internal static async Task<string> BeforeUpdateAsync(AppDb db, string folder, string? settings, string? certificate)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        db.Database.SetCommandTimeout(TimeoutSeconds);
-        await db.Database.ExecuteSqlAsync($"DECLARE @db sysname = DB_NAME(); BACKUP DATABASE @db TO DISK = {path} WITH INIT, CHECKSUM;", ct);
+        DeletePartial(folder);
+        var target = Path.Combine(folder, Name(DateTime.Now) + BeforeUpdateSuffix);
+        await WriteAsync(db, target, settings, certificate, default);
+        return target;
     }
+
+    /// <summary>The format restore-server.ps1 reads. SQL Server itself writes the database file, so its service account needs access to the folder.</summary>
+    private static async Task WriteAsync(AppDb db, string target, string? settings, string? certificate, CancellationToken ct)
+    {
+        var partial = target + PartialSuffix;
+        Directory.CreateDirectory(partial);
+        var timeout = db.Database.GetCommandTimeout();
+        db.Database.SetCommandTimeout(TimeoutSeconds);
+        await db.Database.ExecuteSqlAsync($"DECLARE @db sysname = DB_NAME(); BACKUP DATABASE @db TO DISK = {Path.Combine(partial, DatabaseFile)} WITH INIT, CHECKSUM;", ct);
+        db.Database.SetCommandTimeout(timeout);
+        // Fixed names, whatever the certificate file is called on this server.
+        if (!string.IsNullOrEmpty(settings)) File.Copy(settings, Path.Combine(partial, ServerSetup.ConfigFileName));
+        if (!string.IsNullOrEmpty(certificate)) File.Copy(certificate, Path.Combine(partial, ServerSetup.PfxFileName));
+        Directory.Move(partial, target);
+    }
+
+    /// <summary>What an interrupted run left behind.</summary>
+    private static void DeletePartial(string folder)
+    {
+        foreach (var dir in Directory.GetDirectories(folder, "*" + PartialSuffix))
+        {
+            var name = Path.GetFileName(dir)[..^PartialSuffix.Length];
+            if (At(name.EndsWith(BeforeUpdateSuffix, StringComparison.Ordinal) ? name[..^BeforeUpdateSuffix.Length] : name) is not null) Directory.Delete(dir, true);
+        }
+    }
+
+    private static string Name(DateTime at) => at.ToString(NameFormat, CultureInfo.InvariantCulture);
 
     private IEnumerable<(string Path, DateTime At)> Completed() =>
         from dir in Directory.GetDirectories(Folder)

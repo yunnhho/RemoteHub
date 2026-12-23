@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using FluentAssertions;
 using Google.Protobuf;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using RemoteHub.Protocol;
 using RemoteHub.Server.Realtime;
 using RemoteHub.Server.Security;
@@ -584,6 +585,127 @@ public class SessionRelayTests(ServerFixture f)
         var busy = (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser);
         (busy.Mode, busy.Reason, busy.Holder).Should().Be((SessionMode.View, "busy", other.Login));
         session.Mode.Should().Be(SessionMode.View);
+    }
+
+    /// <summary>The device's mode changes cannot be audited: the insert fails after <paramref name="seconds"/>.</summary>
+    private async Task<string> BreakModeAuditAsync(Guid deviceId, int seconds)
+    {
+        var trigger = "TR_Test_" + deviceId.ToString("N");
+        await using var db = f.Db();
+        await db.Database.ExecuteSqlRawAsync($"CREATE TRIGGER {trigger} ON AuditLogs AFTER INSERT AS "
+            + $"IF EXISTS (SELECT 1 FROM inserted WHERE DeviceId = '{deviceId}' AND Action = 'session.mode_change') "
+            + $"BEGIN WAITFOR DELAY '00:00:0{seconds}'; THROW 50001, 'audit store down', 1; END");
+        return trigger;
+    }
+
+    private async Task DropTriggerAsync(string trigger)
+    {
+        await using var db = f.Db();
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER " + trigger);
+    }
+
+    private async Task<(Setup S, RelaySession Session, WsPeer Console, WsPeer Helper)> DemotedAsync()
+    {
+        var s = await SetupAsync();
+        var resp = await RequestAsync(s.Console, s.DeviceId, SessionKind.Stream, SessionMode.Control);
+        var start = (await s.Agent.ExpectAsync(MsgType.SessionStart)).Unpack(SessionStart.Parser);
+        var consoleRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Bearer " + s.Controller.Token);
+        var helperRelay = await f.ConnectAsync($"/ws/relay?session_id={resp.SessionId}", "Session " + start.AgentToken);
+        var sessions = f.Get<SessionManager>();
+        var session = sessions.Get(Guid.Parse(resp.SessionId))!;
+        await session.Paired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        BackdateInput(session, SessionManager.ControlIdleTimeout);
+        await sessions.SweepAsync();
+        await consoleRelay.ExpectAsync(MsgType.SessionMode);
+        await helperRelay.ExpectAsync(MsgType.SessionMode);
+        return (s, session, consoleRelay, helperRelay);
+    }
+
+    [Fact]
+    public async Task Regain_WithoutAudit_StaysInView_AndSaysWhy()
+    {
+        var (s, session, consoleRelay, helperRelay) = await DemotedAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        await using var c = consoleRelay;
+        await using var h = helperRelay;
+        var trigger = await BreakModeAuditAsync(s.DeviceId, 0);
+        try
+        {
+            await consoleRelay.SendAsync(MsgType.ControlRequest, new ControlRequest(), Channel.Stream, session.Id.ToString());
+            await consoleRelay.SendAsync(MsgType.KeyEvent, new KeyEvent { VirtualKey = 0x41, Down = true }, Channel.Stream, session.Id.ToString());
+            var refused = (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser);
+            (refused.Mode, refused.Reason).Should().Be((SessionMode.View, "audit_unavailable"));
+            session.Mode.Should().Be(SessionMode.View);
+            var state = f.Get<Presence>().Get(s.DeviceId)!;
+            lock (state) state.ActiveSessions.Should().Equal("view:" + s.Controller.Login);
+        }
+        finally { await DropTriggerAsync(trigger); }
+
+        await consoleRelay.SendAsync(MsgType.ControlRequest, new ControlRequest(), Channel.Stream, session.Id.ToString());
+        (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser).Reason.Should().Be("regained");
+        (await helperRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser)
+            .Mode.Should().Be(SessionMode.Control, "neither the refused change nor the key reached the helper");
+    }
+
+    private sealed class BrokenDb : IDbContextFactory<RemoteHub.Server.Data.AppDb>
+    {
+        public RemoteHub.Server.Data.AppDb CreateDbContext() => throw new InvalidOperationException("db down");
+    }
+
+    [Fact]
+    public async Task Regain_WhileTheDbIsDown_StaysInView_AndSaysWhy()
+    {
+        var (s, session, consoleRelay, helperRelay) = await DemotedAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        await using var c = consoleRelay;
+        await using var h = helperRelay;
+        var sessions = ActivatorUtilities.CreateInstance<SessionManager>(f.Services, new BrokenDb());
+
+        await sessions.RegainControlAsync(session);
+
+        (await consoleRelay.ExpectAsync(MsgType.SessionMode)).Unpack(SessionModeChanged.Parser).Reason.Should().Be("audit_unavailable");
+        session.Mode.Should().Be(SessionMode.View);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Regain_WithoutAudit_LeavesASessionAloneThatEndedOrWasTakenOverMeanwhile(bool takeover)
+    {
+        var (s, session, consoleRelay, helperRelay) = await DemotedAsync();
+        await using var agentCtl = s.Agent;
+        await using var consoleCtl = s.Console;
+        await using var c = consoleRelay;
+        await using var h = helperRelay;
+        var trigger = await BreakModeAuditAsync(s.DeviceId, 2);
+        try
+        {
+            var sessions = f.Get<SessionManager>();
+            var regain = sessions.RegainControlAsync(session);
+            for (var i = 0; i < 50 && session.Mode != SessionMode.Control; i++) await Task.Delay(20);
+            session.Mode.Should().Be(SessionMode.Control, "the slot is reserved while the audit row is written");
+            if (takeover)
+            {
+                var admin = await f.CreateUserAsync(Roles.Admin);
+                await using var adminConsole = await f.ConnectAsync("/ws/console", "Bearer " + admin.Token);
+                (await RequestAsync(adminConsole, s.DeviceId, SessionKind.Stream, SessionMode.Control, takeover: true)).Ok.Should().BeTrue();
+                await regain.WaitAsync(TimeSpan.FromSeconds(10));
+                var state = f.Get<Presence>().Get(s.DeviceId)!;
+                lock (state) state.ActiveSessions.Should().Equal("control:" + admin.Login);
+            }
+            else
+            {
+                await sessions.EndAsync(session, "closed");
+                await regain.WaitAsync(TimeSpan.FromSeconds(10));
+                var state = f.Get<Presence>().Get(s.DeviceId)!;
+                lock (state) state.ActiveSessions.Should().BeEmpty();
+            }
+            session.IsEnded.Should().BeTrue();
+            session.Mode.Should().Be(SessionMode.Control, "the regain left the ended session alone");
+        }
+        finally { await DropTriggerAsync(trigger); }
     }
 
     [Fact]

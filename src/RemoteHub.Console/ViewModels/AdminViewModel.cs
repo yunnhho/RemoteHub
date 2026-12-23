@@ -44,13 +44,14 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     private void OnDeviceStatus(DeviceStatus s) => _session.Post(() => _ = OnDeviceStatusAsync(s));
 
     /// <summary>
-    /// A PC was enrolled, deleted, moved to another group, went on/offline, was updated or failed to: reload the device and code lists. Heartbeats of PCs shown correctly
+    /// A PC was enrolled, deleted, renamed, moved to another group, went on/offline, was updated or failed to: reload the device and code lists. Heartbeats of PCs shown correctly
     /// cost nothing. Nobody asked for this reload, so a failure goes to the status bar, not to a dialog.
     /// </summary>
     public async Task OnDeviceStatusAsync(DeviceStatus s)
     {
         var row = Devices.FirstOrDefault(d => d.Id == s.DeviceId);
-        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId) && SameUpdate(row, s.LastHeartbeat)) return;
+        if (row == null ? s.Removed : !s.Removed && row.Online == s.Online && (!s.HasCustomerId || s.CustomerId == row.CustomerId)
+            && (!s.HasName || s.Name == row.Name) && SameUpdate(row, s.LastHeartbeat)) return;
         _reloadAgain = true;
         if (_reloading) return; // the running reload goes round once more
         _reloading = true;
@@ -84,14 +85,17 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         });
     }
 
+    /// <param name="success">Shown when <paramref name="work"/> returns true; false = the user cancelled, so nothing is claimed.</param>
+    private Task Run(Func<Task<bool>> work, string success) =>
+        Run(async () => { StatusText = await work() ? success : ""; });
+
     /// <summary>Runs an admin action; failures are shown in Korean, never thrown into the UI thread.</summary>
-    private async Task Run(Func<Task> work, string? success = null)
+    private async Task Run(Func<Task> work)
     {
         IsBusy = true;
         try
         {
             await work();
-            if (success != null) StatusText = success;
         }
         catch (ApiException ex) when (ex.StatusCode != System.Net.HttpStatusCode.Unauthorized)
         {
@@ -140,6 +144,7 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
         await Api.SendAsync(HttpMethod.Post, "api/admin/customers", new { name = NewCustomerName.Trim() });
         NewCustomerName = "";
         await LoadCustomersAsync();
+        return true;
     }, "그룹을 추가했습니다.");
 
     [RelayCommand]
@@ -147,18 +152,20 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     {
         var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "그룹을 선택하세요.");
         var name = _dialogs.Prompt("그룹 이름 변경", "새 이름", c.Name);
-        if (string.IsNullOrWhiteSpace(name)) return;
+        if (string.IsNullOrWhiteSpace(name)) return false;
         await Api.SendAsync(HttpMethod.Put, "api/admin/customers/" + c.Id, new { name = name.Trim() });
         await ReloadGroupsAsync();
+        return true;
     }, "그룹 이름을 변경했습니다.");
 
     [RelayCommand]
     private Task DeleteCustomerAsync() => Run(async () =>
     {
         var c = SelectedCustomer ?? throw new ApiException(0, "invalid", "그룹을 선택하세요.");
-        if (!_dialogs.Confirm("그룹 '" + c.Name + "'을(를) 삭제하시겠습니까?\n그룹에 있던 PC는 '그룹 없음'이 되고, 이 그룹의 제어 권한도 함께 삭제됩니다.", "삭제")) return;
+        if (!_dialogs.Confirm("그룹 '" + c.Name + "'을(를) 삭제하시겠습니까?\n그룹에 있던 PC는 '그룹 없음'이 되고, 이 그룹의 제어 권한도 함께 삭제됩니다.", "삭제")) return false;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/customers/" + c.Id, null);
         await ReloadGroupsAsync();
+        return true;
     }, "그룹을 삭제했습니다.");
 
     // ---- devices ----
@@ -192,6 +199,7 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
             foreach (var d in Devices.Where(d => d.GroupEdited).ToList()) await SaveDeviceAsync(d, d.Name, d.GroupId);
         }
         finally { await LoadDevicesAsync(); } // after a failure the ones not saved stay picked
+        return true;
     }, "그룹을 저장했습니다.");
 
     [RelayCommand]
@@ -206,18 +214,22 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
         var name = _dialogs.Prompt("장비 이름 변경", "새 이름", d.Name);
-        if (string.IsNullOrWhiteSpace(name)) return;
+        if (string.IsNullOrWhiteSpace(name)) return false;
         await SaveDeviceAsync(d, name.Trim(), d.CustomerId);
         await LoadDevicesAsync();
+        return true;
     }, "장비 이름을 변경했습니다.");
+
+    private const string ReEnrollText = "되돌리려면 새 등록 코드를 발급해 현장 PC에서 Agent를 다시 등록해야 합니다.";
 
     [RelayCommand]
     private Task RevokeDeviceAsync() => Run(async () =>
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        if (!_dialogs.Confirm("'" + d.Name + "' 장비의 인증을 폐기하고 연결을 끊습니다. 계속하시겠습니까?", "인증 폐기")) return;
+        if (!_dialogs.Confirm("'" + d.Name + "' 장비의 인증을 폐기하고 연결을 끊습니다. 계속하시겠습니까?\n\n" + ReEnrollText, "인증 폐기", defaultNo: true)) return false;
         await Api.SendAsync(HttpMethod.Post, "api/admin/devices/" + Uri.EscapeDataString(d.Id) + "/revoke", null);
         await LoadDevicesAsync();
+        return true;
     }, "장비 인증을 폐기했습니다.");
 
     /// <summary>After a legitimate mainboard replacement (or once the clone is dealt with): the next PC to connect is pinned.</summary>
@@ -226,17 +238,19 @@ public sealed partial class AdminViewModel : ObservableObject, IDisposable
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
         if (!_dialogs.Confirm("'" + d.Name + "' 장비에 등록된 하드웨어 식별값을 지웁니다. 다음에 접속하는 PC가 새로 등록됩니다.\n"
-                + "복제된 PC가 있다면 먼저 그 PC를 끄거나 Agent를 제거하세요(같은 토큰이라 인증 폐기는 두 PC 모두 끊김). 계속하시겠습니까?", "하드웨어 초기화")) return;
+                + "복제된 PC가 있다면 먼저 그 PC를 끄거나 Agent를 제거하세요(같은 토큰이라 인증 폐기는 두 PC 모두 끊김). 계속하시겠습니까?", "하드웨어 초기화")) return false;
         await Api.SendAsync(HttpMethod.Post, "api/admin/devices/" + Uri.EscapeDataString(d.Id) + "/reset-hardware", null);
         await LoadDevicesAsync();
+        return true;
     }, "하드웨어 식별값을 초기화했습니다.");
 
     [RelayCommand]
     private Task DeleteDeviceAsync() => Run(async () =>
     {
         var d = SelectedDevice ?? throw new ApiException(0, "invalid", "장비를 선택하세요.");
-        if (!_dialogs.Confirm("'" + d.Name + "' 장비를 삭제하시겠습니까?", "삭제")) return;
+        if (!_dialogs.Confirm("'" + d.Name + "' 장비를 삭제하시겠습니까?\n\n" + ReEnrollText, "삭제", defaultNo: true)) return false;
         await Api.SendAsync(HttpMethod.Delete, "api/admin/devices/" + Uri.EscapeDataString(d.Id), null);
         await LoadDevicesAsync();
+        return true;
     }, "장비를 삭제했습니다.");
 }

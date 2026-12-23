@@ -27,18 +27,25 @@ public static class ErrorText
         "timeout" => "장비가 제시간에 응답하지 않아 세션이 종료되었습니다.",
         "peer_disconnected" => "상대방 연결이 끊어져 세션이 종료되었습니다.",
         "reboot" => "장비가 재부팅되어 세션이 종료되었습니다.",
-        "revoked" => "장비 인증이 폐기되어 세션이 종료되었습니다.",
+        // also a group move, fewer rights, a disabled account, a logout
+        "revoked" => "접속 권한이 바뀌었거나 장비 인증이 폐기되어 세션이 종료되었습니다.",
         "taken_over" => "다른 관리자가 제어권을 가져가 세션이 종료되었습니다.",
         "agent_offline" => "장비가 30초 넘게 응답하지 않아 세션이 종료되었습니다.",
         "audit_unavailable" => "서버가 감사 기록을 남길 수 없어 세션을 열지 않았습니다.",
         "closed" => "세션이 종료되었습니다.",
-        _ => "세션이 종료되었습니다. (" + reason + ")",
+        _ => "알 수 없는 이유로 세션이 종료되었습니다.",
     };
 
     /// <summary>The server names the control holder ("kim 님이 제어 중입니다.") when it knows one.</summary>
     private static string BusyText(string? holderMessage) =>
         (holderMessage != null && holderMessage.Contains("님이 제어 중") ? holderMessage : "이미 다른 제어 세션이 사용 중입니다.")
-        + " 보기 모드로 접속하거나 잠시 후 다시 시도하세요.";
+        + " " + OrView + "잠시 후 다시 시도하세요.";
+
+    /// <summary>Left out where the user is back in view already.</summary>
+    public const string OrView = "보기 모드로 접속하거나 ";
+
+    /// <summary>"busy" as the answer to a view request.</summary>
+    public const string ViewLimitText = "이 장비를 보는 접속 수가 한도에 도달했습니다. 열려 있는 다른 보기 창을 닫거나 잠시 후 다시 시도하세요.";
 
     public static string ToKorean(Error? e)
     {
@@ -62,7 +69,7 @@ public static class ErrorText
             "too_large" => "파일이 너무 큽니다.",
             "audit_unavailable" => "서버가 감사 기록을 남길 수 없어 실행하지 않았습니다. 잠시 후 다시 시도하세요.",
             "disk_full" => string.IsNullOrWhiteSpace(e.Message) ? "원격 PC의 디스크 공간이 부족합니다." : e.Message,
-            _ => string.IsNullOrWhiteSpace(e.Message) ? "오류: " + e.Code : e.Message,
+            _ => string.IsNullOrWhiteSpace(e.Message) || e.Message == e.Code ? "알 수 없는 오류가 발생했습니다." : e.Message,
         };
     }
 }

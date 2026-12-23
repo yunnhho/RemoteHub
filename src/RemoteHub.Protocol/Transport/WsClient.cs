@@ -18,6 +18,8 @@ namespace RemoteHub.Protocol.Transport
         Task SendAsync(byte[] message, CancellationToken ct);
         /// <summary>Returns null when the peer closed the connection.</summary>
         Task<byte[]> ReceiveAsync(CancellationToken ct);
+        /// <summary>The reason the peer gave when it closed the connection ("" = none); null while open, or when it just dropped.</summary>
+        string CloseReason { get; }
         Task CloseAsync(CancellationToken ct);
     }
 
@@ -90,6 +92,8 @@ namespace RemoteHub.Protocol.Transport
 
         /// <summary>SHA-256 of the server certificate seen in the TLS handshake (wss only), upper-case hex.</summary>
         public string ServerCertFingerprint { get; private set; }
+
+        public string CloseReason { get; private set; }
 
         private readonly TcpClient _tcp;
         private readonly Stream _stream;
@@ -294,6 +298,7 @@ namespace RemoteHub.Protocol.Transport
                     case OpPong:
                         continue;
                     case OpClose:
+                        CloseReason = payload.Length > 2 ? Encoding.UTF8.GetString(payload, 2, payload.Length - 2) : ""; // after the 2-byte code
                         await TrySendCloseAsync(ct).ConfigureAwait(false);
                         return null;
                     case OpBinary:

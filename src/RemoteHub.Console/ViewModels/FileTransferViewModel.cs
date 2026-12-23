@@ -86,9 +86,18 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             throw resp.Error?.Code == "offline" ? new DeviceOfflineException(message) : new FileTransferException(message);
         }
         var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.File, ct);
-        var fs = new FileSession(conn);
+        var fs = new FileSession(conn) { OnTakenOver = () => _session.Post(StopAll) };
         fs.Start(_cts.Token);
         return fs;
+    }
+
+    private static readonly string TakenOverText = ErrorText.SessionEndReason(FileSessionClosedException.TakenOverReason);
+
+    /// <summary>An admin took control over: a waiting file would open a new session, so everything stops, not only what was being copied.</summary>
+    private void StopAll()
+    {
+        foreach (var t in Transfers.Where(t => !t.IsFinished).ToList()) t.Stop(TakenOverText);
+        StatusText = TakenOverText;
     }
 
     public async Task InitAsync()
@@ -254,16 +263,22 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
 
     // ---- remote pane ----
     private int _remoteRequests;
+    /// <summary>The folder whose list is on screen; null until the first one arrived.</summary>
+    private string? _shownRemoteDir;
 
-    /// <summary>The latest request wins: several can be under way on different sessions, and answers may arrive in any order.</summary>
+    /// <summary>
+    /// The latest request wins: several can be under way on different sessions, and answers may arrive in any order.
+    /// When it fails, the path goes back to the folder on screen: uploads and new folders go where the path says.
+    /// </summary>
     [RelayCommand]
     public async Task RefreshRemoteAsync()
     {
         var request = ++_remoteRequests;
+        var dir = RemoteDir;
         try
         {
             StatusText = "원격 목록을 가져오는 중…";
-            var entries = await _service.ListAsync(RemoteDir, false, _cts.Token);
+            var entries = await _service.ListAsync(dir, false, _cts.Token);
             if (request != _remoteRequests) return;
             Replace(RemoteItems, entries.OrderByDescending(x => x.IsDirectory).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(e => new FileItem
@@ -271,9 +286,17 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
                     Name = e.Name, FullPath = e.FullPath, IsDirectory = e.IsDirectory, Size = (long)e.Size,
                     Modified = e.ModifiedUnixMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(e.ModifiedUnixMs).LocalDateTime : null,
                 }).ToList());
+            _shownRemoteDir = dir;
             StatusText = "";
         }
-        catch (Exception ex) when (IsReportable(ex)) { if (request == _remoteRequests) StatusText = ex.Message; }
+        catch (Exception ex) when (IsReportable(ex))
+        {
+            if (request != _remoteRequests) return;
+            StatusText = ex.Message;
+            if (_shownRemoteDir == null || _shownRemoteDir == dir) return;
+            StatusText = "'" + (dir.Length == 0 ? "드라이브 목록" : dir) + "' 폴더를 열지 못했습니다: " + ex.Message;
+            if (RemoteDir == dir) RemoteDir = _shownRemoteDir; // else the user is already typing another one
+        }
     }
 
     /// <summary>Everything but cancellation is shown to the user: an exception escaping an async command crashes the app.</summary>
@@ -312,7 +335,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     private async Task RemoteDeleteAsync(IList? selected)
     {
         var items = SelectedItems(selected, SelectedRemote);
-        if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "원격 장비에서 삭제하시겠습니까?"), "삭제")) return;
+        if (items.Count == 0 || HasDrive(items) || !_dialogs.Confirm(DeleteQuestion(items, "원격 장비에서 영구 삭제하시겠습니까?")
+                + "\n\n폴더: " + RemotePath.Parent(items[0].FullPath) + "\n휴지통으로 이동하지 않으므로 되돌릴 수 없습니다.", "삭제", defaultNo: true)) return;
         var errors = new List<string>();
         foreach (var item in items)
         {
@@ -322,6 +346,11 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
                 await _service.OpAsync(FileOpKind.Delete, item.FullPath, "", item.IsDirectory, _cts.Token);
             }
             catch (OperationCanceledException) { return; } // window closed
+            catch (FileSessionClosedException ex) when (ex.TakenOver) // the rest, and the refresh, would open a new session
+            {
+                _dialogs.Error(Lines([.. errors, ex.Message]), "파일 작업 실패");
+                return;
+            }
             catch (Exception ex) { errors.Add(items.Count == 1 ? ex.Message : item.Name + " - " + ex.Message); }
         }
         await RefreshRemoteAsync();
@@ -463,16 +492,20 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
         if (_cts.IsCancellationRequested) return; // window closed
         if (NoticeFor(heading, results) is { } notice) Finished?.Invoke(notice);
         RefreshLocal();
+        if (results.Any(r => r.Stopped)) return; // the refresh would open a new session and clear the reason
         await RefreshRemoteAsync();
     }
 
-    private sealed record TransferResult(string Name, TransferPhase Phase, string Status);
+    private sealed record TransferResult(string Name, TransferPhase Phase, string Status, bool Stopped);
 
     /// <summary>Null when the user cancelled everything.</summary>
     private static TransferNotice? NoticeFor(string heading, TransferResult[] results)
     {
         int done = results.Count(r => r.Phase == TransferPhase.Done), failed = results.Count(r => r.Phase == TransferPhase.Failed);
         int cancelled = results.Length - done - failed;
+        if (results.Any(r => r.Stopped))
+            return new TransferNotice(heading + " 중단", TakenOverText + "\n성공 " + done + "개, 실패 " + failed + "개, 취소 " + cancelled
+                + "개\n\n취소된 항목은 전송 목록에서 [재개]로 이어서 전송할 수 있습니다.", true);
         if (cancelled == results.Length) return null;
         var title = heading + (failed == 0 ? " 완료" : done == 0 ? " 실패" : " 일부 실패");
         if (results.Length == 1) return new TransferNotice(title, results[0].Name + "\n" + results[0].Status, failed > 0);
@@ -507,6 +540,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             if (t.MissingFolders > 0) left.Add("읽지 못한 폴더 " + t.MissingFolders + "개 제외");
             if (left.Count > 0) status += " (" + string.Join(", ", left) + ")";
         }
+        catch (Exception) when (t.StopReason != null) { (phase, status) = (TransferPhase.Cancelled, "취소됨: " + t.StopReason); }
         catch (OperationCanceledException) { (phase, status) = (TransferPhase.Cancelled, "취소됨"); }
         catch (Exception ex) { (phase, status) = (TransferPhase.Failed, "실패: " + ex.Message); }
         t.Finish(phase, status);
@@ -516,7 +550,7 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
             _slots.Release();
         }
         UpdateCounts();
-        return new TransferResult(t.Name, phase, status);
+        return new TransferResult(t.Name, phase, status, phase == TransferPhase.Cancelled && t.StopReason != null);
     }
 
     private void UpdateCounts()

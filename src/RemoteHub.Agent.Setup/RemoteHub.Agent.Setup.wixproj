@@ -3,7 +3,7 @@
     <Platforms>x64;x86</Platforms>
     <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
     <OutputName>RemoteHubAgent-$(Platform)</OutputName>
-    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.0</ProductVersion>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">$(Version)</ProductVersion>
     <Culture>ko-KR</Culture>
     <SuppressValidation>true</SuppressValidation>
     <StageDir>$(MSBuildProjectDirectory)\obj\stage\</StageDir>
@@ -13,10 +13,12 @@
     <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
   </ItemGroup>
 
-  <!-- Build Service + Helper (Release/net48, AnyCPU) and merge their outputs into one staging dir (shared DLLs overlap). -->
+  <!-- Build Service + Helper (Release/net48, AnyCPU) and merge their outputs into one staging dir (shared DLLs overlap).
+       Same version as the package, and always built into bin\: with "-o" they would go elsewhere and older files left in bin\ would be packed. -->
   <Target Name="StageAgentFiles" BeforeTargets="BeforeBuild;CoreCompile">
     <MSBuild Projects="..\RemoteHub.Agent.Service\RemoteHub.Agent.Service.csproj;..\RemoteHub.Agent.Helper\RemoteHub.Agent.Helper.csproj"
-             Properties="Configuration=Release;Platform=AnyCPU" Targets="Build" BuildInParallel="false" />
+             Properties="Configuration=Release;Platform=AnyCPU;Version=$(ProductVersion)" RemoveProperties="OutputPath;OutDir;_CommandLineDefinedOutputPath"
+             Targets="Build" BuildInParallel="false" />
     <ItemGroup>
       <_StageSrc Include="..\RemoteHub.Agent.Service\bin\Release\net48\*" Exclude="..\RemoteHub.Agent.Service\bin\Release\net48\*.pdb" />
       <_StageSrc Include="..\RemoteHub.Agent.Helper\bin\Release\net48\*" Exclude="..\RemoteHub.Agent.Helper\bin\Release\net48\*.pdb" />

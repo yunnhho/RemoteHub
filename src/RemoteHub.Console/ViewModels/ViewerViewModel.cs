@@ -38,14 +38,14 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _statsText = "";
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Title)), NotifyPropertyChangedFor(nameof(ModeButtonText)), NotifyPropertyChangedFor(nameof(BannerText))]
     private bool _isControl;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(BannerText))] private bool _isConnected;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(BannerText)), NotifyPropertyChangedFor(nameof(Title))] private bool _isConnected;
     /// <summary>The server switched this control session to view after 15 min without input: offer "제어 다시 얻기".</summary>
     [ObservableProperty] private bool _canRegainControl;
     [ObservableProperty] private bool _fitToWindow = true;
     [ObservableProperty] private int _qualityIndex;
     [ObservableProperty] private MonitorInfo? _selectedMonitor;
 
-    public string Title => _device.Name + (IsControl ? " - 제어" : " - 보기");
+    public string Title => _device.Name + (!IsConnected ? " - 연결 안 됨" : IsControl ? " - 제어" : " - 보기");
     /// <summary>Full screen bar. While connected it must equal the Agent banner (HelperOptions.BannerFor), which it lies over.</summary>
     public string BannerText => IsConnected ? "원격 접속 중 – " + _session.Login + (IsControl ? " (제어)" : " (보기)") : _device.Name + " – 연결 안 됨";
     public bool CanSwitchToControl => _device.CanControl;
@@ -93,9 +93,13 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
                 && _dialogs.Confirm(resp.Error.Message + "\n제어권을 강제로 가져오시겠습니까? 상대방의 세션은 종료됩니다.", "제어권 가져오기"))
             {
                 resp = await _session.Control.RequestSessionAsync(_device.Id, SessionKind.Stream, mode, monitor, ct, takeover: true);
-                if (gen != _generation) return false;
             }
-            if (!resp.Ok) { StatusText = ErrorText.ToKorean(resp.Error); return false; }
+            if (gen != _generation) return false; // also while the question was open
+            if (!resp.Ok)
+            {
+                StatusText = mode == SessionMode.View && resp.Error?.Code == "busy" ? ErrorText.ViewLimitText : ErrorText.ToKorean(resp.Error);
+                return false;
+            }
             StatusText = "장비 응답 대기 중…";
             _sessionId = resp.SessionId; // before the relay: the agent may end the session while it is being opened
             var conn = await _session.OpenRelayAsync(resp.SessionId, Channel.Stream, ct);
@@ -175,6 +179,9 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
             case "forbidden":
                 CanRegainControl = false;
                 StatusText = "제어 권한이 없어 제어를 다시 얻을 수 없습니다.";
+                break;
+            case "audit_unavailable":
+                StatusText = "서버가 감사 기록을 남길 수 없어 제어를 다시 얻지 못했습니다. 잠시 후 다시 시도하세요.";
                 break;
         }
     }
@@ -270,19 +277,38 @@ public sealed partial class ViewerViewModel : ObservableObject, IDisposable
     }
 
     // ---- commands ----
-    /// <summary>The 제어 / 보기 segment: switches only when the other side is clicked.</summary>
+    /// <summary>The 제어 / 보기 segment: switches when the other side is clicked, reconnects when nothing is connected.</summary>
     [RelayCommand]
     private Task SetModeAsync(string mode) =>
-        (mode == "control") == IsControl ? Task.CompletedTask : ToggleModeAsync();
+        (mode == "control") != IsControl ? ToggleModeAsync() : IsConnected ? Task.CompletedTask : ReconnectAsync();
 
     [RelayCommand]
     private async Task ToggleModeAsync()
     {
         var target = IsControl ? SessionMode.View : SessionMode.Control;
         if (target == SessionMode.Control && !CanSwitchToControl) { _dialogs.Error("제어 권한이 없습니다."); return; }
+        var wasConnected = IsConnected;
         _switching = true;
-        try { await ConnectAsync(target, _monitor); }
+        try
+        {
+            var connect = ConnectAsync(target, _monitor);
+            var gen = _generation;
+            if (await connect || !wasConnected || _disposed || gen != _generation) return;
+            await ReopenAsync(StatusText);
+        }
         finally { _switching = false; }
+    }
+
+    /// <summary>The switch was refused, but the session before it is already closed: open that mode again, once, and keep the reason on screen.</summary>
+    private async Task ReopenAsync(string reason)
+    {
+        var (mode, name) = IsControl ? (SessionMode.Control, "제어") : (SessionMode.View, "보기");
+        var reopen = ConnectAsync(mode, _monitor);
+        var gen = _generation;
+        var opened = await reopen;
+        if (_disposed || gen != _generation) return;
+        if (IsConnected) StatusText = name + " 모드로 돌아왔습니다. " + reason.Replace(ErrorText.OrView, "");
+        else if (!opened) StatusText = reason + " " + name + " 모드로 다시 접속하지도 못했습니다: " + StatusText;
     }
 
     [RelayCommand]

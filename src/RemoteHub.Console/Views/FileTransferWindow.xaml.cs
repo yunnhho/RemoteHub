@@ -19,6 +19,7 @@ public partial class FileTransferWindow : Window
     public FileTransferWindow(FileTransferViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         Loaded += async (_, _) => await _vm.InitAsync();
         Closed += (_, _) =>
@@ -30,6 +31,9 @@ public partial class FileTransferWindow : Window
         _vm.Finished += n => MessageDialog.Notify(n.Message, _vm.Title + " - " + n.Title, n.Failed ? DialogKind.Error : DialogKind.Info);
         _showProgress.Tick += (_, _) => ShowProgress();
     }
+
+    /// <summary>Anything running or waiting: closing the window would stop it.</summary>
+    public bool IsTransferring => _vm.IsTransferring;
 
     private void OnTransferringChanged()
     {

@@ -15,6 +15,7 @@ public partial class MonitoringWindow : Window
     public MonitoringWindow(MonitoringViewModel vm)
     {
         InitializeComponent();
+        ScreenFit.Limit(this);
         DataContext = _vm = vm;
         _timer.Tick += (_, _) => _vm.Tick();
         _timer.Start();

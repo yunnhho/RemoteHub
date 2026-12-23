@@ -1,6 +1,7 @@
 # Builds the server and client setup folders.
-# Usage: pwsh tools/build-setup.ps1 -Prereqs D:\prereqs [-Out dist]
+# Usage: pwsh tools/build-setup.ps1 -Prereqs D:\prereqs [-Version 1.0.9] [-Out dist]
 #        pwsh tools/build-setup.ps1 -WithoutPrereqs      (small build: PCs that already have .NET 4.8 / SQL Server Express)
+# -Version is the version of everything built, Agent MSI included (default: Directory.Build.props).
 # -Prereqs holds the offline installers downloaded from Microsoft (not in git):
 #   ndp48-x86-x64-allos-enu.exe   .NET Framework 4.8 offline installer
 #   SQLEXPR*.exe                  SQL Server Express offline package (x64), not the small SSEI downloader
@@ -10,6 +11,7 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Full')][string]$Prereqs,
     [Parameter(Mandatory, ParameterSetName = 'Small')][switch]$WithoutPrereqs,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [string]$Out = (Join-Path $PSScriptRoot '..\dist')
 )
 $ErrorActionPreference = 'Stop'
@@ -17,9 +19,10 @@ $src = Resolve-Path (Join-Path $PSScriptRoot '..\src')
 $Out = [IO.Path]::GetFullPath($Out, (Get-Location).Path)
 $serverOut = Join-Path $Out 'Server'
 $agentOut = Join-Path $Out 'Agent'
+$versionArgs = @(if ($Version) { "-p:Version=$Version" })
 
 function Invoke-Dotnet {
-    & dotnet @args
+    & dotnet @args @versionArgs
     if ($LASTEXITCODE -ne 0) { throw "dotnet $($args[0]) failed ($LASTEXITCODE)" }
 }
 

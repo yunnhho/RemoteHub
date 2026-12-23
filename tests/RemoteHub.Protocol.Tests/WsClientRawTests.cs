@@ -90,6 +90,24 @@ public class WsClientRawTests
         reply.Item1.Should().Be(OpClose);
     }
 
+    [Theory]
+    [InlineData(new byte[0], "")]
+    [InlineData(new byte[] { 0x03 }, "")]
+    [InlineData(new byte[] { 0x03, 0xE8 }, "")]
+    [InlineData(new byte[] { 0x03, 0xE8, (byte)'t', (byte)'a', (byte)'k', (byte)'e', (byte)'n' }, "taken")]
+    public async Task CloseFrame_ReasonIsKept(byte[] body, string expected)
+    {
+        using var server = new RawWsServer(async s =>
+        {
+            await RawWsServer.WriteFrameAsync(s, OpClose, body);
+            await RawWsServer.ReadFrameAsync(s);
+        });
+        using var ws = await WsClient.ConnectAsync(server.Uri, NoHeaders, null!, default);
+        ws.CloseReason.Should().BeNull();
+        (await ws.ReceiveAsync(default)).Should().BeNull();
+        ws.CloseReason.Should().Be(expected);
+    }
+
     [Fact]
     public async Task ConnectionDroppedMidFrame_ReturnsNull()
     {

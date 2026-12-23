@@ -138,6 +138,7 @@ message DeviceStatus {
   bool hardware_id_missing = 7;         // the device has a pinned hardware id but connected without one (check not possible)
   bool removed = 8;                     // an admin deleted the device: drop it from the list (online is false, nothing else is set)
   optional int32 customer_id = 9;       // group, 0 = none; set only in the first snapshot and when it may have changed: if it differs the console loads the device again
+  optional string name = 10;            // set together with customer_id, used the same way
 }
 
 enum SessionKind {
@@ -228,7 +229,7 @@ message CommandResult {
 }
 
 message UpdateAvailable {
-  string version = 1;
+  string version = 1;        // empty = nothing to install: forget an earlier offer waiting for a retry
   string download_path = 2;  // relative to server base url, GET with "Authorization: Device <token>"
   string sha256_hex = 3;     // of the package bytes
   string signature_b64 = 4;  // RSA PKCS#1 v1.5 SHA-256 signature over UTF-8 "<version>|<sha256_hex lower-case>" (ReleaseSignature)
@@ -243,7 +244,7 @@ message AgentConfig {
 // A control session went idle (15 min without input) and was switched to view, or control was given back/refused.
 message SessionModeChanged {
   SessionMode mode = 1;
-  string reason = 2;        // "idle" (demoted), "regained", "busy" (regain refused: someone else controls), "forbidden"
+  string reason = 2;        // "idle" (demoted), "regained", "busy" (regain refused: someone else controls), "forbidden", "audit_unavailable"
   string holder = 3;        // reason "busy": login of the current control holder
 }
 

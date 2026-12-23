@@ -21,7 +21,17 @@ internal sealed class FakeDialogs : IDialogService
     public Queue<(ConflictChoice, bool)> ConflictAnswers = new();
     public List<(string Path, bool Several)> Conflicts = new();
     public (ConflictChoice Choice, bool ForAll) AskConflict(string path, bool several) { Conflicts.Add((path, several)); return ConflictAnswers.Dequeue(); }
-    public bool Confirm(string message, string title) { Confirms.Add(message); return ConfirmResult; }
+    /// <summary>The questions whose default button is 아니요.</summary>
+    public List<string> DefaultNo = new();
+    /// <summary>What happens while a question is open.</summary>
+    public Action? OnConfirm;
+    public bool Confirm(string message, string title, bool defaultNo = false)
+    {
+        Confirms.Add(message);
+        if (defaultNo) DefaultNo.Add(message);
+        OnConfirm?.Invoke();
+        return ConfirmResult;
+    }
     public void Info(string message, string title = "RemoteHub") => Infos.Add(message);
     public void Error(string message, string title = "오류") => Errors.Add(message);
     public string? Prompt(string title, string label, string defaultValue = "", bool isPassword = false) =>
@@ -133,10 +143,13 @@ internal sealed class Harness : IDisposable
     public Queue<MemoryTransport> RelayPeers { get; } = new();
     public List<EnvelopeConnection> Agents { get; } = new();
 
+    /// <summary>The next /ws/console connection, after the test closed the first one.</summary>
+    public MemoryTransport? Reconnect;
+
     public Harness(string role = "Admin")
     {
         var (a, b) = MemoryTransport.CreatePair();
-        var control = new ControlConnection(_ => Task.FromResult<IMessageTransport>(a), _ => TimeSpan.FromMilliseconds(5), TimeSpan.FromSeconds(10));
+        var control = new ControlConnection(_ => Task.FromResult<IMessageTransport>(Reconnect ?? a), _ => TimeSpan.FromMilliseconds(5), TimeSpan.FromSeconds(10));
         var api = new ApiClient(Http, new Uri("https://srv/")) { Token = "tok" };
         Session = new AppSession(new ConsoleSettings(), api, "admin", role, control);
         Server = new FakeServer(new EnvelopeConnection(b, Channel.Control));
