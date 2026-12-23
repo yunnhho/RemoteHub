@@ -192,7 +192,7 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 세션이 끝나면(창 닫기·SessionEnd·Agent 연결 끊김) Agent가 셸 프로세스 트리를 종료. 한계: Agent 서비스가 비정상 종료되면 셸이 남을 수 있음(Job object로 보완 가능). 터미널 세션도 활성 세션이라 그동안 자동 업데이트 설치가 미뤄짐. 현장 PC에 접속 배너는 뜨지 않음(사용자 화면과 무관한 SYSTEM 세션).
 
 ### 자동 업데이트 (AG-06)
-릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고, 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
+릴리스 서명은 UTF-8 `"<version>|<sha256 hex 소문자>"`에 대한 RSA 서명(`ReleaseSignature`) → 서명을 다른 버전 번호에 재사용할 수 없음. `tools/sign-package.ps1`이 MSI에서 ProductVersion을 직접 읽어 서명하고(안에 든 서비스 exe의 버전과 다르면 서명 거부. 그런 MSI는 설치돼도 Agent가 옛 버전으로 보고해 모든 PC가 실패로 나옴), 서버는 릴리스 등록 때 입력한 버전·해시와 서명이 맞는지 확인(불일치 시 거부). 서버는 MSI 내부를 열어보지 않음(서버 OS 미정).
 
 배포 대상은 전체 또는 그룹 여러 개(그룹 없음 포함)이고 기본값은 전체(업로드할 때마다 전체로 돌아감). 아무것도 고르지 않으면 배포하지 않는다. 올린 뒤에는 릴리스 목록의 배포 대상 버튼에서 바꾸며, 가장 최근 버전만 바꿀 수 있다. 서명은 `sign-package.ps1` 출력을 저장한 `signature.txt`를 골라 읽으며 버전도 함께 채운다. 서버는 장비의 현재 그룹이 대상에 든 Release 중 장비 버전보다 높은 가장 최신 것을 Agent 연결 시·릴리스 변경 시·장비의 그룹이 바뀔 때 `UpdateAvailable`로 보냄. 그룹을 삭제하면 그 PC들은 그룹 없음으로 취급. 패키지 다운로드는 DB에서 스트리밍(전체를 메모리에 올리지 않음). Agent는 `updates\<random guid>\`(SYSTEM·Administrators 전용 DACL)로 다운로드 → 파일을 읽기 전용·`FileShare.Read`로 연 핸들로 읽어 SHA-256 확인 → 내장 공개키로 RSA 서명 검증 → 핸들을 쥔 채(쓰기·삭제·이름변경 불가) `upgrade.pending` 마커 기록 후 `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart` 실행 → msiexec 종료(최대 10분) 또는 업그레이드로 서비스가 멈출 때까지 핸들 유지 → 폴더 삭제. 실패(다운로드·검증 오류, msiexec 실패 코드 예: 1618 다른 설치 진행 중)는 로그를 남기고 1시간 뒤 같은 제공을 다시 시도(그 사이 새 제공이 오면 그쪽이 우선). 같은 버전이 5번 실패하면 그 버전은 포기하고 다음 연결 또는 더 새 릴리스 때 다시 시도(매 재시도가 패키지 전체를 다시 받으므로).
 - **실패 기록과 보고:** Agent는 마지막 실패를 `update-failure.json`에 저장하고 모든 `Heartbeat.update_failure`(버전, 단계 `download`/`verify`/`install`, msiexec 종료 코드, 횟수, 포기 여부, 시각)에 실어 보냄. 그 버전 이상이 되면 기록을 지움. 설치가 롤백되면 Windows Installer가 서비스를 다시 시작하므로, `upgrade.pending`에 적힌 버전이 지금 버전보다 높으면 설치 실패로 셈(종료 코드는 1분 뒤 msiexec 로그에서 읽음). 그래서 재시작 직후 서버가 다시 제공해도 1시간을 기다리고, 실패한 설치 때문에 생긴 재접속은 횟수를 되돌리지 않음.
@@ -220,21 +220,23 @@ Console `ThumbnailRequest` → 서버(view 이상 권한)가 upload_token 발급
 - 로그인 엔드포인트 rate limit (IP당 분당 10회).
 - 접속 IP: 요청 처리 중 쓰는 감사 행에는 detail `ip`를 기록. 리버스 프록시 뒤라면 `RemoteHub:KnownProxies`에 프록시 IP를 넣어야 그 프록시의 `X-Forwarded-For`만 신뢰(rate limit·감사 IP가 실제 클라이언트). 비워 두면(기본) forwarded 헤더 무시.
 - 권한 수준 `control` = 그 PC의 SYSTEM 권한과 같음(파일 쓰기·전원·Ctrl+Alt+Del). Console 권한 화면에 경고 표시.
-- 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
+- 서버 인증서 pin: Agent는 pin **목록**(쉼표 구분)을 받아들임. 인증서 교체 전에 서버 설정 `RemoteHub:AgentCertPins`에 현재+다음 지문을 넣으면 `AgentConfig.cert_pins`로 내려가고, Agent는 지금 연결된 인증서가 목록에 있을 때만 agent.json에 저장. Console의 `certPin`도 목록이라 미리 넣어 둘 수 있음. 교체 절차는 `README.md` "서버 인증서 교체". 새 지문이나 주소를 받지 못한 PC는 클라이언트 setup의 "서버 정보 다시 적용"으로 고침(상태가 `cert_mismatch`·`unreachable`이고 `setup.json`이 `agent.json`과 다를 때만 보임, 설치된 exe의 `--write-config` 사용, 프록시·등록 유지). MSI는 `CERT_PIN`이 비어 있으면 설치 거부(Win7은 새 루트 CA가 없어 pin 없이는 검증 불가).
 - 권한 판정(2026-12-21 결정): **보기는 모든 계정이 모든 장비에 가능**. 제어는 Admin이거나, 장비의 그룹에 대한 control 권한(그룹 없는 장비는 scopeId 0 "그룹 없음" 권한)이 있을 때만.
-- 비밀값: `ConnectionStrings__Db`, `Kestrel__Certificates__Default__Path/Password`, `RemoteHub__BootstrapAdminPassword` 등 환경 변수/user-secrets.
+- 설정과 비밀값: 설치된 서버는 `%ProgramData%\RemoteHub Server\appsettings.json`(관리자와 서비스 계정만 접근, 환경 변수보다 우선, 함께 백업됨), 개발은 user-secrets.
 - 첫 실행 부트스트랩: 사용자 0명이고 `RemoteHub:BootstrapAdmin`/`RemoteHub:BootstrapAdminPassword`가 있으면 Admin 계정 생성.
 
 ## 서버 설치 (`--setup`)
-- 서버 setup이 관리자 권한으로 `RemoteHub.Server.exe --setup`을 실행하고 입력을 stdin JSON으로 넘김(비밀번호가 명령줄에 남지 않음). 결과는 stdout 마지막 줄의 JSON `{ok, certPin, adminCreated, error}`.
-- 순서: 입력 검증 → (업데이트면 `usp_BackupBeforeUpdate`) → 마이그레이션 → 서비스 계정 권한(`usp_GrantServiceAccount`) → 사용자가 없을 때만 최초 Admin → 인증서 → 설정 파일. 설정 파일이 있으면 설치된 것으로 보고, 기존 값은 바꾸지 않음.
+- 서버 setup이 관리자 권한으로 `RemoteHub.Server.exe --setup`을 실행하고 입력을 stdin JSON으로 넘김(비밀번호가 명령줄에 남지 않음). 결과는 stdout 마지막 줄의 JSON `{ok, certPin, adminCreated, error, warning, backup}`.
+- 순서: 입력 검증 → DB에 이 버전이 모르는 마이그레이션이 있으면 거부 → (기존 DB면) 업데이트 전 백업 → 마이그레이션 → 서비스 계정 권한(`usp_GrantServiceAccount`) → 사용자가 없을 때만 최초 Admin → 인증서 → 설정 파일. 설정 파일이 있으면 설치된 것으로 보고, 기존 값은 바꾸지 않음.
 - `%ProgramData%\RemoteHub Server\appsettings.json`은 Windows 서비스로 실행될 때만 읽음. DACL은 SYSTEM·Administrators 전체, 서비스 계정 읽기. 다른 계정이 미리 만든 폴더면 거부.
 - 설정에 `Backup`이 없으면 `{Folder: D:\RH_Backup, Time: 02:00, KeepDays: 14}`를 넣고, 폴더를 SYSTEM·Administrators 전체, 서비스 계정·SQL Server 계정 수정 권한으로 만듦(인증서 개인키가 들어가므로 그 밖의 계정은 접근 불가). 디스크가 없으면 설치는 끝내고 결과의 `warning`으로 알림.
+- 업데이트 전 백업은 정기 백업과 같은 형식의 `<yyyyMMdd-HHmmss>-before-update` 폴더(`Backup:Folder`, 없거나 쓸 수 없으면 데이터 폴더의 `backups`). 실패하면 업데이트하지 않음. 이름이 달라 정기 백업으로 세지도, 보관 기간으로 지우지도 않음. `usp_BackupBeforeUpdate`는 더 이상 쓰지 않음.
+- setup의 업데이트 순서: 새 파일을 `RemoteHub Server.new`에 복사(서버는 켜진 채) → 서비스 중지 → `--setup` → 폴더 이름 바꾸기(옛 것은 `.old`) → 시작 → 443 응답 뒤 `.old` 삭제. 이름을 바꾸기 전이나 바꾸다 실패하면 옛 버전을 다시 시작함. 옛 버전도 시작할 때 모르는 마이그레이션이 있으면 스스로 멈추므로, 이미 바뀐 DB 위에서 돌지 않음. 되돌리기 절차는 `README.md` "업데이트 되돌리기".
 - DB 초기화는 `BootstrapService`(hosted service)가 Kestrel보다 먼저 실행. 설계: `docs/superpowers/specs/2026-12-16-setup-design.md`.
 
 ## 백업과 상태 확인
 - `BackupService`가 1분마다 확인해, 마지막 `Backup:Time` 이후 백업이 없으면 실행(꺼져 있던 시각의 백업은 시작할 때). `<yyyyMMdd-HHmmss>.partial`에 `BACKUP DATABASE … WITH CHECKSUM`, 설정, 인증서를 모은 뒤 이름을 바꿔 완료 표시, 그다음에만 `KeepDays` 지난 백업을 삭제하되 최신 `KeepDays`개는 날짜와 무관하게 남김(새 서버가 잃은 서버의 옛 백업을 복구 전에 지우지 않도록). 폴더가 setup이 만든 보호 폴더(관리자 소유, 상속 없음)가 아니면 백업하지 않음. 미래 날짜의 백업은 없는 것으로 봄. 실패는 이벤트 로그에 남기고 1시간 뒤 재시도.
-- `GET /health`(로그인 없음, IP당 분당 30회): DB 조회(5초 제한)와 마지막 백업 나이(26시간)를 `{database: ok|failed, backup: ok|failed|off}`로 응답, 하나라도 failed면 503. 다른 PC의 `tools/monitor-server.ps1`이 읽음.
+- `GET /health`(로그인 없음, IP당 분당 30회): DB 조회(5초 제한)와 쓰기 시험, 마지막 백업 나이(26시간)를 `{database: ok|failed, backup: ok|failed|off}`로 응답, 하나라도 failed면 503. 다른 PC의 `tools/monitor-server.ps1`이 읽음. 쓰기 시험(`WriteProbe`)은 서버가 시작할 때와 1분마다 `Settings`에 약 8KB 행을 넣었다 롤백하며, 마지막 결과가 실패이거나 3분보다 오래됐으면 `database: failed`(디스크가 가득 차면 읽기는 되고 감사 기록만 막히므로). 요청은 결과만 읽고 직접 쓰지 않음.
 - 복구는 `tools/restore-server.ps1`, 절차는 `README.md` "백업과 복구".
 
 ## 서버 재시작 (운영)

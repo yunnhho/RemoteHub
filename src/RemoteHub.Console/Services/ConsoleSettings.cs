@@ -13,16 +13,18 @@ public sealed class ConsoleSettings
     {
         if (!Uri.TryCreate(ServerUrl?.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             return "서버 주소는 https:// 로 시작하는 올바른 주소여야 합니다.";
-        var pin = NormalizedPin;
-        if (pin.Length != 0 && (pin.Length != 64 || !pin.All(Uri.IsHexDigit)))
-            return "인증서 지문은 SHA-256 16진수 64자리여야 합니다.";
+        if (!Pins.All(p => p.Length == 64 && p.All(Uri.IsHexDigit)))
+            return "인증서 지문은 SHA-256 16진수 64자리여야 합니다. 여러 개는 쉼표로 구분하세요.";
         return null;
     }
 
     public Uri BaseUri => new(ServerUrl.Trim().TrimEnd('/') + "/");
 
-    /// <summary>Empty string = no pin (system validation).</summary>
-    public string NormalizedPin => (CertPin ?? "").Replace(":", "").Replace(" ", "").Trim().ToUpperInvariant();
+    /// <summary>Current and next certificate, comma separated (see CertPinning). Empty string = no pin (system validation).</summary>
+    public string NormalizedPin => string.Join(',', Pins);
+
+    private string[] Pins => (CertPin ?? "").Replace(":", "").Replace(" ", "").ToUpperInvariant()
+        .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>Maps https base + path to wss URI (path may contain a query).</summary>
     public Uri ToWebSocketUri(string pathAndQuery)
