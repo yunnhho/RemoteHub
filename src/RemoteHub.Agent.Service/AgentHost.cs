@@ -222,12 +222,13 @@ namespace RemoteHub.Agent.Service
 
         /// <param name="interruptedUpdate">See <see cref="Program.InterruptedUpdate"/>.</param>
         /// <param name="retryDelay">See <see cref="UpdateFailures"/>.</param>
-        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null, TimeSpan? retryDelay = null)
+        /// <param name="downloadTimeout">See <see cref="Updater"/>.</param>
+        public AgentRuntime(AgentPaths paths, string interruptedUpdate = null, TimeSpan? retryDelay = null, TimeSpan? downloadTimeout = null)
         {
             _paths = paths;
             _updateFailures = new UpdateFailures(paths.UpdateFailureJson, HeartbeatCollector.AgentVersion, retryDelay);
             if (interruptedUpdate != null) RecordInterruptedUpdate(interruptedUpdate);
-            _updater = new Updater(paths);
+            _updater = new Updater(paths, downloadTimeout: downloadTimeout);
             _parts = new PartRegistry(paths.PartsList);
         }
 

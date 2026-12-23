@@ -361,6 +361,60 @@ namespace RemoteHub.Agent.Service.Tests
         }
     }
 
+    /// <summary>The server goes silent in the middle of the package (network cut, power loss).</summary>
+    public class UpdateDownloadTimeoutTests : IDisposable
+    {
+        private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(500);
+        private readonly TempDir _dir = new TempDir();
+        private readonly TestHttpServer _server;
+        private int _requests;
+
+        public UpdateDownloadTimeoutTests()
+        {
+            _server = new TestHttpServer(async ctx =>
+            {
+                Interlocked.Increment(ref _requests);
+                ctx.Response.ContentLength64 = 1000;
+                await ctx.Response.OutputStream.WriteAsync(new byte[10], 0, 10);
+                await ctx.Response.OutputStream.FlushAsync();
+                await Task.Delay(Timeout.Infinite);
+            });
+        }
+
+        public void Dispose()
+        {
+            _server.Dispose();
+            _dir.Dispose();
+        }
+
+        [Fact]
+        public async Task Download_ThatStopsHalfway_Fails_AndLeavesNothingBehind()
+        {
+            var updater = new Updater(new AgentPaths(_dir.Path), downloadTimeout: Short);
+            var u = new UpdateAvailable { Version = "99.0.0", DownloadPath = "p" };
+            for (int i = 1; i <= 2; i++) // the second one: not "already in progress"
+            {
+                var download = updater.DownloadAndVerifyAsync(u, new AgentSettings { ServerUrl = _server.Url }, "t", CancellationToken.None);
+                Assert.Same(download, await Task.WhenAny(download, Task.Delay(10000)));
+                await Assert.ThrowsAsync<TimeoutException>(() => download);
+                Assert.Equal(i, _requests);
+                Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(_dir.Path, "updates")));
+            }
+        }
+
+        [Fact]
+        public async Task Update_WhoseDownloadStops_IsReportedAsFailed_AndTriedAgain()
+        {
+            var runtime = new AgentRuntime(new AgentPaths(_dir.Path), retryDelay: Short, downloadTimeout: Short);
+            runtime.SetIdentity(new AgentSettings { ServerUrl = _server.Url }, new DeviceCredentials("d", "t"));
+            runtime.Update(new UpdateAvailable { Version = "99.0.0", DownloadPath = "p" });
+            for (int i = 0; Volatile.Read(ref _requests) < 2 && i < 200; i++) await Task.Delay(50);
+            Assert.Equal(UpdateFailures.Download, runtime.UpdateFailure == null ? null : runtime.UpdateFailure.Stage);
+            Assert.True(Volatile.Read(ref _requests) >= 2, "the retry must start");
+            runtime.Update(new UpdateAvailable()); // no retry after the test
+        }
+    }
+
     public class AgentHostTests
     {
         private static async Task SendEnvelopeAsync(WebSocket ws, MsgType type, IMessage msg)

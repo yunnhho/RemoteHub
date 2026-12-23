@@ -110,6 +110,34 @@ namespace RemoteHub.Agent.Service.Tests
             Assert.True(Exited(second), "ending the session must kill the shell");
         }
 
+        [Theory]
+        [InlineData(TerminalShell.Cmd, true)]
+        [InlineData(TerminalShell.Cmd, false)]
+        [InlineData(TerminalShell.Powershell, true)]
+        [InlineData(TerminalShell.Powershell, false)]
+        public async Task CommandThatReadsNoInput_IsKilled_AlsoAfterALineWasTyped(TerminalShell shell, bool restart)
+        {
+            _transport.Push(MsgType.TerminalOpen, new TerminalOpen { Shell = shell }, Channel.Terminal);
+            _transport.Push(MsgType.TerminalInput, new TerminalInput { Text = "ping -n 60 127.0.0.1" }, Channel.Terminal);
+            OutputUntil("TTL="); // the first reply (in any language): it runs
+            var stuck = _handler.ShellProcessId;
+            _transport.Push(MsgType.TerminalInput, new TerminalInput { Text = "" }, Channel.Terminal);
+
+            if (restart)
+            {
+                _transport.Push(MsgType.TerminalOpen, new TerminalOpen { Shell = TerminalShell.Cmd }, Channel.Terminal);
+                Assert.True(Exited(stuck), "the old shell must be gone at once, not when its command ends");
+                _transport.Push(MsgType.TerminalInput, new TerminalInput { Text = "echo again-%COMPUTERNAME%" }, Channel.Terminal);
+                OutputUntil("again-" + Environment.MachineName);
+            }
+            else
+            {
+                _transport.Incoming.CompleteAdding(); // the Console closed the window
+                Assert.Same(_run, await Task.WhenAny(_run, Task.Delay(10000)));
+            }
+            Assert.True(Exited(stuck), "the shell must be gone");
+        }
+
         [Fact]
         public async Task EndingTheSession_KillsABackgroundChild_EvenAfterTheShellExited()
         {

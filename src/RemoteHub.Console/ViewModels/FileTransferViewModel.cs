@@ -146,7 +146,8 @@ public sealed partial class FileTransferViewModel : ObservableObject, IDisposabl
     [RelayCommand]
     private void LocalUp()
     {
-        LocalPath = Directory.GetParent(LocalPath.TrimEnd('\\'))?.FullName ?? "";
+        // "" = the drive list. "C:" without its backslash would mean the current folder of that drive.
+        LocalPath = LocalPath.Length == 0 ? "" : Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(LocalPath)) ?? "";
         RefreshLocal();
     }
 

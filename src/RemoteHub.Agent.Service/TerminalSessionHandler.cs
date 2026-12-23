@@ -146,7 +146,10 @@ namespace RemoteHub.Agent.Service
                 {
                     var stdin = sh.Process.StandardInput.BaseStream;
                     await stdin.WriteAsync(bytes, 0, bytes.Length, ct).ConfigureAwait(false);
-                    await stdin.FlushAsync(ct).ConfigureAwait(false);
+                    // Not FlushAsync: that also waits until the shell has read the line, and a command that reads no input would
+                    // block this loop, restart and session end included.
+                    // ponytail: still blocks once about 4 KB of unread input fill the pipe; write from a separate queue if that happens.
+                    stdin.Flush();
                     return;
                 }
                 catch (Exception ex) when (ex is IOException || ex is InvalidOperationException) { } // exited meanwhile (ObjectDisposed included)

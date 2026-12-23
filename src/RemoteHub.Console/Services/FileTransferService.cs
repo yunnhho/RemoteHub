@@ -196,12 +196,19 @@ public sealed class FileTransferService : IDisposable
         CancellationToken ct, TransferState? state = null)
     {
         var root = RemotePath.Combine(remoteParent, Path.GetFileName(localDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
-        var files = Directory.EnumerateFiles(localDir, "*", SearchOption.AllDirectories)
-            .Select(f => new FolderFile(f, RemotePath.Combine(root, ToRemoteRelative(localDir, f)), new FileInfo(f).Length)).ToList();
+        string Remote(string local)
+        {
+            ct.ThrowIfCancellationRequested();
+            return RemotePath.Combine(root, ToRemoteRelative(localDir, local));
+        }
+        // Not on the UI thread: a folder with many files takes seconds.
+        var (files, dirs) = await Task.Run(() => (
+            Directory.EnumerateFiles(localDir, "*", SearchOption.AllDirectories)
+                .Select(f => new FolderFile(f, Remote(f), new FileInfo(f).Length)).ToList(),
+            Directory.EnumerateDirectories(localDir, "*", SearchOption.AllDirectories).Select(Remote).ToList()), ct);
 
         await MakeDirAsync(root, p, ct);
-        foreach (var dir in Directory.EnumerateDirectories(localDir, "*", SearchOption.AllDirectories))
-            await MakeDirAsync(RemotePath.Combine(root, ToRemoteRelative(localDir, dir)), p, ct);
+        foreach (var dir in dirs) await MakeDirAsync(dir, p, ct);
         return await CopyAllAsync(files, state ?? new TransferState(), p,
             (f, inner, st) => UploadAsync(f.Source, f.Destination, onExists, inner, ct, st));
     }

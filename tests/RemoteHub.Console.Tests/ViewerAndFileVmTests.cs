@@ -841,6 +841,24 @@ public class FileTransferViewModelTests : IDisposable
         vm.StatusText.Should().Contain("로컬 폴더");
     }
 
+    [Theory]
+    [InlineData(@"C:\", "")]
+    [InlineData(@"D:\", "")]
+    [InlineData("", "")]
+    [InlineData(@"C:\Users", @"C:\")]
+    [InlineData(@"C:\Users\", @"C:\")]
+    [InlineData(@"\\127.0.0.1\share", "")]
+    [InlineData(@"\\127.0.0.1\share\", "")]
+    [InlineData(@"\\127.0.0.1\share\a", @"\\127.0.0.1\share")]
+    public void LocalUp_GoesToTheParent_OrToTheDriveList(string from, string to)
+    {
+        var (vm, _, _, h) = Make();
+        using var _ = h;
+        vm.LocalPath = from;
+        vm.LocalUpCommand.Execute(null);
+        vm.LocalPath.Should().Be(to);
+    }
+
     [Fact]
     public async Task RemoteFolderThatFails_LeavesThePathAtTheShownList()
     {
