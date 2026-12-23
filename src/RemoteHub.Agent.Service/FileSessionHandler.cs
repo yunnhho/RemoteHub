@@ -38,6 +38,12 @@ namespace RemoteHub.Agent.Service
         }
     }
 
+    /// <summary>A file being sent became shorter than it was at the start; the message is shown to the user.</summary>
+    public sealed class FileChangedException : IOException
+    {
+        public FileChangedException() : base("전송 중 파일이 바뀌었습니다. 다시 시도하세요.") { }
+    }
+
     /// <summary>
     /// Agent side of the FILE protocol (DESIGN "파일"). One instance per FILE session; messages handled one at a time.
     /// Upload: Begin → Ready{resume} → Chunk/Ack (stop-and-wait) → SHA-256 verify → rename .rhpart → Complete.
@@ -127,18 +133,20 @@ namespace RemoteHub.Agent.Service
                 {
                     var dir = PathGuard.Normalize(req.Path);
                     if (!Directory.Exists(dir)) throw new DirectoryNotFoundException("not found: " + dir);
-                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries);
+                    AddDirectory(new DirectoryInfo(dir), req.Recursive, resp.Entries, resp.Skipped);
                 }
                 if (resp.CalculateSize() > ProtocolInfo.MaxMessageSize - 1024)
                 {
                     // ponytail: one message per listing; paging would need a proto change.
                     resp.Entries.Clear();
+                    resp.Skipped.Clear();
                     resp.Error = new Error { Code = "too_large", Message = "목록이 너무 큽니다. 하위 폴더를 나눠 요청하세요." };
                 }
             }
             catch (Exception ex) when (IsFileError(ex))
             {
                 resp.Entries.Clear();
+                resp.Skipped.Clear();
                 resp.Error = ToError(ex);
             }
             await SendAsync(MsgType.FileListResponse, resp, ct).ConfigureAwait(false);
@@ -153,7 +161,8 @@ namespace RemoteHub.Agent.Service
             }
         }
 
-        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries)
+        /// <param name="skipped">recursive only: folders listed without (all of) their content</param>
+        private static void AddDirectory(DirectoryInfo dir, bool recursive, ICollection<FileEntry> entries, ICollection<string> skipped)
         {
             foreach (var info in dir.EnumerateFileSystemInfos())
             {
@@ -166,11 +175,11 @@ namespace RemoteHub.Agent.Service
                     Size = isDir ? 0 : (ulong)((FileInfo)info).Length,
                     ModifiedUnixMs = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds(),
                 });
+                if (!recursive || !isDir) continue;
                 // Reparse points (junctions) are listed but not followed to avoid cycles.
-                if (!recursive || !isDir || (info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                try { AddDirectory((DirectoryInfo)info, true, entries); }
-                catch (UnauthorizedAccessException) { }
-                catch (IOException) { }
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0) { skipped.Add(info.FullName); continue; }
+                try { AddDirectory((DirectoryInfo)info, true, entries, skipped); }
+                catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { skipped.Add(info.FullName); }
             }
         }
 
@@ -269,8 +278,8 @@ namespace RemoteHub.Agent.Service
             var done = new FileComplete { TransferId = transferId };
             try
             {
-                if (!File.Exists(part)) using (File.Create(part)) { }
-                done.Sha256Hex = Sha256File(part);
+                if (up.Size == 0 && !File.Exists(part)) using (File.Create(part)) { }
+                done.Sha256Hex = Sha256File(part, new FileInfo(part).Length);
                 if (!string.Equals(done.Sha256Hex, up.Sha, StringComparison.OrdinalIgnoreCase))
                 {
                     File.Delete(part);
@@ -282,14 +291,41 @@ namespace RemoteHub.Agent.Service
                     // One step: a crash between deleting the old file and moving the part must not lose both.
                     if (File.Exists(up.Path)) File.Replace(part, up.Path, null, true);
                     else File.Move(part, up.Path);
-                    File.Delete(up.Path + PartShaSuffix);
-                    if (_parts != null) _parts.Remove(up.Path);
                     done.Ok = true;
                 }
             }
-            catch (Exception ex) when (IsFileError(ex)) { done.Ok = false; done.Error = ToError(ex); }
+            catch (Exception ex) when (IsFileError(ex))
+            {
+                done.Ok = !File.Exists(part) && AlreadyStored(up);
+                if (done.Ok) done.Sha256Hex = up.Sha;
+                else done.Error = ToError(ex);
+            }
+            if (done.Ok) ForgetPart(up.Path);
             Log.Info("file upload " + up.Path + " ok=" + done.Ok);
             await SendAsync(MsgType.FileComplete, done, ct).ConfigureAwait(false);
+        }
+
+        /// <summary>After a reconnect the check of the old session may still run on the same part, and stores the file first.</summary>
+        private bool AlreadyStored(Upload up)
+        {
+            try
+            {
+                var stored = new FileInfo(up.Path);
+                return stored.Exists && (ulong)stored.Length == up.Size
+                    && string.Equals(Sha256File(up.Path, stored.Length), up.Sha, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot check " + up.Path, ex); return false; }
+        }
+
+        /// <summary>The file is stored: a hash record that cannot be deleted now (another session may be deleting it) is left to the sweep.</summary>
+        private void ForgetPart(string path)
+        {
+            try
+            {
+                File.Delete(path + PartShaSuffix);
+                if (_parts != null) _parts.Remove(path);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Log.Warn("file upload: cannot delete the hash record of " + path, ex); }
         }
 
         // ---- download ----
@@ -304,7 +340,7 @@ namespace RemoteHub.Agent.Service
                 info.RemotePath = path;
                 info.Size = (ulong)new FileInfo(path).Length;
                 if (req.Offset > info.Size) info.Error = new Error { Code = "bad_offset", Message = "offset이 파일 크기보다 큽니다." };
-                else info.Sha256Hex = Sha256File(path);
+                else info.Sha256Hex = Sha256File(path, (long)info.Size);
             }
             catch (Exception ex) when (IsFileError(ex)) { info.Error = ToError(ex); }
             await SendAsync(MsgType.FileDownloadInfo, info, ct).ConfigureAwait(false);
@@ -332,7 +368,8 @@ namespace RemoteHub.Agent.Service
                     var buf = new byte[(int)Math.Min((ulong)_chunkSize, dl.Size - offset)];
                     int n = 0, r;
                     while (n < buf.Length && (r = fs.Read(buf, n, buf.Length - n)) > 0) n += r;
-                    chunk.Data = ByteString.CopyFrom(buf, 0, n);
+                    if (n < buf.Length) throw new FileChangedException();
+                    chunk.Data = ByteString.CopyFrom(buf);
                 }
             }
             catch (Exception ex) when (IsFileError(ex))
@@ -425,12 +462,23 @@ namespace RemoteHub.Agent.Service
 
         // ---- helpers ----
 
-        public static string Sha256File(string path)
+        /// <summary>SHA-256 of the first <paramref name="length"/> bytes: a log file may grow meanwhile.</summary>
+        /// <exception cref="FileChangedException">the file is shorter</exception>
+        public static string Sha256File(string path, long length)
         {
             using (var sha = SHA256.Create())
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+                var buf = new byte[81920];
+                for (long left = length; left > 0;)
+                {
+                    int n = fs.Read(buf, 0, (int)Math.Min(buf.Length, left));
+                    if (n == 0) throw new FileChangedException();
+                    sha.TransformBlock(buf, 0, n, null, 0);
+                    left -= n;
+                }
+                sha.TransformFinalBlock(buf, 0, 0);
+                return BitConverter.ToString(sha.Hash).Replace("-", "");
             }
         }
 
@@ -456,6 +504,7 @@ namespace RemoteHub.Agent.Service
             else if (ex is UnauthorizedAccessException || ex is System.Security.SecurityException) code = "access_denied";
             else if (ex is ArgumentException || ex is NotSupportedException) code = "invalid_path";
             else if (ex is ZipSourceException) code = "zip_source"; // the message names the file
+            else if (ex is FileChangedException) code = "file_changed";
             else if (ex.HResult == DiskFullHResult) code = "disk_full";
             else code = "io_error";
             return new Error { Code = code, Message = ex.Message };
