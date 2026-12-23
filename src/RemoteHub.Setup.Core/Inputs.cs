@@ -56,6 +56,31 @@ namespace RemoteHub.Setup.Core
             return null;
         }
 
+        /// <summary>Arguments of the installed Agent exe that replace its agent.json. Empty <paramref name="code"/>: the PC stays enrolled.</summary>
+        public string WriteConfigArguments(string code)
+        {
+            return "--write-config \"" + ServerUrl + "\" \"" + CertPin + "\" \"" + code + "\" \"" + Proxy + "\"";
+        }
+
+        /// <summary>
+        /// What to write into the agent.json of an enrolled PC that does not reach the server, or null when this file would change nothing.
+        /// Keeps the PC's proxy, and its pin list when that already holds our pin (the server may have announced the next one).
+        /// </summary>
+        public SetupConfig ForInstalled(string state, string agentJson)
+        {
+            if (state != AgentStatusReader.CertMismatch && state != AgentStatusReader.Unreachable) return null;
+            SetupConfig installed;
+            try
+            {
+                var d = SetupJson.Parse(File.ReadAllText(agentJson, Encoding.UTF8));
+                installed = new SetupConfig(SetupJson.GetString(d, "serverUrl"), SetupJson.GetString(d, "certPin"), SetupJson.GetString(d, "proxy"));
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is IOException || ex is UnauthorizedAccessException) { return null; }
+            var pinned = Array.IndexOf(installed.CertPin.Split(',', ';'), CertPin) >= 0;
+            if (pinned && string.Equals(installed.ServerUrl, ServerUrl, StringComparison.OrdinalIgnoreCase)) return null;
+            return new SetupConfig(ServerUrl, pinned ? installed.CertPin : CertPin, installed.Proxy);
+        }
+
         /// <exception cref="InvalidDataException">Korean message for the user</exception>
         public static SetupConfig Load(string path)
         {
