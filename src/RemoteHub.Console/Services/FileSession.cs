@@ -233,7 +233,9 @@ public sealed class FileSession : IDisposable
         Func<Task<bool>>? onExists = null, Action? onAccepted = null)
     {
         var name = Path.GetFileName(localPath);
-        long size = new FileInfo(localPath).Length;
+        long size;
+        using (var source = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            size = source.Length; // not FileInfo.Length: that is 0 for a symbolic link
         var sha = await WithSlowNoticeAsync(Sha256HexAsync(localPath, ct),
             () => progress?.Report(new TransferProgress(name, 0, size, TransferStage.CheckingLocal)), ct);
         var id = NewId();
