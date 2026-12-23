@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.Data.SqlClient;
@@ -223,6 +224,18 @@ public sealed class ServerSetupTests : IAsyncLifetime
         r.Error.Should().NotBeNullOrEmpty();
         Directory.Exists(_dir).Should().BeFalse();
         (await ExecuteMasterAsync($"SELECT COUNT(*) FROM sys.databases WHERE name='{_db}'")).Should().Be(0);
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void Service_accounts_are_found_as_sql_server_names_them()
+    {
+        var guest = (SecurityIdentifier)new NTAccount(Environment.MachineName, "Guest").Translate(typeof(SecurityIdentifier));
+
+        ServerSetup.AccountSid("LocalSystem").IsWellKnown(WellKnownSidType.LocalSystemSid).Should().BeTrue();
+        ServerSetup.AccountSid(@"NT AUTHORITY\NETWORKSERVICE").IsWellKnown(WellKnownSidType.NetworkServiceSid).Should().BeTrue();
+        ServerSetup.AccountSid(@".\Guest").Should().Be(guest);
+        FluentActions.Invoking(() => ServerSetup.AccountSid(@".\no-such-account")).Should().Throw<InvalidOperationException>().WithMessage(@"*.\no-such-account*");
     }
 
     [Fact]

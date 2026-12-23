@@ -11,7 +11,7 @@ public sealed class WriteProbe(IDbContextFactory<AppDb> dbFactory, TimeProvider 
 {
     private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(3);
     private const string Key = "write-test";
-    private const int Length = 4000; // nvarchar: about one 8 KB page, so it needs free space
+    private const int Length = 40_000; // nvarchar: about 80 KB. More than one extent (64 KB): less fits in pages the table already owns, also when the disk is full
     private volatile Result _last = new(true, clock.GetUtcNow()); // just started
 
     private sealed record Result(bool Ok, DateTimeOffset At);

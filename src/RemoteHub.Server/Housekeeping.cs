@@ -38,7 +38,7 @@ public sealed class Housekeeping(
 
     private async Task LoopAsync(TimeSpan period, Func<long, Task> work, string name, CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(period);
+        using var timer = new PeriodicTimer(period, clock);
         var tick = 0L;
         try
         {

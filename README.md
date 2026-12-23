@@ -88,10 +88,12 @@ msiexec /x RemoteHubAgent-x64.msi /qn UNINSTALL_PASSWORD=<보호 비밀번호>  
 
 **업데이트 되돌리기:** 서버 setup은 데이터베이스를 바꾸기 전에 `D:\RH_Backup\<날짜-시각>-before-update` 폴더에 정기 백업과 같은 형식으로 백업하고, 백업하지 못하면 업데이트하지 않습니다. 이 폴더는 자동으로 지우지 않으니 필요 없어지면 직접 지우세요. 백업 폴더가 꺼져 있거나 쓸 수 없으면 `%ProgramData%\RemoteHub Server\backups`에 만듭니다.
 
+되돌아갈 버전이 **1.0.8 이하**이면 그 setup은 새 데이터베이스를 거부하지 않고, 꺼 둔 서비스를 다시 켜지도 않습니다. 이때는 1번을 건너뛰고 2번부터 하며, 4번 전에 관리자 명령 프롬프트에서 `sc.exe config RemoteHubServer start= auto`를 실행하세요.
+
 1. 보관해 둔 이전 버전의 `RemoteHubServerSetup.exe`를 실행합니다. 완료 화면이 나오면 끝이며 잃는 데이터는 없습니다. "데이터베이스가 더 새 버전의 서버에서 쓰던 것입니다"가 나오면 업데이트가 데이터베이스 구조를 바꾼 것이므로 다음 단계로 갑니다.
 2. 되돌리려는 업데이트를 **처음** 실행했을 때의 `-before-update` 폴더를 고릅니다. 여러 번 시도했으면 뒤의 것은 이미 바뀐 데이터베이스일 수 있습니다. 시도마다 만든 폴더는 `%ProgramFiles%\RemoteHub Setup\logs\server-setup.log`의 `backup before update` 줄에 있습니다. 정기 백업은 쓰지 마세요. 업데이트한 서버는 켜지자마자 새 구조로 백업할 수 있습니다.
 3. **새 버전의** `dist\Server`에 있는 스크립트를 관리자 PowerShell에서 실행합니다: `powershell -ExecutionPolicy Bypass -File restore-server.ps1 -Backup <고른 폴더> -NoStart`. 서버는 꺼진 채로 둡니다. 새 버전이 켜지면 데이터베이스를 다시 바꾸기 때문입니다.
-4. 이전 버전의 `RemoteHubServerSetup.exe`를 다시 실행합니다. 또 1번의 문구가 나오면 더 앞선 폴더로 3번부터 되풀이합니다.
+4. 이전 버전의 `RemoteHubServerSetup.exe`를 다시 실행합니다. 또 1번의 문구가 나오면 더 앞선 폴더로 3번부터 되풀이합니다. 다른 오류가 나오면 원인을 없앤 뒤 **같은 폴더로** 3번부터 다시 합니다. 오류가 나면 설치되어 있던 새 버전이 켜지면서 복구한 데이터베이스를 다시 바꾸기 때문입니다.
 5. Console에 로그인해 PC들이 온라인이 되는지 확인합니다. 업데이트 뒤에 등록한 PC와 바꾼 계정·권한은 없어지며, 그 PC들은 다시 등록해야 합니다.
 
 같은 PC에서 며칠 전으로 되돌릴 때는 "새 PC에 복구"의 3번부터 합니다. 스크립트가 지금 상태를 먼저 보관하고 그 위치를 알려 줍니다. 백업 뒤에 등록한 PC와 바꾼 계정·권한은 없어지며, 그 PC들은 다시 등록해야 합니다.
